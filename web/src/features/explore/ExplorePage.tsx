@@ -61,10 +61,12 @@ type CardDialog =
 
 export function ExplorePage({
   search,
+  returnTab,
   onSearchChange,
   onNavigate,
 }: {
   search: ExploreSearch;
+  returnTab?: "saved";
   onSearchChange: ChangeExploreSearch;
   onNavigate: (href: string) => void;
 }): ReactElement {
@@ -92,7 +94,8 @@ export function ExplorePage({
 
   usePageTitle(inspecting ? card?.title : undefined);
   const on = useStableActions({
-    leave: () => cards.leave(lastTab.current === "saved" ? { tab: "saved" } : {}),
+    leave: () =>
+      cards.leave(returnTab === "saved" || lastTab.current === "saved" ? { tab: "saved" } : {}),
     openRun: cards.openRun,
     changeTab: (next: string) => onSearchChange(next === "saved" ? { tab: "saved" } : {}),
   });

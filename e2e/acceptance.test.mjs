@@ -1058,7 +1058,7 @@ async function verifyAgentDefinitionBaselineAndCertify(page, baseURL, publicatio
   const viewTitle = "部门编制达成总览";
   await rowAction(page, assetRow(page, viewTitle), "查看定义");
   const planView = page.getByRole("dialog", { name: viewTitle, exact: true });
-  await button(planView, "复制链接").click();
+  await button(planView, "复制分析链接").click();
   const viewLink = await page.evaluate(() => navigator.clipboard.readText());
   assert.equal(new URL(viewLink).pathname, "/explore");
   assert.ok(new URL(viewLink).searchParams.has("view"));
@@ -1074,6 +1074,8 @@ async function verifyAgentDefinitionBaselineAndCertify(page, baseURL, publicatio
   await button(linkedMetric, `返回「${viewTitle}」`).click();
   await planView.waitFor();
   await page.keyboard.press("Escape");
+  await page.goto(viewLink);
+  await readyCard(page).getByRole("heading", { name: viewTitle }).waitFor();
 
   await page.goto("/units");
   await page.getByRole("combobox", { name: "业务域" }).click();

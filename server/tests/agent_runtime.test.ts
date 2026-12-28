@@ -553,6 +553,13 @@ test("the page a question comes from is described only as far as its user may se
       AgentRequestError,
     );
     await assert.rejects(ask({ mentions: versions(version, "99") }), AgentRequestError);
+    await assert.rejects(
+      ask({
+        cards: [run.payload.run_id],
+        mentions: Array.from({ length: 10 }, (_, i) => ({ kind: "source", id: `s_${i}` })),
+      }),
+      (err: unknown) => err instanceof AgentRequestError && err.status === 400,
+    );
     assert.equal(requests.length, 3);
     // The card asked about is a dependency of the turn from then on.
     db.prepare(REVOKE_RUN).run(run.payload.run_id);

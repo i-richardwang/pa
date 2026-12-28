@@ -1244,3 +1244,42 @@ test("StrictMode 下关闭并重开同一卡片重置表单，旧定义与切页
   expect(address).toEqual({ run: "run_other" });
   expect(page.view.queryByRole("dialog", { name: "存为个人指标" })).toBeNull();
 });
+
+test("返回探索导航尚未提交时不提前清除失败状态，支持历史来源页签返回已存视图", async () => {
+  const pendingLeaves: ExploreSearch[] = [];
+  harness.server.answers.getCardFn = ({ run_id }: { run_id: string }) => {
+    if (run_id === "run_bad")
+      throw new AppClientError({ code: "NOT_FOUND", message: "分析结果不存在" });
+    return cardOf(run_id);
+  };
+  let setAddress!: (next: ExploreSearch) => void;
+  function DeferredLeaveExplore() {
+    const [search, setSearch] = useState<ExploreSearch>({ run: "run_a" });
+    setAddress = setSearch;
+    return (
+      <modules.ShellChrome>
+        <modules.ExplorePage
+          onNavigate={() => {}}
+          onSearchChange={(next) => {
+            if (!next.run) pendingLeaves.push(next);
+            else setSearch(next);
+          }}
+          returnTab="saved"
+          search={search}
+        />
+      </modules.ShellChrome>
+    );
+  }
+  const page = await harness.mount(<DeferredLeaveExplore />, false);
+  expect(page.view.getByRole("heading", { level: 2, name: "卡片 run_a" })).toBeTruthy();
+  await harness.rtl.act(async () => setAddress({ run: "run_bad" }));
+  expect(page.view.getByRole("alert").textContent).toContain("分析结果不存在");
+  // Clicking leave while list navigation is still pending keeps the error visible on run_bad.
+  await page.press("返回探索");
+  expect(pendingLeaves).toEqual([{ tab: "saved" }]);
+  expect(page.view.getByRole("alert").textContent).toContain("分析结果不存在");
+  // Once the list route commits, both card and error clear.
+  await harness.rtl.act(async () => setAddress({ tab: "saved" }));
+  expect(page.view.queryByRole("alert")).toBeNull();
+  expect(page.view.queryByRole("heading", { level: 2, name: "卡片 run_a" })).toBeNull();
+});

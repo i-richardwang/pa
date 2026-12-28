@@ -5,7 +5,8 @@ import type { AgentCopilot, PageContext } from "./copilot_context";
 let harness: Awaited<ReturnType<typeof agentHarness>>;
 let modules: typeof import("./copilot_context") &
   typeof import("./AgentWorkspace") &
-  typeof import("./use_workspace_layout");
+  typeof import("./use_workspace_layout") &
+  typeof import("#/lib/page_title");
 let copilot: AgentCopilot;
 
 beforeAll(async () => {
@@ -14,52 +15,83 @@ beforeAll(async () => {
     ...(await import("./copilot_context")),
     ...(await import("./AgentWorkspace")),
     ...(await import("./use_workspace_layout")),
+    ...(await import("#/lib/page_title")),
   };
 });
 afterEach(() => harness.reset());
 afterAll(() => harness.close());
 
+type NavRecord = { href: string; state?: import("./use_workspace_layout").WorkspaceNavState };
+
 /** Mirrors the persistent workspace beside the route outlet. */
 function Page({
   page,
   visited,
+  navigated,
+  navState,
   full = false,
+  workspaceWidth,
 }: {
   page?: PageContext;
   visited: string[];
+  navigated?: NavRecord[];
+  navState?: import("./use_workspace_layout").WorkspaceNavState;
   full?: boolean;
+  workspaceWidth?: number;
 }) {
   copilot = modules.useAgentCopilot();
   modules.useRegisterPageContext(page);
-  const layout = modules.useWorkspaceLayout(copilot, full, (href) => visited.push(href));
-  return layout.mounted ? (
-    <modules.AgentWorkspace
-      presentation={layout.presentation}
-      hasOrigin={layout.hasOrigin}
-      overlay={layout.overlay}
-      onExpand={() =>
-        layout.expand(
-          "/units?metric=headcount",
-          copilot.sessionId ? `/chat/${copilot.sessionId}` : "/chat",
-        )
-      }
-      onDock={() => layout.dock("/boards")}
-      onNavigate={layout.openObject}
-    />
-  ) : null;
+  const layout = modules.useWorkspaceLayout(
+    copilot,
+    full,
+    (href, state) => {
+      visited.push(href);
+      navigated?.push({ href, state });
+    },
+    navState,
+  );
+  const bindWorkspace = (node: HTMLDivElement | null) => {
+    if (node && workspaceWidth !== undefined) {
+      Object.defineProperty(node, "clientWidth", { configurable: true, value: workspaceWidth });
+    }
+    layout.workspaceRef(workspaceWidth !== undefined ? node : null);
+  };
+  return (
+    <div ref={bindWorkspace}>
+      {layout.mounted ? (
+        <modules.AgentWorkspace
+          presentation={layout.presentation}
+          hasOrigin={layout.hasOrigin}
+          overlay={layout.overlay}
+          bounds={layout.bounds ?? undefined}
+          onExpand={() =>
+            layout.expand(
+              "/units?metric=headcount",
+              copilot.sessionId ? `/chat/${copilot.sessionId}` : "/chat",
+            )
+          }
+          onDock={() => layout.dock("/boards")}
+          onNavigate={layout.openObject}
+        />
+      ) : null}
+    </div>
+  );
 }
 const board: PageContext = { label: "看板「经营总览」", board_id: "b1" };
 
 async function openDrawer(page?: PageContext) {
   const visited: string[] = [];
-  const shell = await harness.mount(<Page page={page} visited={visited} />);
+  const navigated: NavRecord[] = [];
+  const shell = await harness.mount(<Page page={page} visited={visited} navigated={navigated} />);
   await harness.rtl.act(async () => copilot.openCopilot());
   const input = () => shell.view.getByRole("textbox", { name: "向 AI 助手提问" });
   return {
     ...shell,
     visited,
+    navigated,
     input: () => input() as HTMLTextAreaElement,
-    goTo: (next?: PageContext) => shell.show(<Page page={next} visited={visited} />),
+    goTo: (next?: PageContext, navState?: import("./use_workspace_layout").WorkspaceNavState) =>
+      shell.show(<Page page={next} visited={visited} navigated={navigated} navState={navState} />),
     send: async (message: string) => {
       await shell.type(input(), message);
       await shell.press("发送");
@@ -73,8 +105,8 @@ async function openDrawer(page?: PageContext) {
       }),
   };
 }
-const receipt = (turn_id: number) =>
-  ({ session_id: "s1", title: "人数", turn_id, status: "running" }) as const;
+const receipt = (turn_id: number, session_id = "s1") =>
+  ({ session_id, title: "人数", turn_id, status: "running" }) as const;
 
 test("对话较多时可搜索，方向键从结果首项开始，切换隔离草稿", async () => {
   harness.server.sessions = Array.from({ length: 10 }, (_, i) =>
@@ -103,10 +135,14 @@ describe("布局与会话交接", () => {
     await shell.type(input, "这个指标怎么");
     input.setSelectionRange(2, 3);
     await shell.press("展开全屏");
-    await shell.show(<Page full visited={shell.visited} />);
+    const expandNav = shell.navigated.at(-1)?.state;
+    await shell.show(
+      <Page full visited={shell.visited} navigated={shell.navigated} navState={expandNav} />,
+    );
     expect(shell.input()).toBe(input);
     await shell.press("切回右侧边栏");
-    await shell.goTo(metric);
+    const dockNav = shell.navigated.at(-1)?.state;
+    await shell.goTo(metric, dockNav);
     await shell.goTo(board);
     expect(shell.visited).toEqual(["/chat", "/units?metric=headcount"]);
     expect(shell.input()).toBe(input);
@@ -136,12 +172,16 @@ describe("布局与会话交接", () => {
 
   test("离开空白全屏时关闭边栏，明确要求停靠则在看板旁打开", async () => {
     const visited: string[] = [];
-    const shell = await harness.mount(<Page full visited={visited} />);
-    await shell.show(<Page page={board} visited={visited} />);
+    const navigated: NavRecord[] = [];
+    const shell = await harness.mount(<Page full visited={visited} navigated={navigated} />);
+    await shell.show(<Page page={board} visited={visited} navigated={navigated} />);
     expect(copilot.open).toBe(false);
-    await shell.show(<Page full visited={visited} />);
+    await shell.show(<Page full visited={visited} navigated={navigated} />);
     await shell.press("在看板旁打开");
-    await shell.show(<Page page={board} visited={visited} />);
+    const dockNav = navigated.at(-1)?.state;
+    await shell.show(
+      <Page page={board} visited={visited} navigated={navigated} navState={dockNav} />,
+    );
     expect(visited).toEqual(["/boards"]);
     expect(copilot.open).toBe(true);
     expect(copilot.mentions).toEqual([]);
@@ -202,6 +242,103 @@ describe("布局与会话交接", () => {
     document.title = "AI 助手 · PA 人员分析";
     await harness.mount(<Page full visited={[]} />, true, { chatId: "s1" });
     expect(document.title).toBe("对话 s1 · PA 人员分析");
+  });
+
+  test("首条消息回执早于全屏导航提交时保留已创建的会话并替换地址", async () => {
+    const changes: unknown[] = [];
+    const pending = Promise.withResolvers<ReturnType<typeof receipt>>();
+    harness.server.receipt = pending.promise;
+    const shell = await openDrawer(board);
+    await shell.send("看趋势");
+    await shell.press("展开全屏");
+    const expandNav = shell.navigated.at(-1)?.state;
+    // Receipt arrives while board blocker holds /chat navigation.
+    await harness.rtl.act(async () => pending.resolve(receipt(2)));
+    expect(copilot.sessionId).toBe("s1");
+    // Blocker proceeds and /chat commits with the expandSlot state.
+    await shell.show(
+      <Page full visited={shell.visited} navigated={shell.navigated} navState={expandNav} />,
+      {
+        chatId: null,
+        expandSlot: expandNav?.copilotNav,
+        onChatChange: (...args) => changes.push(args),
+      },
+    );
+    expect(copilot.sessionId).toBe("s1");
+    expect(changes).toEqual([["s1", true]]);
+  });
+
+  test("取消展开或取消窄屏打开对象时，不污染来源地址也不提前关闭边栏", async () => {
+    const shell = await openDrawer(board);
+    // Click expand, but route blocker cancels -> navState never commits.
+    await shell.press("展开全屏");
+    await shell.show(<Page full visited={shell.visited} navigated={shell.navigated} />);
+    expect(shell.view.getByRole("button", { name: "在看板旁打开" })).toBeTruthy();
+
+    // Narrow screen: click openObject, blocker cancels -> sidebar stays open.
+    harness.server.sessions = [sessionOf("s1", [asked(1, "人数"), answered(2, [cardOf("run_a")])])];
+    await shell.show(
+      <Page
+        page={board}
+        visited={shell.visited}
+        navigated={shell.navigated}
+        workspaceWidth={390}
+      />,
+    );
+    await harness.rtl.act(async () => {
+      copilot.showSidebar(true);
+      copilot.selectSession("s1");
+    });
+    await shell.press("在探索中调整");
+    expect(copilot.open).toBe(true);
+    // Once navigation commits on narrow viewport, overlay hides to reveal the opened chart.
+    const objNav = shell.navigated.at(-1)?.state;
+    await shell.show(
+      <Page
+        page={{ label: "卡片", run_id: "run_a" }}
+        visited={shell.visited}
+        navigated={shell.navigated}
+        navState={objNav}
+        workspaceWidth={390}
+      />,
+    );
+    expect(copilot.open).toBe(false);
+  });
+
+  test("新对话未发送草稿与首轮失败状态在切到历史会话并返回 /chat 后均可找回", async () => {
+    harness.server.sessions = [sessionOf("s1", [asked(1, "旧问"), answered(2, [])])];
+    const shell = await harness.mount(<Page full visited={[]} />, true, { chatId: null });
+    await shell.type(shell.view.getByRole("textbox"), "未发送问题");
+    await harness.rtl.act(async () =>
+      copilot.addMention({ kind: "metric", id: "headcount", title: "在职人数" }),
+    );
+    await shell.show(<Page full visited={[]} />, { chatId: "s1" });
+    expect(copilot.draft).toBe("");
+    await shell.show(<Page full visited={[]} />, { chatId: null });
+    expect(copilot.draft).toBe("未发送问题");
+    expect(copilot.mentions.map((m) => m.id)).toEqual(["headcount"]);
+
+    // First-turn failure while away from /chat also recovers on return.
+    const failed = Promise.withResolvers<ReturnType<typeof receipt>>();
+    harness.server.receipt = failed.promise;
+    await harness.rtl.act(async () => copilot.sendDraft());
+    await shell.show(<Page full visited={[]} />, { chatId: "s1" });
+    await harness.rtl.act(async () => failed.reject(new Error("网络波动")));
+    await shell.show(<Page full visited={[]} />, { chatId: null });
+    expect(copilot.draft).toBe("未发送问题");
+    expect(copilot.failure).toContain("网络波动");
+  });
+
+  test("同名会话标题切到看板时保留看板标题，不会被清理逻辑还原为 AI 助手", async () => {
+    function RouteTitled({ route, override }: { route: string; override?: string }) {
+      modules.useRoutePageTitle(route);
+      modules.usePageTitle(override);
+      return null;
+    }
+    const shell = await harness.mount(<RouteTitled route="AI 助手" override="看板" />);
+    expect(document.title).toBe("看板 · PA 人员分析");
+    await shell.show(<RouteTitled route="看板" override={undefined} />);
+    expect(document.title).toBe("看板 · PA 人员分析");
   });
 });
 
@@ -525,6 +662,22 @@ describe("抽屉", () => {
     expect(copilot.open).toBe(false);
   });
 
+  test("输入框聚焦时拖动调整宽度按 Esc 只取消拖动，不关闭助手", async () => {
+    const { input, view } = await openDrawer();
+    const edge = view.getByRole("separator", { name: "调整 AI 助手宽度" });
+    edge.setPointerCapture = () => {};
+    input().focus();
+    await harness.rtl.act(async () => {
+      harness.rtl.fireEvent.pointerDown(edge, { button: 0, clientX: 500, pointerId: 1 });
+      harness.rtl.fireEvent.pointerMove(edge, { clientX: 450, pointerId: 1 });
+    });
+    await harness.rtl.act(async () => {
+      harness.rtl.fireEvent.keyDown(input(), { key: "Escape" });
+    });
+    expect(copilot.open).toBe(true);
+    expect(edge.hasAttribute("data-resizing")).toBe(false);
+  });
+
   test("触屏上不自动弹出键盘，发送后收起，只有要改问题时才打开", async () => {
     const media = window.matchMedia;
     window.matchMedia = (query) => ({
@@ -605,7 +758,7 @@ describe("抽屉", () => {
     expect(copilot.unopened).toBeTruthy();
   });
 
-  test("运行中的对话遇到 403 时中止订阅且不循环重连", async () => {
+  test("运行中的对话遇到 403 或 404 时中止订阅且不循环重连", async () => {
     harness.server.sessions = [
       sessionOf("s1", [asked(1, "一"), { ...answered(2, []), status: "running" }]),
     ];
@@ -625,5 +778,81 @@ describe("抽屉", () => {
     expect(harness.server.followed).toHaveLength(1);
     expect(copilot.turns).toEqual([]);
     expect(copilot.unopened).toBeTruthy();
+
+    // Refetch returns 404 (deleted in another tab) -> also stays blocked and cannot send.
+    harness.server.answers.getAgentSessionFn = () => {
+      throw Object.assign(new Error("会话不存在"), { status: 404, code: "NOT_FOUND" });
+    };
+    await harness.rtl.act(async () => {
+      await client.invalidateQueries({ queryKey: ["subject-data", "agent-sessions"] });
+    });
+    expect(copilot.turns).toEqual([]);
+    expect(copilot.unopened).toBeTruthy();
+    await harness.rtl.act(async () => copilot.sendDraft("继续问"));
+    expect(harness.server.started).toHaveLength(0);
+  });
+
+  test("删除会话或卸载 Provider 后迟到回执不会重启订阅，全屏删除替换历史记录", async () => {
+    const changes: unknown[] = [];
+    const pending = Promise.withResolvers<ReturnType<typeof receipt>>();
+    harness.server.sessions = [sessionOf("s1", [asked(1, "一"), answered(2, [])])];
+    harness.server.receipt = pending.promise;
+    const shell = await harness.mount(<Page full visited={[]} />, true, {
+      chatId: "s1",
+      onChatChange: (...args) => changes.push(args),
+    });
+    await harness.rtl.act(async () => copilot.sendDraft("二"));
+    await harness.rtl.act(async () => copilot.forgetSession("s1"));
+    expect(changes).toEqual([[undefined, true, "s1"]]);
+    await harness.rtl.act(async () => pending.resolve(receipt(3)));
+    expect(harness.server.followed).toHaveLength(0);
+
+    // Unmount during in-flight first turn -> late receipt never starts follow().
+    const pending2 = Promise.withResolvers<ReturnType<typeof receipt>>();
+    harness.server.receipt = pending2.promise;
+    await harness.rtl.act(async () => copilot.sendDraft("卸载前发送"));
+    await shell.unmount();
+    await harness.rtl.act(async () => pending2.resolve(receipt(4, "s2")));
+    expect(harness.server.followed).toHaveLength(0);
+  });
+
+  test("隐藏助手、切换会话会关闭引用弹层；进入窄屏覆盖态即接管焦点响应 Esc", async () => {
+    harness.server.sessions = [sessionOf("s2", [asked(1, "二"), answered(2, [])])];
+    const shell = await openDrawer(board);
+    await shell.press("引用");
+    expect(await shell.view.findByRole("combobox", { name: "搜索要引用的对象" })).toBeTruthy();
+    // Switching session closes the mention picker so picking cannot write to s2.
+    await harness.rtl.act(async () => copilot.selectSession("s2"));
+    expect(shell.view.queryByRole("combobox", { name: "搜索要引用的对象" })).toBeNull();
+    // Hiding assistant closes the mention picker.
+    await shell.press("引用");
+    expect(await shell.view.findByRole("combobox", { name: "搜索要引用的对象" })).toBeTruthy();
+    await harness.rtl.act(async () => copilot.closeCopilot());
+    expect(shell.view.queryByRole("combobox", { name: "搜索要引用的对象" })).toBeNull();
+
+    // Entering narrow overlay moves focus off an outside element into the overlay panel.
+    await harness.rtl.act(async () => copilot.openCopilot());
+    const outside = document.createElement("button");
+    document.body.append(outside);
+    try {
+      outside.focus();
+      expect(document.activeElement).toBe(outside);
+      await shell.show(
+        <Page
+          page={board}
+          visited={shell.visited}
+          navigated={shell.navigated}
+          workspaceWidth={390}
+        />,
+      );
+      const panel = shell.view.getByRole("complementary", { name: "AI 助手" });
+      expect(panel.contains(document.activeElement)).toBe(true);
+      await harness.rtl.act(
+        async () => void harness.rtl.fireEvent.keyDown(document.activeElement!, { key: "Escape" }),
+      );
+      expect(copilot.open).toBe(false);
+    } finally {
+      outside.remove();
+    }
   });
 });

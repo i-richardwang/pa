@@ -28,8 +28,9 @@ import { briefSections } from "./brief_board";
 import { CrystallizeBriefDialog } from "./CrystallizeBriefDialog";
 import { DeleteSessionDialog } from "./DeleteSessionDialog";
 
+import { AGENT_PANEL_BOUNDS } from "./use_workspace_layout";
+
 const WIDTH_KEY = "pa.agent.width";
-const BOUNDS = { min: 360, max: 600, initial: 420 };
 function useAgentWidth() {
   const [made, setMade] = useState<number | null>(null);
   useLayoutEffect(() => {
@@ -78,7 +79,6 @@ function HeaderAction({
 /** Only while the panel covers the page can Tab lead to controls hidden underneath it. */
 function keepTabInOverlay(event: KeyboardEvent<HTMLElement>): void {
   const panel = event.currentTarget;
-  if (getComputedStyle(panel).position !== "fixed") return;
   const stops = [
     ...panel.querySelectorAll<HTMLElement>(
       "button, a[href], input, textarea, select, [tabindex], [contenteditable]",
@@ -101,7 +101,7 @@ function keepTabInOverlay(event: KeyboardEvent<HTMLElement>): void {
 export function AgentWorkspace({
   presentation,
   overlay,
-  bounds = BOUNDS,
+  bounds = AGENT_PANEL_BOUNDS,
   onNavigate,
   onExpand,
   onDock,
@@ -127,18 +127,35 @@ export function AgentWorkspace({
   const docked = presentation === "docked";
   const visible = presentation !== "hidden";
   const covering = docked && overlay;
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
+  const resizing = useRef(false);
+  const handleResizing = (active: boolean) => {
+    if (active) {
+      resizing.current = true;
+    } else {
+      // Capture-phase Escape cancels the drag before bubbling here; keep the guard for this tick.
+      queueMicrotask(() => {
+        resizing.current = false;
+      });
+    }
+  };
   const id = useId();
   const { made, resize } = useAgentWidth();
   useLayoutEffect(() => {
-    if (!visible) return;
+    if (!covering) return;
     const opener = document.activeElement;
     const drawer = panel.current;
-    if (drawer && getComputedStyle(drawer).position === "fixed")
-      drawer.focus({ preventScroll: true });
+    if (drawer && !drawer.contains(opener)) drawer.focus({ preventScroll: true });
     return () => {
-      if (drawer?.contains(document.activeElement) && opener instanceof HTMLElement) opener.focus();
+      if (
+        !visibleRef.current &&
+        drawer?.contains(document.activeElement) &&
+        opener instanceof HTMLElement
+      )
+        opener.focus();
     };
-  }, [visible]);
+  }, [covering]);
   const host = useMemo<BriefHost>(
     () => ({
       inspect: (runId) => onNavigate(`/explore?run=${encodeURIComponent(runId)}`),
@@ -170,11 +187,7 @@ export function AgentWorkspace({
           !event.currentTarget.contains(event.target)
         )
           return;
-        if (
-          event.key === "Escape" &&
-          !(event.target instanceof Element && event.target.hasAttribute("data-resizing"))
-        )
-          closeCopilot();
+        if (event.key === "Escape" && !resizing.current) closeCopilot();
         if (covering && event.key === "Tab") keepTabInOverlay(event);
       }}
       ref={panel}
@@ -189,6 +202,7 @@ export function AgentWorkspace({
           made={made}
           grows="start"
           onResize={resize}
+          onResizing={handleResizing}
         />
       )}
       <header className="flex h-titlebar shrink-0 items-center gap-1 px-3">
@@ -243,6 +257,7 @@ export function AgentWorkspace({
         className={column}
         composer={(jumpToEnd) => (
           <AgentComposer
+            active={visible}
             jumpToEnd={jumpToEnd}
             className={full ? `${column} pt-2 pb-4 @2xl/page:pb-6` : "px-3 pt-2 pb-3"}
           />

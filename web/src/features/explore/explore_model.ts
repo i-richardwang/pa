@@ -108,22 +108,21 @@ function visibleOrgScope(
   return visible;
 }
 
-export function cardLaunch(target: ExploreTarget, org?: ViewSpec["org_scope"] | null): CardLaunch {
-  const narrowed = org ? { org_scope: org } : {};
+export function cardLaunch(target: ExploreTarget): CardLaunch {
   switch (target.kind) {
     case "run":
       return { kind: "run", run_id: target.id };
     case "artifact":
-      return { kind: "artifact", input: { artifact_id: target.id, ...narrowed } };
+      return { kind: "artifact", input: { artifact_id: target.id } };
     case "view":
-      return { kind: "query", input: { from: target.id, ...narrowed } };
+      return { kind: "query", input: { from: target.id } };
     case "metrics":
       return {
         kind: "query",
-        input: { metrics: target.ids.map((unit_id) => ({ unit_id })), ...narrowed },
+        input: { metrics: target.ids.map((unit_id) => ({ unit_id })) },
       };
     case "unit":
-      return { kind: "query", input: { metrics: [target.id], ...narrowed } };
+      return { kind: "query", input: { metrics: [target.id] } };
   }
 }
 

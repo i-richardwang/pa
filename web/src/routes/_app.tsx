@@ -10,7 +10,7 @@ import {
 } from "@tanstack/react-router";
 import { type ReactElement, useCallback, useEffect, useMemo, useState } from "react";
 import { AccountDialog, ApiKeysDialog } from "#/features/auth";
-import { exploreTarget, validateExploreSearch } from "#/features/explore";
+import { type ExploreSearch, exploreTarget } from "#/features/explore";
 import {
   artifactsQueryOptions,
   boardsQueryOptions,
@@ -26,7 +26,7 @@ import {
   workspaceQueryOptions,
 } from "#/queries";
 import { AgentCopilotProvider, useAgentCopilot } from "#/shared/agent/copilot_context";
-import { useWorkspaceLayout } from "#/shared/agent/use_workspace_layout";
+import { useWorkspaceLayout, type WorkspaceNavState } from "#/shared/agent/use_workspace_layout";
 import { AgentWorkspace } from "#/shared/agent/AgentWorkspace";
 import {
   AppShell,
@@ -82,10 +82,26 @@ function AppRoute(): ReactElement {
       return undefined;
     },
   });
+  const chatOrigin = useRouterState({
+    select: (state) => (state.resolvedLocation ?? state.location).state.chatOrigin,
+  });
+  const copilotNav = useRouterState({
+    select: (state) => (state.resolvedLocation ?? state.location).state.copilotNav,
+  });
+  const navState = useMemo<WorkspaceNavState>(
+    () => ({ chatOrigin, copilotNav }),
+    [chatOrigin, copilotNav],
+  );
   const onChatChange = useCallback(
-    (id: string | undefined, replace: boolean) => {
-      if (replace && router.state.location.pathname.replace(/\/$/, "") !== "/chat") return;
-      void router.navigate({ href: chatHref(id), replace });
+    (id: string | undefined, replace: boolean, fromId?: string) => {
+      const currentPath = router.state.location.pathname.replace(/\/$/, "");
+      if (replace && currentPath !== chatHref(fromId)) return;
+      const origin = (router.state.resolvedLocation ?? router.state.location).state.chatOrigin;
+      void router.navigate({
+        href: chatHref(id),
+        replace,
+        ...(origin && { state: { chatOrigin: origin } }),
+      });
     },
     [router],
   );
@@ -93,9 +109,10 @@ function AppRoute(): ReactElement {
     <AgentCopilotProvider
       enabled={config.data?.agent_enabled === true}
       chatId={chatId}
+      expandSlot={copilotNav?.kind === "expand" ? copilotNav : undefined}
       onChatChange={onChatChange}
     >
-      <AppLayout isChat={chatId !== undefined} />
+      <AppLayout isChat={chatId !== undefined} navState={navState} />
     </AgentCopilotProvider>
   );
 }
@@ -104,7 +121,13 @@ function chatHref(id?: string) {
   return id ? `/chat/${encodeURIComponent(id)}` : "/chat";
 }
 
-function AppLayout({ isChat }: { isChat: boolean }): ReactElement | null {
+function AppLayout({
+  isChat,
+  navState,
+}: {
+  isChat: boolean;
+  navState: WorkspaceNavState;
+}): ReactElement | null {
   const copilot = useAgentCopilot();
   const routeContext = Route.useRouteContext();
   const router = useRouter();
@@ -118,10 +141,7 @@ function AppLayout({ isChat }: { isChat: boolean }): ReactElement | null {
     select: (state) => {
       const match = state.matches.at(-1);
       if (match?.routeId !== "/_app/explore") return false;
-      return (
-        exploreTarget(validateExploreSearch(state.location.search as Record<string, unknown>)) !==
-        null
-      );
+      return exploreTarget(match.search as ExploreSearch) !== null;
     },
   });
 
@@ -157,8 +177,8 @@ function AppLayout({ isChat }: { isChat: boolean }): ReactElement | null {
   const directoryQuery = useQuery({ ...orgDirectoryQueryOptions, enabled: accountOpen });
 
   const navigate = useCallback(
-    (path: string) => {
-      void router.navigate({ href: path });
+    (path: string, state?: WorkspaceNavState) => {
+      void router.navigate({ href: path, ...(state && { state }) });
     },
     [router],
   );
@@ -243,7 +263,7 @@ function AppLayout({ isChat }: { isChat: boolean }): ReactElement | null {
     dock,
     mounted,
     hasOrigin,
-  } = useWorkspaceLayout(copilot, isChat, navigate);
+  } = useWorkspaceLayout(copilot, isChat, navigate, navState);
   const chat = chatHref(copilot.sessionId);
   const goTo = useCallback(
     (path: string) => navigate(path === "/chat" ? chat : path),
@@ -269,7 +289,9 @@ function AppLayout({ isChat }: { isChat: boolean }): ReactElement | null {
               bounds={bounds ?? undefined}
               onNavigate={openObject}
               hasOrigin={hasOrigin}
-              onExpand={() => expand(router.state.location.href, chat)}
+              onExpand={() =>
+                expand((router.state.resolvedLocation ?? router.state.location).href, chat)
+              }
               onDock={() => dock(SHELL_PATHS.boards)}
             />
           ) : null
@@ -280,6 +302,7 @@ function AppLayout({ isChat }: { isChat: boolean }): ReactElement | null {
                 workspaceRef,
                 chatHref: chat,
                 open: presentation === "docked",
+                covering: presentation === "docked" && overlay,
                 running: isRunning,
                 finished,
                 onPage: presentation === "full",

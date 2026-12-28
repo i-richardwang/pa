@@ -94,8 +94,7 @@ describe("explore_model", () => {
     expect(targetKey({ kind: "metrics", ids: ["a", "b"] })).toBe("metrics:a,b");
   });
 
-  test("独立打开按资产定义查询，只有显式指定的范围才传给新查询", () => {
-    const org = [{ kind: "scoped" as const, organizations: ["产品与技术事业部"] }];
+  test("独立打开按资产定义构造对应的查询启动参数", () => {
     expect(cardLaunch({ kind: "unit", id: "u1" })).toEqual({
       kind: "query",
       input: { metrics: ["u1"] },
@@ -104,22 +103,14 @@ describe("explore_model", () => {
       kind: "artifact",
       input: { artifact_id: "a1" },
     });
-    expect(cardLaunch({ kind: "run", id: "r1" }, org)).toEqual({ kind: "run", run_id: "r1" });
-    expect(cardLaunch({ kind: "artifact", id: "a1" }, org)).toEqual({
-      kind: "artifact",
-      input: { artifact_id: "a1", org_scope: org },
-    });
-    expect(cardLaunch({ kind: "view", id: "v1" }, null)).toEqual({
+    expect(cardLaunch({ kind: "run", id: "r1" })).toEqual({ kind: "run", run_id: "r1" });
+    expect(cardLaunch({ kind: "view", id: "v1" })).toEqual({
       kind: "query",
       input: { from: "v1" },
     });
-    expect(cardLaunch({ kind: "metrics", ids: ["a", "b"] }, null)).toEqual({
+    expect(cardLaunch({ kind: "metrics", ids: ["a", "b"] })).toEqual({
       kind: "query",
       input: { metrics: [{ unit_id: "a" }, { unit_id: "b" }] },
-    });
-    expect(cardLaunch({ kind: "unit", id: "u1" }, org)).toEqual({
-      kind: "query",
-      input: { metrics: ["u1"], org_scope: org },
     });
   });
 

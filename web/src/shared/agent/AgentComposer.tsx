@@ -80,21 +80,36 @@ const typesOnScreen = () => window.matchMedia("(pointer: coarse)").matches;
 
 /** Writes the next message, with what it points at shown in it and each part removable. */
 export function AgentComposer({
+  active = true,
   className,
   jumpToEnd,
 }: {
+  active?: boolean;
   className?: string;
   jumpToEnd?: () => void;
 }): ReactElement {
   const copilot = useAgentCopilot();
-  const { draft, setDraft, mentions, page, isRunning, isRunningHere } = copilot;
+  const { draft, setDraft, mentions, page, isRunning, isRunningHere, slotKey } = copilot;
   const { focusKey, claimFocus, runningSessionId, locked, asking } = copilot;
   const input = useRef<HTMLTextAreaElement>(null);
   const box = useRef<HTMLDivElement>(null);
   /** Where the `@` that opened the picker stands in the draft. */
   const [typedAt, setTypedAt] = useState<number>();
   const [picking, setPicking] = useState(false);
+  const [pickerSlot, setPickerSlot] = useState(slotKey);
   const returnCaret = useRef<number>(undefined);
+  if (pickerSlot !== slotKey) {
+    setPickerSlot(slotKey);
+    if (picking) setPicking(false);
+    if (typedAt !== undefined) setTypedAt(undefined);
+    returnCaret.current = undefined;
+  }
+  useEffect(() => {
+    if (active) return;
+    setPicking(false);
+    setTypedAt(undefined);
+    returnCaret.current = undefined;
+  }, [active]);
   const mentionsFull = mentions.length >= MAX_MENTIONS;
   const sending = asking !== undefined;
   const canStop = isRunningHere && !sending;
@@ -223,8 +238,8 @@ export function AgentComposer({
               setTypedAt(undefined);
               setPicking(false);
             }}
-            open={picking}
-            returnFocus={input}
+            open={active && picking}
+            returnFocus={active ? input : false}
           />
           {jumpToEnd && (
             <Magpie.IconButton

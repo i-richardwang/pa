@@ -34,6 +34,7 @@ export function ViewPage({ id, open, navigation }: PageProps): ReactElement {
         </Button>
       }
       link={assetLink("/explore", { view: id })}
+      linkLabel="复制分析链接"
     >
       <SheetSection>
         {view.description ? (

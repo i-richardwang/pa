@@ -4,7 +4,7 @@ import type * as React from "react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { cn } from "#/lib/cn";
 import { hasPrimaryModifier, isEditableTarget } from "#/lib/keyboard";
-import { usePageTitle } from "#/lib/page_title";
+import { usePageTitle, useRoutePageTitle } from "#/lib/page_title";
 import { ErrorBoundary } from "#/ui/kit/error_boundary";
 import * as Magpie from "#/ui/primitives/magpie/components/ui/index";
 import { Titlebar } from "#/ui/primitives/titlebar";
@@ -26,6 +26,8 @@ import { ShortcutsDialog } from "./view_chrome.tsx";
 /** The built-in agent as the shell knows it: something to open, which may be at work. */
 type ShellCopilot = {
   open: boolean;
+  /** The docked assistant covers the page on narrow viewports. */
+  covering?: boolean;
   running: boolean;
   finished?: boolean;
   chatHref?: string;
@@ -131,6 +133,7 @@ export function AppShell({
   }, [paletteOpen, setPaletteOpen, hasCopilot, toggleCopilot]);
 
   const resolvedTitle = title ?? routeTitle(shownPathname);
+  useRoutePageTitle(resolvedTitle);
 
   return (
     <ShellChromeProvider>
@@ -216,6 +219,7 @@ function MainColumn({
       <div
         data-page-measure={measure}
         data-split-view={split || undefined}
+        inert={copilot?.covering || undefined}
         className={cn(
           "@container/page flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-3xl bg-page",
           PAGE_WIDTH[measure],

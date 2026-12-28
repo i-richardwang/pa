@@ -320,7 +320,10 @@ export async function agentHarness() {
   const ui = await import("../src/ui/index");
   const { AgentCopilotProvider } = await import("../src/shared/agent/copilot_context");
 
-  type ChatRoute = Pick<ComponentProps<typeof AgentCopilotProvider>, "chatId" | "onChatChange">;
+  type ChatRoute = Pick<
+    ComponentProps<typeof AgentCopilotProvider>,
+    "chatId" | "expandSlot" | "onChatChange"
+  >;
   async function mount(children: ReactNode, enabled = true, route?: ChatRoute) {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const tree = (content: ReactNode, address = route) => (
@@ -336,11 +339,12 @@ export async function agentHarness() {
         </ui.Magpie.UiScope>
       </QueryClientProvider>
     );
-    const { rerender } = await rtl.act(async () => rtl.render(tree(children)));
+    const { rerender, unmount } = await rtl.act(async () => rtl.render(tree(children)));
     const view = rtl.within(document.body);
     return {
       client,
       view,
+      unmount: () => rtl.act(async () => unmount()),
       show: (content: ReactNode, address?: ChatRoute) =>
         rtl.act(async () => rerender(tree(content, address))),
       click: (target: Element) =>

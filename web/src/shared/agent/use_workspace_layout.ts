@@ -8,6 +8,13 @@ const PANEL = {
   bounds: { min: 360, initial: 420, max: 600 },
 } as const;
 
+export const AGENT_PANEL_BOUNDS = PANEL.bounds;
+
+export type WorkspaceNavState = {
+  chatOrigin?: string;
+  copilotNav?: { kind: "expand" | "dock" | "object"; token: number; slotKey?: string };
+};
+
 export function agentBounds(width: number | null) {
   if (width === null) return PANEL.bounds;
   if (width < PANEL.threshold) return null;
@@ -20,13 +27,14 @@ export function agentBounds(width: number | null) {
   };
 }
 
-/** Only a committed departure from the full page can change the dock preference automatically. */
+/** Navigation intents ride in history state and take effect only once the route commits. */
 export function useWorkspaceLayout(
   copilot: AgentCopilot,
   isChat: boolean,
-  navigate: (href: string) => void,
+  navigate: (href: string, state?: WorkspaceNavState) => void,
+  navState?: WorkspaceNavState,
 ) {
-  const { enabled, open, isRunning, focusComposer, showSidebar } = copilot;
+  const { enabled, open, isRunning, focusComposer, showSidebar, slotKey } = copilot;
   const [workspace, workspaceRef] = useState<HTMLDivElement | null>(null);
   const [width, setWidth] = useState<number | null>(null);
   useLayoutEffect(() => {
@@ -40,24 +48,35 @@ export function useWorkspaceLayout(
   }, [workspace]);
   const bounds = agentBounds(width);
   const overlay = bounds === null;
-  const [origin, setOrigin] = useState<string>();
-  const leaving = useRef<"dock" | "object" | undefined>(undefined);
+  const origin = isChat ? navState?.chatOrigin : undefined;
+  const nav = navState?.copilotNav;
+  const nextToken = useRef(0);
+  const minted = useRef(new Set<number>());
   const wasChat = useRef(isChat);
-  const leaveChat = useEffectEvent(() => {
-    const busy = !!(
-      copilot.turns.length ||
-      copilot.isRunningHere ||
-      copilot.draft.trim() ||
-      copilot.mentions.length
-    );
-    showSidebar(leaving.current === "dock" || (!overlay && (leaving.current === "object" || busy)));
-    leaving.current = undefined;
-    setOrigin(undefined);
-  });
+  const onCommit = useEffectEvent(
+    (nowChat: boolean, committedNav: WorkspaceNavState["copilotNav"]) => {
+      const committedKind =
+        committedNav && minted.current.delete(committedNav.token) ? committedNav.kind : undefined;
+      if (!wasChat.current && nowChat) {
+        if (committedKind === "expand") focusComposer();
+      } else if (wasChat.current && !nowChat) {
+        const busy = !!(
+          copilot.turns.length ||
+          copilot.isRunningHere ||
+          copilot.draft.trim() ||
+          copilot.mentions.length
+        );
+        showSidebar(committedKind === "dock" || (!overlay && (committedKind === "object" || busy)));
+        if (committedKind === "dock") focusComposer();
+      } else if (!nowChat && committedKind === "object") {
+        showSidebar(!overlay);
+      }
+      wasChat.current = nowChat;
+    },
+  );
   useLayoutEffect(() => {
-    if (wasChat.current && !isChat) leaveChat();
-    wasChat.current = isChat;
-  }, [isChat]);
+    onCommit(isChat, nav);
+  }, [isChat, nav]);
   const presentation = !enabled ? "hidden" : isChat ? "full" : open ? "docked" : "hidden";
   const [mounted, setMounted] = useState(false);
   const [finished, setFinished] = useState(false);
@@ -69,23 +88,23 @@ export function useWorkspaceLayout(
     running.current = isRunning;
   }, [presentation, isRunning]);
 
+  const mint = useCallback((kind: "expand" | "dock" | "object", extra?: { slotKey?: string }) => {
+    const token = ++nextToken.current;
+    minted.current.add(token);
+    return { kind, token, ...extra };
+  }, []);
+
   const openObject = useCallback(
     (path: string) => {
-      if (isChat) leaving.current = "object";
-      else showSidebar(!overlay);
-      navigate(path);
+      navigate(path, { copilotNav: mint("object") });
     },
-    [isChat, overlay, navigate, showSidebar],
+    [navigate, mint],
   );
   function expand(from: string, chat: string) {
-    setOrigin(from);
-    focusComposer();
-    navigate(chat);
+    navigate(chat, { chatOrigin: from, copilotNav: mint("expand", { slotKey }) });
   }
   function dock(fallback: string) {
-    leaving.current = "dock";
-    focusComposer();
-    navigate(origin ?? fallback);
+    navigate(origin ?? fallback, { copilotNav: mint("dock") });
   }
   return {
     workspaceRef,

@@ -165,6 +165,20 @@ export class KernelAgentService {
     const ids = new Set(context.cards);
     if (context.run_id) ids.add(context.run_id);
     if (handoff) ids.add(handoff.run_id);
+    const mentionKeys = new Set(
+      (context.mentions ?? []).map(({ kind, id, version }) =>
+        [kind, id, version].filter((part) => part !== undefined).join(":"),
+      ),
+    );
+    if (context.board_id) mentionKeys.add(`board:${context.board_id}`);
+    if (context.unit_id)
+      mentionKeys.add(
+        ["metric", context.unit_id, context.unit_version]
+          .filter((part) => part !== undefined)
+          .join(":"),
+      );
+    if (ids.size + mentionKeys.size > 10)
+      throw new AgentRequestError(400, "VALIDATION_ERROR", "单次提问最多引用 10 项");
     const cards = [];
     for (const runId of ids) {
       const card = await openCard(live, runId);

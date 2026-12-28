@@ -81,13 +81,17 @@ function snapshot(refs: readonly Mention[]): AgentTurnRequest["context"] {
   return { ...(cards.length && { cards }), ...(mentions.length && { mentions }) };
 }
 
+const NEW_KEY = "new";
 interface Slot {
   key: string;
   sessionId?: string;
+  /** Distinguishes an explicit fresh new chat from an earlier in-flight first turn. */
+  seq: number;
 }
-const slotFor = (sessionId?: string): Slot => ({
-  key: sessionId ?? `new:${randomUuid()}`,
+const slotFor = (sessionId: string | undefined, seq: number): Slot => ({
+  key: sessionId ?? NEW_KEY,
   sessionId,
+  seq: sessionId ? 0 : seq,
 });
 /** What the server accepts in one message. */
 export const MAX_MENTIONS = 10;
@@ -103,6 +107,8 @@ export interface AgentCopilot {
   toggleCopilot: () => void;
 
   sessionId: string | undefined;
+  /** Stable identifier of the active conversation or new-chat draft slot. */
+  slotKey: string;
   selectSession: (id: string | undefined) => void;
   /** Leaves a conversation that is being deleted, along with the turn it runs. */
   forgetSession: (id: string) => void;
@@ -181,27 +187,51 @@ export function useRegisterPageContext(page: PageContext | undefined): void {
 export function AgentCopilotProvider({
   enabled,
   chatId,
+  expandSlot,
   onChatChange,
   children,
 }: {
   enabled: boolean;
   /** Undefined outside chat, null at the new conversation address. */
   chatId?: string | null;
-  onChatChange?: (id: string | undefined, replace: boolean) => void;
+  /** Committed expand intent from history state, used if a new chat resolved mid-navigation. */
+  expandSlot?: { token: number; slotKey?: string };
+  onChatChange?: (id: string | undefined, replace: boolean, fromId?: string) => void;
   children: ReactNode;
 }): ReactElement {
   const client = useQueryClient();
   const [open, setOpen] = useState(false);
+  const newSeq = useRef(1);
+  const promoted = useRef<{ slotKey: string; sessionId: string }>(undefined);
+  const handledExpand = useRef(new Set<number>());
+  const pendingRedirect = useRef<string>(undefined);
   const [address, setAddress] = useState(chatId);
-  const [slot, setSlot] = useState(() => slotFor(chatId ?? undefined));
+  const [slot, setSlot] = useState<Slot>(() => slotFor(chatId ?? undefined, newSeq.current));
   if (address !== chatId) {
     setAddress(chatId);
-    if (chatId !== undefined && slot.sessionId !== (chatId ?? undefined))
-      setSlot(slotFor(chatId ?? undefined));
+    const expanded =
+      chatId === null &&
+      expandSlot !== undefined &&
+      !handledExpand.current.has(expandSlot.token) &&
+      expandSlot.slotKey !== undefined &&
+      promoted.current?.slotKey === expandSlot.slotKey &&
+      slot.sessionId === promoted.current.sessionId;
+    if (expanded) {
+      handledExpand.current.add(expandSlot.token);
+      pendingRedirect.current = slot.sessionId;
+    } else if (chatId !== undefined && slot.sessionId !== (chatId ?? undefined)) {
+      setSlot(slotFor(chatId ?? undefined, newSeq.current));
+    }
   }
   const { key, sessionId } = slot;
+  const slotKey = sessionId ?? `${NEW_KEY}:${slot.seq}`;
   const [live, setLive] = useState<LiveTurn>();
-  const [asking, setAsking] = useState<{ question: string; key: string }>();
+  const [asking, setAsking] = useState<{
+    token: number;
+    question: string;
+    key: string;
+    seq: number;
+  }>();
   const [lostTurn, setLostTurn] = useState<{ sessionId: string; turnId: number }>();
   const [drafts, setDrafts] = useState(() => new Map<string, Draft>());
   const draft = drafts.get(key) ?? EMPTY;
@@ -219,12 +249,26 @@ export function AgentCopilotProvider({
   );
   const [focusKey, setFocusKey] = useState(0);
 
+  const alive = useRef(true);
+  const forgotten = useRef(new Set<string>());
+  const sendToken = useRef(0);
   const subscription = useRef<AbortController>(undefined);
   const selected = useRef({ slot, chatId, onChatChange });
   useLayoutEffect(() => {
     selected.current = { slot, chatId, onChatChange };
+    const id = pendingRedirect.current;
+    if (id) {
+      pendingRedirect.current = undefined;
+      onChatChange?.(id, true);
+    }
   }, [slot, chatId, onChatChange]);
-  useEffect(() => () => subscription.current?.abort(), []);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+      subscription.current?.abort();
+    };
+  }, []);
 
   const session = useQuery({
     ...agentSessionQueryOptions(sessionId ?? ""),
@@ -288,6 +332,9 @@ export function AgentCopilotProvider({
     : session.data?.locked
       ? (session.data.locked_reason ?? "对话已锁定")
       : undefined;
+  const errorStatus = session.error !== null ? normalizeAppError(session.error).status : undefined;
+  const terminalError = errorStatus === 401 || errorStatus === 403 || errorStatus === 404;
+  const blocked = Boolean(locked || terminalError);
   const isRunning = asking !== undefined || live?.turn.status === "running";
   async function start(
     prompt: string,
@@ -295,22 +342,34 @@ export function AgentCopilotProvider({
     sent?: Draft,
   ): Promise<void> {
     const message = prompt.trim();
-    if (!message || isRunning || locked || !enabled) return;
-    setFailure(key);
+    if (!message || isRunning || blocked || !enabled) return;
+    const startSlot = slot;
+    const startKey = startSlot.key;
+    const token = ++sendToken.current;
+    setFailure(startKey);
     setLostTurn(undefined);
-    setAsking({ question: message, key });
+    setAsking({ token, question: message, key: startKey, seq: startSlot.seq });
     const request = { message, ...(context && { context }) };
     try {
       const receipt = await startAgentTurn({
-        ...(sessionId && { session_id: sessionId }),
+        ...(startSlot.sessionId && { session_id: startSlot.sessionId }),
         ...request,
         idempotency_key: randomUuid(),
       });
       const id = receipt.session_id;
+      if (
+        !alive.current ||
+        forgotten.current.has(id) ||
+        (startSlot.sessionId !== undefined && forgotten.current.has(startSlot.sessionId))
+      )
+        return;
+      if (startKey === NEW_KEY)
+        promoted.current = { slotKey: `${NEW_KEY}:${startSlot.seq}`, sessionId: id };
       setDrafts((all) => {
         const next = new Map(all);
-        const current = next.get(key) ?? EMPTY;
-        next.delete(key);
+        const sameNew = startKey === NEW_KEY && newSeq.current === startSlot.seq;
+        const current = startKey !== NEW_KEY || sameNew ? (next.get(startKey) ?? EMPTY) : EMPTY;
+        if (startKey === NEW_KEY && sameNew) next.delete(NEW_KEY);
         next.set(id, {
           ...current,
           submitted: { ...request, turnId: receipt.turn_id },
@@ -321,50 +380,55 @@ export function AgentCopilotProvider({
         return next;
       });
       const active = selected.current;
-      if (active.slot.key === key && sessionId !== id) {
-        setSlot(slotFor(id));
+      const sameSlot =
+        active.slot.key === startKey && (startKey !== NEW_KEY || active.slot.seq === startSlot.seq);
+      if (sameSlot && startSlot.sessionId !== id) {
+        setSlot(slotFor(id, newSeq.current));
         if (active.chatId === null) active.onChatChange?.(id, true);
       }
       follow(beginLiveTurn(receipt, message));
       refresh(id);
     } catch (error) {
-      update(key, (current) => ({
+      if (
+        !alive.current ||
+        (startSlot.sessionId !== undefined && forgotten.current.has(startSlot.sessionId))
+      )
+        return;
+      if (startKey === NEW_KEY && newSeq.current !== startSlot.seq) return;
+      update(startKey, (current) => ({
         ...current,
         failure: errorText(error) ?? UNREACHABLE,
         text: current.text || (sent ? prompt : ""),
       }));
-      if (sessionId) refresh(sessionId);
+      if (startSlot.sessionId) refresh(startSlot.sessionId);
     } finally {
-      setAsking(undefined);
+      if (alive.current) setAsking((cur) => (cur?.token === token ? undefined : cur));
     }
   }
 
   function sendDraft(suggestion?: string) {
     const written = suggestion ?? draft.text;
-    if (!written.trim() || isRunning || locked || !enabled) return;
+    if (!written.trim() || isRunning || blocked || !enabled) return;
     if (suggestion === undefined) update(key, (d) => ({ ...d, text: "" }));
     void start(written, snapshot(draft.mentions), draft);
   }
-  const selectSession = useCallback(
-    (id: string | undefined) => {
-      const active = selected.current;
-      const prevKey = active.slot.key;
-      if (prevKey.startsWith("new:") && asking?.key !== prevKey) {
-        setDrafts((all) => {
-          const prev = all.get(prevKey);
-          if (!prev || prev.text || prev.mentions.length || prev.failure || prev.submitted)
-            return all;
-          const next = new Map(all);
-          next.delete(prevKey);
-          return next;
-        });
-      }
-      if (active.chatId !== undefined && (active.chatId ?? undefined) !== id)
-        active.onChatChange?.(id, false);
-      else setSlot(slotFor(id));
-    },
-    [asking?.key],
-  );
+  const selectSession = useCallback((id: string | undefined) => {
+    const active = selected.current;
+    if (id === undefined && active.slot.sessionId === undefined) {
+      newSeq.current += 1;
+      setDrafts((all) => {
+        if (!all.has(NEW_KEY)) return all;
+        const next = new Map(all);
+        next.delete(NEW_KEY);
+        return next;
+      });
+      setSlot(slotFor(undefined, newSeq.current));
+      return;
+    }
+    if (active.chatId !== undefined && (active.chatId ?? undefined) !== id)
+      active.onChatChange?.(id, false);
+    else setSlot(slotFor(id, newSeq.current));
+  }, []);
   const focusWanted = useRef(false);
   const focusComposer = useCallback(() => {
     focusWanted.current = true;
@@ -381,11 +445,6 @@ export function AgentCopilotProvider({
   }
 
   const here = live !== undefined && live.sessionId === sessionId;
-  const authRefused =
-    session.error !== null &&
-    (normalizeAppError(session.error).status === 401 ||
-      normalizeAppError(session.error).status === 403);
-  const blocked = Boolean(locked || authRefused);
   const superseded =
     here &&
     live.turn.status !== "running" &&
@@ -406,6 +465,8 @@ export function AgentCopilotProvider({
     [blocked, stored, here, superseded, live],
   );
 
+  const askingHere =
+    asking !== undefined && asking.key === key && (key !== NEW_KEY || asking.seq === slot.seq);
   const { submitted } = draft;
   const copilot: AgentCopilot = {
     enabled,
@@ -415,22 +476,31 @@ export function AgentCopilotProvider({
     closeCopilot: useCallback(() => setOpen(false), []),
     toggleCopilot: () => (open ? setOpen(false) : openCopilot()),
     sessionId,
+    slotKey,
     selectSession,
     forgetSession: (id) => {
+      forgotten.current.add(id);
       if (live?.sessionId === id) {
         subscription.current?.abort();
         setLive(undefined);
       }
+      if (lostTurn?.sessionId === id) setLostTurn(undefined);
+      setAsking((cur) => (cur?.key === id ? undefined : cur));
       setDrafts((all) => {
+        if (!all.has(id)) return all;
         const next = new Map(all);
         next.delete(id);
         return next;
       });
-      if (selected.current.slot.sessionId === id) selectSession(undefined);
+      const active = selected.current;
+      if (active.slot.sessionId === id) {
+        if (active.chatId === id) active.onChatChange?.(undefined, true, id);
+        else setSlot(slotFor(undefined, newSeq.current));
+      }
     },
     turns,
     loading: session.isLoading && turns.length === 0,
-    asking: asking?.key === key ? asking?.question : undefined,
+    asking: askingHere ? asking.question : undefined,
     // The completion event precedes the snapshot. Keep the visible text through that gap
     // without promoting it to a stored answer, or showing it after access has been withdrawn.
     tentative:
@@ -443,7 +513,7 @@ export function AgentCopilotProvider({
         : "",
     isRunning,
     runningSessionId: live?.turn.status === "running" ? live.sessionId : undefined,
-    isRunningHere: asking ? asking.key === key : here && isRunning,
+    isRunningHere: asking ? askingHere : here && isRunning,
     failure: draft.failure,
     locked,
     unopened:

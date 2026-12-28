@@ -143,7 +143,6 @@ export function useExploreCards({
     amend: (visit: CardVisit) => current && record({ visit, pins: current.pins }, current.lineage),
     openRun: (id: string) => start({ kind: "run", id }),
     leave: (next: ExploreSearch = {}) => {
-      abandonLaunch();
       onSearchChange(next);
     },
   };
