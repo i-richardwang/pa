@@ -81,8 +81,8 @@ test("探索图表和助手并列，引用当前运行不改变分析地址", as
   expect(copilot.mentions.map((m) => m.id)).toEqual(["run_a", "run_b"]);
   await press("最近打开");
   expect(view.getAllByRole("menuitem").map((m) => m.textContent)).toEqual([
-    "卡片 run_b2026-11",
-    "卡片 run_a2026-11",
+    "卡片 run_b2026年11月 · 按组织",
+    "卡片 run_a2026年11月 · 按组织",
   ]);
   await press("返回探索");
   expect(address).toEqual({});

@@ -4,7 +4,7 @@ import type * as React from "react";
 import { useState } from "react";
 import { cn } from "#/lib/cn";
 import * as Magpie from "#/ui/primitives/magpie/components/ui/index";
-import { MenuChoice } from "#/ui/primitives/menu";
+import { MenuIconChoices } from "#/ui/primitives/menu";
 import { availableShortcuts } from "./navigation.ts";
 
 /** The pane's primary key, a plain key for editing, or a quiet navigation action. */
@@ -42,23 +42,15 @@ const THEME_OPTIONS: ReadonlyArray<{
 export function ThemeSwitcher(): React.ReactElement {
   const [preference, setPreference] = useState(getThemePreference);
   return (
-    <Magpie.MenuRadioGroup
+    <MenuIconChoices
       label="外观"
-      aria-label="主题外观"
-      onValueChange={(picked) => {
-        const option = THEME_OPTIONS.find(({ value }) => value === picked);
-        if (!option) return;
-        setThemePreference(option.value);
-        setPreference(option.value);
-      }}
+      options={THEME_OPTIONS}
       value={preference}
-    >
-      {THEME_OPTIONS.map((option) => (
-        <MenuChoice key={option.value} icon={option.icon} value={option.value}>
-          {option.label}
-        </MenuChoice>
-      ))}
-    </Magpie.MenuRadioGroup>
+      onValueChange={(next) => {
+        setThemePreference(next);
+        setPreference(next);
+      }}
+    />
   );
 }
 

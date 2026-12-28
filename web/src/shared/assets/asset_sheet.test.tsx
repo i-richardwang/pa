@@ -11,6 +11,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useState } from "react";
 import { cityDiff, countOf, ratioOf } from "../../../tests/definitions";
 import { installHappyDom } from "../../../tests/happy_dom";
+import { metricLineage, traceLineage } from "./lineage_model";
 import type { AgentCopilot } from "#/shared/agent/copilot_context";
 import type { AssetPage, UnitsNavigation } from "./units_model";
 
@@ -92,6 +93,47 @@ const inspect = (id: string, version = "1"): MetricInspection => ({
   official_views: [],
   boards: [],
   ...extra,
+});
+
+test("关系图保留直接读取和经指标读取的两条路径，按版本去重，隐藏不可见的来源", () => {
+  const metric = inspect("turnover");
+  const first = metric.calls[0]!;
+  metric.calls.push(first, { ...first, version: "2", sources: ["hidden"] });
+  const { columns, edges } = metricLineage(metric, [{ id: "staff", title: "人员月快照" }]);
+  expect(columns.flat().map((n) => n.key)).toEqual([
+    "source:staff",
+    "metric:headcount@1",
+    "metric:leavers@1",
+    "metric:headcount@2",
+    "metric:turnover@1",
+  ]);
+  expect(edges.filter((e) => e.from === "source:staff").map((e) => e.to)).toEqual([
+    "metric:headcount@1",
+    "metric:leavers@1",
+    "metric:turnover@1",
+  ]);
+  expect(edges.filter((e) => e.to === "metric:turnover@1")).toHaveLength(4);
+  expect(traceLineage("metric:headcount@1", edges)).toEqual(
+    new Set(["source:staff", "metric:headcount@1", "metric:turnover@1"]),
+  );
+});
+
+test("看板沿可见视图连接，没有视图时直连，追踪单一分支不带出相邻视图", () => {
+  const inspection = inspect("turnover");
+  inspection.official_views = [VIEW, { ...VIEW, id: "other", title: "另一视图" }];
+  inspection.boards = [
+    { id: "summary", title: "总览", official_views: [VIEW.id, VIEW.id, "hidden"] },
+    { id: "direct", title: "报告", official_views: [] },
+  ];
+  const { edges } = metricLineage(inspection, []);
+  expect(edges.filter((e) => e.to.startsWith("board:"))).toEqual([
+    { from: "view:org_health", to: "board:summary" },
+    { from: "metric:turnover@1", to: "board:direct" },
+  ]);
+  const trace = traceLineage("board:summary", edges);
+  expect(trace.has("view:other")).toBe(false);
+  expect(trace.has("board:direct")).toBe(false);
+  expect(trace.has("metric:headcount@1")).toBe(true);
 });
 
 describe("字典详情抽屉", () => {
@@ -216,6 +258,7 @@ describe("字典详情抽屉", () => {
     await click(page.getByRole("button", { name: "离职率" }));
     expect(heading()).toBe("离职率");
     expect(document.activeElement?.textContent).toBe("离职率");
+    expect(relationships().getByRole("figure").textContent).not.toContain("v1");
     expect(page.queryByText("规模与流动")).toBeNull();
 
     await click(relationships().getByRole("button", { name: "离职人数" }));
@@ -266,6 +309,8 @@ describe("字典详情抽屉", () => {
     expect(page.getByRole("button", { name: "查看数据" })).toBeTruthy();
     await click(rtl.within(page.getByText(/^基于/)).getByRole("button", { name: "在职人数" }));
     expect(page.getByText("历史版本 v0")).toBeTruthy();
+    expect(relationships().getByRole("figure").textContent).toContain("v0");
+    expect(relationships().getByRole("figure").textContent).not.toContain("v1");
     expect(page.getByRole("button", { name: "查看最新版数据" })).toBeTruthy();
     await click(relationships().getByRole("button", { name: "离职率" }));
     expect(inspected).toEqual([
@@ -415,6 +460,7 @@ describe("字典详情抽屉", () => {
         ],
       },
     });
+    expect(text).not.toContain("离职率 v1");
     expect(text).toContain("离职率4.0%外部核对，精确到 1 位小数2026年11月 · Org A、销售部");
     expect(text).toContain("离职率4.2137051%回归快照2026年11月 · Org A、销售部");
     expect(text).not.toContain("user_internal_id");

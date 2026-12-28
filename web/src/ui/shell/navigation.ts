@@ -111,6 +111,8 @@ export function searchablePages(isAdmin: boolean, agentEnabled = false): NavEntr
   ];
 }
 
+export const COPILOT_KEY = "j";
+
 const SHELL_SHORTCUTS = [
   {
     id: "command_palette",
@@ -128,7 +130,7 @@ const SHELL_SHORTCUTS = [
   },
   {
     id: "toggle_copilot",
-    key: "j",
+    key: COPILOT_KEY,
     primaryModifier: true,
     withinEditable: true,
     description: "打开或收起 AI 助手",

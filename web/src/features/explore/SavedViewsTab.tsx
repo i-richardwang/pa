@@ -1,3 +1,4 @@
+import type { ViewList } from "./use_view_list";
 import type { ArtifactView } from "@pa/server/console-protocol";
 import { useQuery } from "@tanstack/react-query";
 import { ArchiveIcon, PencilIcon, PlayIcon } from "lucide-react";
@@ -24,23 +25,16 @@ import {
   toastWithUndo,
   ControlCell,
 } from "#/ui/index";
-import {
-  ListTab,
-  NameHead,
-  AssetRow,
-  type TabFrame,
-  TextCell,
-  WIDE_ONLY,
-} from "#/shared/assets/list_kit";
+import { ListTab, NameHead, AssetRow, TextCell, WIDE_ONLY } from "#/shared/assets/list_kit";
 import { SavedViewDriftSheet, SavedViewEditor } from "./SavedViewDialogs";
-import { pinSummary, type UnitsNavigation } from "#/shared/assets/units_model";
+import { pinSummary } from "#/shared/assets/units_model";
 
 const OWNERS = [
   { value: "all", label: "全部视图" },
   { value: "self", label: "我创建的" },
   { value: "shared", label: "他人共享" },
 ] as const;
-type Owner = (typeof OWNERS)[number]["value"];
+export type Owner = (typeof OWNERS)[number]["value"];
 
 function sharingOf(artifact: ArtifactView): string {
   if (artifact.owner === "shared") return "他人共享";
@@ -53,17 +47,12 @@ function aboutOf(artifact: ArtifactView): string | undefined {
   return about === artifact.title ? undefined : about;
 }
 
-export function SavedViewsTab({
-  frame,
-  navigation,
-}: {
-  frame: TabFrame;
-  navigation: UnitsNavigation;
-}): ReactElement {
+export function SavedViewsTab({ list }: { list: ViewList<Owner> }): ReactElement {
   const artifacts = useQuery(artifactsQueryOptions);
+  const { frame, selection, open, openerFor } = list;
   const change = useAssetMutation();
   const archive = useArchiveArtifactMutation();
-  const [owner, setOwner] = useState<Owner>("all");
+  const [owner, setOwner] = selection;
   const [opened, setOpened] = useState<{ id: string; as: "drift" | "editor" }>();
   const live = useMemo(() => filterArtifacts(artifacts.data ?? [], ""), [artifacts.data]);
   const rows = useMemo(
@@ -120,6 +109,7 @@ export function SavedViewsTab({
           <TableBody>
             {rows.map((artifact) => (
               <AssetRow
+                opener={openerFor(artifact.id)}
                 description={aboutOf(artifact)}
                 key={artifact.id}
                 mark={
@@ -142,7 +132,7 @@ export function SavedViewsTab({
                     </Badge>
                   ) : null
                 }
-                onOpen={() => navigation.openArtifact(artifact.id)}
+                onOpen={() => open(artifact.id)}
                 title={artifact.title}
               >
                 <TextCell className={WIDE_ONLY}>
@@ -155,10 +145,7 @@ export function SavedViewsTab({
                 </TextCell>
                 <ControlCell>
                   <RowMenu label={`视图操作：${artifact.title}`}>
-                    <MenuItem
-                      onClick={() => navigation.openArtifact(artifact.id)}
-                      icon={<PlayIcon />}
-                    >
+                    <MenuItem onClick={() => open(artifact.id)} icon={<PlayIcon />}>
                       打开视图
                     </MenuItem>
                     {artifact.owner === "self" ? (

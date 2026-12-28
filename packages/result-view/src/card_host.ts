@@ -147,6 +147,8 @@ export interface CardHost {
   ) => void;
   /** A host request for this card is in flight; the current result stays on screen. */
   busy?: boolean;
+  /** The previous result remains readable during a navigation. */
+  opening?: boolean;
   feedback?: { error?: string | null; notice?: string | null; dismiss?: () => void };
 
   /** Columns the card may filter on and, when `groupable`, group by. */

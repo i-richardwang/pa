@@ -34,6 +34,7 @@ export {
   visibleOrgRows,
 } from "./org_directory_model.ts";
 export { LoadingMark } from "./components/LoadingMark.tsx";
+export { compareSummary } from "./components/ComparisonView.tsx";
 export { clockSummary } from "@pa/kernel/protocol";
 export { paramPlaceholder, parseParamText } from "./compiler/crystal_live.ts";
 export {

@@ -1,5 +1,5 @@
 import { isComposingKey } from "#/ui/primitives/index";
-import { ChevronLeftIcon, SparklesIcon } from "lucide-react";
+import { ChevronLeftIcon, PanelRightIcon } from "lucide-react";
 import type * as React from "react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { cn } from "#/lib/cn";
@@ -19,7 +19,13 @@ import {
   useTitlebarTabs,
   useTitlebarTitle,
 } from "./layout_chrome.tsx";
-import { availableShortcuts, pageMeasure, routeTitle, searchablePages } from "./navigation.ts";
+import {
+  availableShortcuts,
+  COPILOT_KEY,
+  pageMeasure,
+  routeTitle,
+  searchablePages,
+} from "./navigation.ts";
 import type { PaletteItem, PaletteSources } from "./palette_item.tsx";
 import { ShortcutsDialog } from "./view_chrome.tsx";
 
@@ -343,19 +349,15 @@ function ShellTitlebar({
         {copilot && !copilot.onPage ? (
           <Magpie.IconButton
             aria-expanded={copilot.open}
-            label={
-              copilot.running
-                ? "AI 助手（正在分析）"
-                : copilot.finished
-                  ? "AI 助手（分析结束）"
-                  : "AI 助手"
-            }
+            className={titlebarActions ? "ml-2 @md/page:ml-3" : undefined}
+            keys={["mod", COPILOT_KEY.toUpperCase()]}
+            label={`${copilot.open ? "收起" : "打开"} AI 助手侧栏${copilot.running ? "（正在分析）" : copilot.finished ? "（分析结束）" : ""}`}
             pressed={copilot.open}
             side="bottom"
             onClick={copilot.onToggle}
             icon={
               <>
-                <SparklesIcon aria-hidden="true" />
+                <PanelRightIcon aria-hidden="true" />
                 {copilot.running || copilot.finished ? (
                   <span
                     className={cn(

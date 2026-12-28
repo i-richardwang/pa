@@ -1,4 +1,4 @@
-import { periodText } from "@pa/kernel/protocol";
+import { periodText, referenceVersion } from "@pa/kernel/protocol";
 import { DefinitionView, RecipeDiffView } from "@pa/result-view";
 import type { WorkspaceSource } from "@pa/server/console-protocol";
 import { useQuery } from "@tanstack/react-query";
@@ -6,21 +6,17 @@ import { PlayIcon, StampIcon } from "lucide-react";
 import { type ReactElement, useState } from "react";
 import { copyText } from "#/lib/clipboard";
 import { TIME_GRAIN_LABELS } from "#/lib/governance";
-import {
-  certifiedUnitsQueryOptions,
-  inspectMetricQueryOptions,
-  personalMetricsQueryOptions,
-  sessionQueryOptions,
-  workspaceQueryOptions,
-} from "#/queries";
+import { inspectMetricQueryOptions, sessionQueryOptions, workspaceQueryOptions } from "#/queries";
 import { useRegisterPageContext } from "#/shared/agent/copilot_context";
+import { useMetricVersions } from "#/shared/metric_versions";
 import { formatParamDefault } from "#/shared/catalog";
 import { Badge, Button, Magpie, MenuItem, MetaList, SheetSection } from "#/ui/index";
 import { assetLink, InlineLink, PageBody, type PageProps } from "./asset_page";
 import { CertificationRecordDialog } from "./CertificationRecordDialog";
 import { MetricTicket } from "./MetricTicket";
 import { QueryState } from "./QueryState";
-import { type AssetPage, metricKey } from "./units_model";
+import { MetricLineage } from "./MetricLineage";
+import type { AssetPage } from "./units_model";
 
 const NO_SOURCES: readonly WorkspaceSource[] = [];
 
@@ -78,11 +74,6 @@ export function MetricPage({
 }: PageProps): ReactElement {
   const query = useQuery(inspectMetricQueryOptions(id, version));
   const admin = useQuery(sessionQueryOptions).data?.principal?.role === "admin";
-  const certified = useQuery({ ...certifiedUnitsQueryOptions, enabled: version !== undefined });
-  const own = useQuery({
-    ...personalMetricsQueryOptions,
-    enabled: version !== undefined && query.data?.metric.space === "personal",
-  });
   const [showReading, setShowReading] = useState(!inlineTitle);
   const [showGroups, setShowGroups] = useState(false);
   const [recordOpen, setRecordOpen] = useState(false);
@@ -90,8 +81,11 @@ export function MetricPage({
   const d = query.error ? undefined : query.data;
   const sources = workspace.data?.sources ?? NO_SOURCES;
   const metric = d?.metric;
-  const newest = [...(certified.data ?? []), ...(own.data ?? [])].find((unit) => unit.id === id);
-  const superseded = metric && newest && newest.version !== metric.version;
+  const versions = useMetricVersions(
+    d ? [id, ...d.calls.map((call) => call.unit_id), ...d.downstream.map((unit) => unit.id)] : [],
+  );
+  const newest = versions?.get(id);
+  const superseded = metric && newest && newest !== metric.version;
   useRegisterPageContext(
     metric && {
       label: `指标「${metric.title}」`,
@@ -123,37 +117,6 @@ export function MetricPage({
   ) : null;
   const parent = d.derived_from;
   const groups = d.dimensions.filter((item) => item.groupable).map((item) => item.title);
-  const metricLink = (ref: { id: string; version?: string; title: string }) => (
-    <span key={metricKey(ref.id, ref.version)}>
-      <InlineLink onClick={() => openMetric(ref)}>{ref.title}</InlineLink>
-      {ref.version && <span className="ml-1.5 text-secondary">v{ref.version}</span>}
-    </span>
-  );
-  const relationships = [
-    {
-      label: "上游指标",
-      items: d.calls.map(({ unit_id, version, title }) =>
-        metricLink({ id: unit_id, version, title }),
-      ),
-    },
-    { label: "下游指标", items: d.downstream.map(metricLink) },
-    {
-      label: "官方视图",
-      items: d.official_views.map(({ id, title }) => (
-        <InlineLink key={id} onClick={() => open({ kind: "view", id, title })}>
-          {title}
-        </InlineLink>
-      )),
-    },
-    {
-      label: "看板",
-      items: d.boards.map(({ id, title }) => (
-        <InlineLink key={id} onClick={() => navigation.openBoard(id)}>
-          {title}
-        </InlineLink>
-      )),
-    },
-  ].filter(({ items }) => items.length);
   const showRecord = admin && metric.status === "certified";
 
   return (
@@ -223,6 +186,7 @@ export function MetricPage({
         ) : null}
         {showReading && (
           <DefinitionView
+            currentVersions={versions}
             copyText={copyText}
             diff={d.diff}
             onOpenMetric={openMetric}
@@ -262,23 +226,22 @@ export function MetricPage({
       {!inlineTitle && sourceList ? (
         <SheetSection title="数据与时间">{sourceList}</SheetSection>
       ) : null}
-      {relationships.length > 0 && (
-        <SheetSection title="上下游">
-          <MetaList
-            items={relationships.map(({ label, items }) => ({
-              label,
-              value: <span className="flex flex-col items-start gap-1.5">{items}</span>,
-            }))}
-          />
-        </SheetSection>
-      )}
+      <MetricLineage
+        inspection={d}
+        versions={versions}
+        sources={workspace.error ? NO_SOURCES : sources}
+        open={open}
+        openBoard={navigation.openBoard}
+      />
       {recordOpen ? (
         <CertificationRecordDialog
           close={() => setRecordOpen(false)}
           id={id}
           params={metric.params}
           reading={d.reading}
-          title={metric.title}
+          title={[metric.title, versions && referenceVersion(metric.version, newest)]
+            .filter(Boolean)
+            .join(" ")}
           version={metric.version}
         />
       ) : null}

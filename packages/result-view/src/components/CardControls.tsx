@@ -230,7 +230,7 @@ function AddCondition({ conditions, ...editable }: Editable & { conditions: Cond
     <ControlPopup
       icon={<SlidersHorizontal />}
       label="调整查询"
-      hideLabel
+      hideLabel="narrow"
       plain
       popupLabel={condition?.popupLabel ?? "添加条件"}
       wide={condition?.wide}
@@ -281,45 +281,47 @@ export function CardControls({
     <section
       aria-label="查询控件"
       data-capsules="live"
-      className="@container -mx-1.5 flex flex-wrap items-center gap-y-1"
+      className="@container flex shrink-0 items-start gap-1 rounded-xl bg-surface-secondary p-1"
     >
-      {conditions.filter(summarized).map((condition) =>
-        edit && !condition.readOnly ? (
-          <ConditionChip
-            key={condition.key}
-            condition={condition}
-            payload={payload}
-            host={host}
-            edit={edit}
-          />
-        ) : (
-          <span key={condition.key} className={chip}>
-            <span className="wrap-anywhere text-primary tabular-nums">{condition.value}</span>
-          </span>
-        ),
-      )}
-      <FilterChips payload={payload} host={host} />
-      <ArgumentControls payload={payload} host={host} />
-      <div className="flex min-w-0 max-w-full items-center empty:hidden">
-        {children}
-        {edit && unset.length > 0 && (
-          <AddCondition conditions={unset} payload={payload} host={host} edit={edit} />
+      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-y-0.5">
+        {conditions.filter(summarized).map((condition) =>
+          edit && !condition.readOnly ? (
+            <ConditionChip
+              key={condition.key}
+              condition={condition}
+              payload={payload}
+              host={host}
+              edit={edit}
+            />
+          ) : (
+            <span key={condition.key} className={chip}>
+              <span className="wrap-anywhere text-primary tabular-nums">{condition.value}</span>
+            </span>
+          ),
         )}
+        <FilterChips payload={payload} host={host} />
+        <ArgumentControls payload={payload} host={host} />
+        {children}
+        {edit &&
+          backs.map((back) => (
+            <button
+              key={`${back.parent}:${back.level}:${back.value}`}
+              type="button"
+              disabled={host.busy}
+              title={`${back.value} · 按${back.level}`}
+              className={chipButton}
+              onClick={() => (onDrillBack ? onDrillBack(back) : edit(back.patch))}
+            >
+              <ArrowLeft />
+              返回{back.parent}
+            </button>
+          ))}
       </div>
-      {edit &&
-        backs.map((back) => (
-          <button
-            key={`${back.parent}:${back.level}:${back.value}`}
-            type="button"
-            disabled={host.busy}
-            title={`${back.value} · 按${back.level}`}
-            className={chipButton}
-            onClick={() => (onDrillBack ? onDrillBack(back) : edit(back.patch))}
-          >
-            <ArrowLeft />
-            返回{back.parent}
-          </button>
-        ))}
+      {edit && unset.length > 0 && (
+        <div className="shrink-0 rounded-lg bg-surface-primary shadow-xs @max-3xl:[&>button]:size-7 @max-3xl:[&>button]:justify-center @max-3xl:pointer-coarse:[&>button]:size-9">
+          <AddCondition conditions={unset} payload={payload} host={host} edit={edit} />
+        </div>
+      )}
     </section>
   );
 }

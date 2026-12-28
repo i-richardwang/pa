@@ -1086,6 +1086,18 @@ test("提问中提及的对象按目录写出名称，业务术语也不例外�
   assert.match(prepared.content, /指标「在册人数」/);
   assert.ok(prepared.content.includes('catalog({"inspect":{"metrics":["headcount@1"]}})'));
   assert.deepEqual(prepared.attachments, ["指标「在册人数」 v1"]);
+  const current = prepareQuestion(
+    "问题",
+    {
+      ...visible,
+      directory: { metrics: [{ id: "headcount", title: "在册人数", version: "1" }] },
+    },
+    page,
+    [],
+    undefined,
+  );
+  assert.deepEqual(current.attachments, ["指标「在册人数」"]);
+  assert.ok(current.content.includes("headcount@1"));
   assert.throws(() =>
     prepareQuestion("问题", visible, { ...page, unit_version: "9" }, [], undefined),
   );

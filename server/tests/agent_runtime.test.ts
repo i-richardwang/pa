@@ -533,7 +533,7 @@ test("the page a question comes from is described only as far as its user may se
     assert.doesNotMatch(hidden.sent, /secret|用户引用|提及/);
     assert.equal(hidden.sent.includes(foreign.payload.run_id), false);
 
-    // A version is named only where there is one the user may use.
+    // The model receives the exact reference. Its current version adds no noise to the label.
     const { version } = HEADCOUNT_UNIT;
     const versions = (...of: string[]) =>
       of.map((v) => ({ kind: "metric", id: HEADCOUNT_UNIT.id, version: v }));
@@ -545,9 +545,7 @@ test("the page a question comes from is described only as far as its user may se
     const line = `（metric_id=${HEADCOUNT_UNIT.id}，version=${version}，catalog(`;
     assert.equal(versioned.sent.split(line).length, 3);
     assert.doesNotMatch(versioned.sent, /99/);
-    const named = await attached(versioned.session_id);
-    assert.equal(named?.length, 1);
-    assert.ok(named?.[0]?.endsWith(` v${version}`));
+    assert.deepEqual(await attached(versioned.session_id), [`指标「${HEADCOUNT_UNIT.title}」`]);
     await assert.rejects(
       ask({ unit_id: HEADCOUNT_UNIT.id, unit_version: "99" }),
       AgentRequestError,

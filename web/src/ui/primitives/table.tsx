@@ -14,7 +14,7 @@ export function ListTable({
   ...props
 }: React.ComponentProps<"table"> & {
   /** On narrow screens put the remaining detail below the name, keeping the last cell for actions. */
-  stack?: boolean;
+  stack?: boolean | "record";
 }): React.ReactElement {
   return <Table {...props} layout="list" data-stack={stack || undefined} />;
 }

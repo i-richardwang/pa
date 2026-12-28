@@ -583,6 +583,9 @@ describe("提问的上下文", () => {
 
   test("同版指标只附显式引用，移除后不自动附回页面，异版仍可比较", async () => {
     harness.server.receipt = receipt(2);
+    harness.server.answers.listCertifiedUnitsFn = () => [
+      { id: "headcount", title: "在职人数", version: "2" },
+    ];
     const { view, press, send } = await openDrawer({
       label: "指标「在职人数」",
       unit_id: "headcount",
@@ -591,11 +594,13 @@ describe("提问的上下文", () => {
     const metric = { kind: "metric", id: "headcount", title: "在职人数", version: "2" } as const;
     await harness.rtl.act(async () => copilot.addMention(metric));
     expect(copilot.mentions).toHaveLength(1);
-    await press("移除引用：指标「在职人数」 v2");
+    expect(view.queryByText("指标「在职人数」 v2")).toBeNull();
+    await press("移除引用：指标「在职人数」");
     expect(copilot.mentions).toEqual([]);
     await harness.rtl.act(async () => copilot.addMention({ ...metric, version: "1" }));
     await press("引用当前页");
     expect(view.queryByText("引用当前页")).toBeNull();
+    expect(view.getByText("在职人数 v1")).toBeTruthy();
     await send("版本差异");
     expect(harness.server.started[0]!.context).toEqual({
       mentions: [

@@ -1031,6 +1031,34 @@ async function verifyAgentDefinitionBaselineAndCertify(page, baseURL, publicatio
   await button(page.getByRole("table", { name: "指标列表" }), "在职人数").click();
   const headcount = page.getByRole("region", { name: "指标详情" });
   await headcount.getByRole("heading", { name: "上下游", exact: true }).waitFor();
+  const graph = headcount.getByRole("figure", { name: "上下游关系图" });
+  await button(graph, "员工月末快照").waitFor();
+  assert.doesNotMatch(await graph.innerText(), /v1\b/);
+  const current = graph.locator('[aria-current="true"]');
+  const related = button(graph, "年末编制达成率");
+  assert.ok((await current.boundingBox()).x < (await related.boundingBox()).x);
+  await related.focus();
+  await graph.locator("svg > g:nth-child(2) path").first().waitFor({ state: "attached" });
+  const expand = button(headcount, "放大关系图");
+  await expand.click();
+  const enlarged = page.getByRole("dialog", { name: "在职人数 · 上下游" });
+  await button(enlarged, "年末编制达成率").waitFor();
+  assert.doesNotMatch(await enlarged.innerText(), /v1\b/);
+  await page.keyboard.press("Escape");
+  await expand.and(page.locator(":focus")).waitFor();
+  const viewport = page.viewportSize();
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.waitForFunction(() => {
+    const figure = document.querySelector('figure[aria-label="上下游关系图"]');
+    if (!figure) return false;
+    const nodes = figure.querySelectorAll("[data-node]");
+    return (
+      nodes.length > 1 &&
+      nodes[0].offsetTop < nodes[1].offsetTop &&
+      figure.scrollWidth <= figure.clientWidth
+    );
+  });
+  await page.setViewportSize(viewport);
   assert.equal(await headcount.getByText(/拆分与参数|计算参数/).count(), 0);
   await button(headcount, "展开口径说明").click();
   const recipeToggle = headcount.getByRole("button", { name: /完整定义/ });
@@ -1068,7 +1096,8 @@ async function verifyAgentDefinitionBaselineAndCertify(page, baseURL, publicatio
     .locator("section")
     .filter({ has: page.getByRole("heading", { name: "上下游", exact: true }) });
   const outside = "年末编制达成率";
-  await button(lineage, outside).click();
+  await button(lineage, "放大关系图").click();
+  await button(page.getByRole("dialog", { name: "在职人数 · 上下游" }), outside).click();
   const metric = page.getByRole("dialog", { name: outside, exact: true });
   await button(metric, "返回「在职人数」").click();
   await button(linkedMetric, `返回「${viewTitle}」`).click();
@@ -1483,6 +1512,11 @@ async function verifyListLayouts(page) {
     await page.setViewportSize({ width: 320, height: 740 });
     if (name === "数据与发布") await verifyReleaseTools(page);
     if (name === "使用记录") {
+      const firstRow = table.locator("tbody tr").first();
+      const stamp = await firstRow.locator("td").first().boundingBox();
+      const action = await firstRow.getByRole("button").first().boundingBox();
+      assert.ok(stamp.y > action.y, "Compact records put the time and actor below the action");
+      await page.setViewportSize({ width: 540, height: 480 });
       const scroller = page.locator('[data-slot="list-scroll-body"]');
       await scroller.evaluate((node) => {
         node.scrollTop = 160;
@@ -1492,6 +1526,7 @@ async function verifyListLayouts(page) {
         (await table.locator("thead").boundingBox()).y,
         (await scroller.boundingBox()).y,
       );
+      await page.setViewportSize({ width: 320, height: 740 });
       await page.getByRole("combobox", { name: "成员" }).click();
       await page.getByRole("option", { name: "验收管理员", exact: true }).click();
       await page.waitForFunction(
@@ -1514,6 +1549,79 @@ async function verifyListLayouts(page) {
     );
     await page.setViewportSize(desktop);
   }
+}
+
+async function verifyExploreContinuity(page) {
+  const viewport = page.viewportSize();
+  await page.setViewportSize({ width: 1280, height: 338 });
+  await page.goto("/explore");
+  const open = button(page, "年初至今离职率总览");
+  const stage = page.getByRole("region", { name: "探索结果" });
+  await open.waitFor();
+  const list = page.locator('[data-slot="list-scroll-body"]');
+  const top = await list.evaluate((el) => {
+    el.scrollTop = el.scrollHeight;
+    return el.scrollTop;
+  });
+  assert.ok(top > 0);
+  await open.click();
+  await readyCard(stage).waitFor();
+  await button(page, "返回探索").click();
+  await open.and(page.locator(":focus")).waitFor();
+  assert.equal(await list.evaluate((el) => el.scrollTop), top);
+
+  await page.setViewportSize({ width: 1280, height: 760 });
+  const search = page.getByLabel("搜索官方视图");
+  await search.fill("离职率");
+  await page.getByRole("tab", { name: "已存视图" }).click();
+  assert.equal(await page.getByLabel("搜索已存视图").inputValue(), "");
+  await page.getByRole("tab", { name: "官方视图" }).click();
+  assert.equal(await search.inputValue(), "离职率");
+  await search.clear();
+  const domain = page.getByRole("combobox", { name: "业务域" });
+  await domain.click();
+  await page.getByRole("option", { name: "人员流动", exact: true }).click();
+  await open.press("Enter");
+  await readyCard(stage).waitFor();
+  await stage.and(page.locator(":focus")).waitFor();
+
+  await page.setViewportSize({ width: 320, height: 640 });
+  const table = stage.locator('[data-stage="table"]');
+  const firstValue = await table.locator("tbody tr").first().locator("td").nth(1).boundingBox();
+  const bounds = await table.boundingBox();
+  assert.ok(firstValue.x + firstValue.width <= bounds.x + bounds.width + 1);
+  await page.setViewportSize({ width: 1280, height: 760 });
+
+  await button(page, "选择指标分析").click();
+  const catalog = page.getByRole("region", { name: "指标目录" });
+  const metric = button(catalog, "在职人数");
+  await metric.waitFor();
+  const pending = Promise.withResolvers();
+  const hold = async (route) => {
+    await pending.promise;
+    await route.continue();
+  };
+  await page.route("**/_serverFn/*", hold);
+  try {
+    await metric.click();
+    await stage
+      .getByRole("status", { name: "打开进度" })
+      .filter({ hasText: /当前显示上一张卡片/ })
+      .waitFor();
+    await stage.getByRole("heading", { name: "年初至今离职率总览" }).waitFor();
+  } finally {
+    pending.resolve();
+  }
+  await readyCard(stage).getByRole("heading", { name: "在职人数", exact: true }).waitFor();
+  await page.unroute("**/_serverFn/*", hold);
+  await button(page, "返回探索").click();
+  await open.and(page.locator(":focus")).waitFor();
+  assert.equal(await domain.innerText(), "人员流动");
+  await page.keyboard.press("ControlOrMeta+j");
+  await page.getByLabel("向 AI 助手提问").and(page.locator(":focus")).waitFor();
+  await page.keyboard.press("Escape");
+  await open.and(page.locator(":focus")).waitFor();
+  await page.setViewportSize(viewport);
 }
 
 async function verifyCompactControls(page) {
@@ -1627,12 +1735,68 @@ async function verifyMobileNavigation(page) {
   }
 }
 
+async function verifyLoginLayout(page, height) {
+  const email = page.getByLabel("邮箱", { exact: true });
+  const password = page.getByLabel("密码", { exact: true });
+  const submit = button(page, "登录");
+  const geometry = () =>
+    page.locator("form .pa-form-entry, form button[type=submit]").evaluateAll((nodes) =>
+      nodes.map((node) => {
+        const { x, y, width, height } = node.getBoundingClientRect();
+        return { x, y, width, height };
+      }),
+    );
+  await email.waitFor();
+  await page.evaluate(() => document.fonts.ready);
+  const before = await geometry();
+  assert.equal(before.length, 3);
+  assert.deepEqual(
+    before.slice(0, 2).map((box) => box.height),
+    [height, height],
+  );
+  await submit.click();
+  await email.and(page.locator(":focus")).waitFor();
+  await page.getByText("请填写邮箱").waitFor();
+  assert.deepEqual(await geometry(), before);
+  await email.fill(adminEmail);
+  await submit.click();
+  await password.and(page.locator(":focus")).waitFor();
+  await page.getByText("请填写密码").waitFor();
+  await button(page, "显示密码").click();
+  assert.equal(await password.getAttribute("type"), "text");
+  assert.deepEqual(await geometry(), before);
+  await button(page, "显示密码").click();
+}
+
+async function verifyActionIcons(scope, count) {
+  const centers = await scope.locator("button:visible svg").evaluateAll((icons) =>
+    icons.map((icon) => {
+      const box = icon.getBoundingClientRect();
+      return box.top + box.height / 2;
+    }),
+  );
+  assert.equal(centers.length, count);
+  assert.ok(Math.max(...centers) - Math.min(...centers) <= 0.5, `Misaligned icons: ${centers}`);
+}
+
 async function verifyThemeMenu(page) {
   await page.setViewportSize({ width: 1100, height: 790 });
   const account = page.getByRole("button", { name: /验收管理员.*admin@example/ });
   await account.press("Enter");
   const dark = page.getByRole("menuitemradio", { name: "深色" });
   await dark.waitFor();
+  const group = page.getByRole("group", { name: "外观" });
+  const choices = group.getByRole("menuitemradio");
+  const bounds = () =>
+    choices.evaluateAll((items) =>
+      items.map((item) => {
+        const { x, y, width, height } = item.getBoundingClientRect();
+        return { x, y, width, height };
+      }),
+    );
+  const original = await bounds();
+  assert.equal(original.length, 3);
+  assert.ok(original.every((box) => box.y === original[0].y && box.width >= 28));
   await page.getByRole("menu").filter({ has: dark }).locator(":focus").waitFor();
   await page.keyboard.press("End");
   await page.getByRole("menuitem", { name: "退出登录" }).and(page.locator(":focus")).waitFor();
@@ -1640,6 +1804,15 @@ async function verifyThemeMenu(page) {
   await dark.and(page.locator(":focus")).waitFor();
   await page.keyboard.press("Enter");
   await page.locator('html[data-theme="dark"]').waitFor();
+  assert.equal(await dark.getAttribute("aria-checked"), "true");
+  assert.deepEqual(await bounds(), original);
+  await page.keyboard.press("ArrowLeft");
+  await group.getByRole("menuitemradio", { name: "浅色" }).and(page.locator(":focus")).waitFor();
+  await page.keyboard.press("Enter");
+  await page.locator('html[data-theme="light"]').waitFor();
+  await group.getByRole("menuitemradio", { name: "跟随系统" }).click();
+  await page.locator("html:not([data-theme])").waitFor();
+  assert.deepEqual(await bounds(), original);
   await page.keyboard.press("Escape");
   await account.and(page.locator(":focus")).waitFor();
 }
@@ -1650,7 +1823,9 @@ async function verifyGlobalCopilot(page, mockLlm, dashboard) {
   const drawer = page.getByRole("complementary", { name: "AI 助手" });
   const composer = drawer.getByLabel("向 AI 助手提问");
   const focused = (locator) => locator.evaluate((el) => el === document.activeElement);
-  await button(page, "AI 助手").waitFor();
+  const toggle = button(page, "打开 AI 助手侧栏");
+  await toggle.waitFor();
+  assert.match(await toggle.getAttribute("aria-keyshortcuts"), /Control\+J/);
   assert.equal(await drawer.count(), 0);
   await page.keyboard.press("ControlOrMeta+j");
   await composer.waitFor();
@@ -1708,7 +1883,7 @@ async function verifyGlobalCopilot(page, mockLlm, dashboard) {
   await button(drawer, "停止生成").waitFor();
   await drawer.getByText(heldLead).waitFor();
   await button(drawer, "收起 AI 助手").click();
-  await button(page, "AI 助手（正在分析）").waitFor();
+  await button(page, "打开 AI 助手侧栏（正在分析）").waitFor();
   await page.getByRole("link", { name: "探索", exact: true }).click();
   await page.waitForURL("/explore");
   assert.equal(await drawer.count(), 0);
@@ -1717,7 +1892,7 @@ async function verifyGlobalCopilot(page, mockLlm, dashboard) {
   await page.getByRole("link", { name: "看板", exact: true }).click();
   await page.waitForURL("/boards");
   mockLlm.release();
-  await button(page, "AI 助手（分析结束）").click();
+  await button(page, "打开 AI 助手侧栏（分析结束）").click();
   await drawer.getByText(heldLead + heldRest).waitFor();
   await button(drawer, "停止生成").waitFor({ state: "detached" });
 
@@ -1735,10 +1910,13 @@ async function verifyGlobalCopilot(page, mockLlm, dashboard) {
   await button(page.getByRole("table", { name: "指标列表" }), "在职人数").click();
   const reader = page.getByRole("region", { name: "指标详情" });
   await reader.getByRole("heading", { name: "在职人数", exact: true }).waitFor();
+  // The heading is also in the loading state. The versioned reference needs the actual inspection.
+  await button(drawer, "引用当前页").waitFor();
   await button(drawer, "收起 AI 助手").click();
   await page.keyboard.press("ControlOrMeta+j");
   await composer.waitFor();
   await drawer.locator("[data-context-chip]").filter({ hasText: "在职人数" }).waitFor();
+  assert.doesNotMatch(await drawer.locator("[data-context-chip]").first().innerText(), /v1\b/);
   await assertNoNativeControls(drawer, "Assistant sidebar");
   const edge = page.getByRole("separator", { name: "调整 AI 助手宽度" });
   const bounds = await edge.boundingBox();
@@ -2003,6 +2181,15 @@ async function verifyExploreQueryControls(page, mockLlm) {
   await button(location, "上海").click();
   await button(location, "应用筛选").click();
   await readyCard(stage).locator('[data-filter-chip="work_location"]').waitFor();
+
+  await button(page, "最近打开").click();
+  const history = page.getByRole("menu", { name: "最近打开" });
+  await history
+    .locator('[aria-current="true"]')
+    .getByText(/工作地点.*上海/)
+    .waitFor();
+  await page.keyboard.press("Escape");
+  await history.waitFor({ state: "hidden" });
 
   // Click org name in table to drill down to 部门, then return cleanly.
   await selectDisplay(page, readyCard(stage), "表格");
@@ -2760,9 +2947,13 @@ async function verifyBoardsAndFreezeCow(page, dashboard, report) {
   await page.mouse.move(0, 0);
   assert.equal(await tileMenuOpacity(), "0");
 
-  await tile.getByRole("button", { name: "卡片操作：各组织在职人数" }).click();
-  assert.equal(await page.getByRole("menuitem", { name: "调整时点与维度" }).count(), 0);
-  await page.getByRole("menuitem", { name: "放大查看" }).click();
+  await verifyActionIcons(tile.locator('[data-slot="tile-actions"]'), 4);
+  // Escape is valid even while focus is still travelling into the popup.
+  const actions = button(tile, "卡片操作：各组织在职人数");
+  await actions.click();
+  await page.keyboard.press("Escape");
+  await actions.and(page.locator('[aria-expanded="false"]')).waitFor();
+  await button(tile, "放大查看：各组织在职人数").click();
   const expandedCard = page.getByRole("dialog", { name: "各组织在职人数 · 全屏预览" });
   await expandedCard.waitFor();
   assert.equal(
@@ -2779,6 +2970,9 @@ async function verifyBoardsAndFreezeCow(page, dashboard, report) {
   await readyCard(tile).waitFor();
 
   await tile.getByRole("button", { name: "卡片操作：各组织在职人数" }).click();
+  await page.getByRole("menuitem", { name: "导出 CSV" }).waitFor();
+  assert.equal(await page.getByRole("menuitem", { name: "调整时点与维度" }).count(), 0);
+  assert.equal(await page.getByRole("menuitem", { name: "放大查看" }).count(), 0);
   const tileCsvDownload = page.waitForEvent("download");
   await page.getByRole("menuitem", { name: "导出 CSV" }).click();
   assert.match((await tileCsvDownload).suggestedFilename(), /\.csv$/);
@@ -3062,6 +3256,10 @@ async function verifyAdminAndViewer(admin, viewer, scopedUser, boardPath) {
   await scopedDialog.getByLabel(/初始密码/).fill(password);
 
   const rolePicker = scopedDialog.getByRole("combobox", { name: "角色" });
+  const passwordBox = await scopedDialog.locator(".cromma-password-input").boundingBox();
+  const roleBox = await rolePicker.boundingBox();
+  assert.equal(passwordBox.height, roleBox.height);
+  assert.equal(passwordBox.y, roleBox.y);
   await rolePicker.click();
   await verifySelectGap(admin, rolePicker, 5);
   await admin.getByRole("option", { name: "普通用户", exact: true }).waitFor();
@@ -4525,17 +4723,62 @@ async function verifyMultiVintageDriftAndUpgrade(page, report, briefBoard, publi
   assert.equal(await stale.count(), notices - 1);
 }
 
+async function verifyTouchCatalogs(page, dashboardId) {
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.goto("/explore");
+  await button(page, "选择指标分析").tap();
+  const catalog = page.getByRole("region", { name: "指标目录" });
+  const search = catalog.getByRole("searchbox");
+  await search.fill("在职");
+  const clear = button(catalog, "清除");
+  // Use the target's own coordinates so the opening sheet cannot move under the tap.
+  await clear.tap({ position: { x: 21, y: 8 } });
+  await page.waitForFunction((input) => !input.value, await search.elementHandle());
+  await search.and(page.locator(":focus")).waitFor();
+  const boxes = catalog.getByRole("checkbox");
+  for (let i = 0; i < 12; i++) await boxes.nth(i).tap();
+  const next = boxes.nth(12);
+  const title = (await next.getAttribute("aria-label")).replace("勾选组合指标 ", "");
+  await catalog.getByText("已达上限").waitFor();
+  assert.ok(await next.isDisabled());
+  assert.ok(await button(catalog, title).isDisabled());
+  const clearAll = await button(catalog, "清空").boundingBox();
+  const submit = await button(catalog, "组合查看（12 项）").boundingBox();
+  assert.ok(Math.abs(clearAll.y - submit.y) < 3 && submit.x + submit.width <= 320);
+  await boxes.nth(11).tap();
+  assert.ok(await next.isEnabled());
+  await button(catalog, title).tap();
+  assert.ok(await next.isChecked());
+
+  await page.goto(`/boards/${dashboardId}`);
+  await button(page, "编辑").tap();
+  await button(page, "添加视图").tap();
+  const dialog = page.getByRole("dialog", { name: "添加视图" });
+  const tabs = dialog.getByRole("tablist", { name: "视图来源" });
+  await tabs.waitFor();
+  assert.equal(await tabs.getByRole("tab").count(), 4);
+  assert.ok(await tabs.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+  await button(dialog, "展开说明").first().tap();
+  await button(dialog, "收起说明").tap();
+  await tabs.getByRole("tab", { name: "已存视图" }).tap();
+  await tabs.getByRole("tab", { name: "已存视图", selected: true }).waitFor();
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "hidden" });
+}
+
 async function verifyMobileAndDarkTheme(page, boardPath) {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/explore?view=monthly_workforce_flow");
   const card = readyCard(page.getByRole("region", { name: "探索结果" }));
   const table = card.locator('[data-stage="table"]');
   await table.waitFor();
+  await table.and(page.locator("[data-more-right]:not([data-more-left])")).waitFor();
   const offset = await table.evaluate((element) => {
     element.scrollLeft = element.scrollWidth;
     return element.scrollLeft;
   });
   assert.ok(offset > 0);
+  await table.and(page.locator("[data-more-left]:not([data-more-right])")).waitFor();
   await columnButton(card, "当月净增人数").tap();
   const definition = page.getByRole("dialog", { name: "「当月净增人数」的口径", exact: true });
   await definition.waitFor();
@@ -4551,6 +4794,15 @@ async function verifyMobileAndDarkTheme(page, boardPath) {
     () => document.documentElement.scrollWidth - window.innerWidth,
   );
   assert.ok(overflow <= 4, `Mobile board should not horizontally overflow (got ${overflow}px)`);
+  const tile = page.getByRole("region", { name: "各组织在职人数" });
+  await readyCard(tile).waitFor();
+  await verifyActionIcons(tile.locator('[data-slot="tile-actions"]'), 3);
+  await button(tile, "卡片操作：各组织在职人数").tap();
+  await page.getByRole("menuitem", { name: "放大查看" }).tap();
+  const preview = page.getByRole("dialog", { name: "各组织在职人数 · 全屏预览" });
+  await preview.waitFor();
+  await page.keyboard.press("Escape");
+  await preview.waitFor({ state: "hidden" });
 
   await page.setViewportSize({ width: 1440, height: 960 });
   await page.evaluate(() => {
@@ -4667,12 +4919,19 @@ async function main() {
 
     await admin.goto("/login");
     await verifyAppIcons(admin);
+    await verifyLoginLayout(admin, 36);
+    const phoneLogin = await newPage({ hasTouch: true, viewport: { width: 320, height: 640 } });
+    await phoneLogin.goto("/login");
+    await verifyLoginLayout(phoneLogin, 40);
+    await phoneLogin.context().close();
     await login(admin, "/units", adminEmail);
     const responsive = await newPage({
       storageState: await admin.context().storageState(),
     });
     await verifyListLayouts(responsive);
     await verifyCompactControls(responsive);
+    await verifyExploreContinuity(responsive);
+    console.log("✓ 探索窄屏首列数值、切卡反馈、返回筛选与助手焦点");
     await verifyReportContinuity(responsive, report);
     console.log("✓ 窄屏报告目录、读写位置与演示退出层级");
     await responsive.setViewportSize({ width: 1100, height: 790 });
@@ -4753,6 +5012,7 @@ async function main() {
       hasTouch: true,
       storageState: await admin.context().storageState(),
     });
+    await verifyTouchCatalogs(mobile, dashboardId);
     await verifyMobileAndDarkTheme(mobile, boardPath);
     console.log("✓ Mobile viewport & dark theme verification");
 

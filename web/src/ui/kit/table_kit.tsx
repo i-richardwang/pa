@@ -1,7 +1,8 @@
 import { ChevronDownIcon, ChevronUpIcon, EllipsisIcon } from "lucide-react";
-import type * as React from "react";
+import * as React from "react";
 import { cn } from "#/lib/cn";
 import * as Magpie from "#/ui/primitives/magpie/components/ui/index";
+import { isComposingKey } from "#/ui/primitives/index";
 import { FOCUS_RING } from "#/ui/primitives/button";
 import { TableHead } from "#/ui/primitives/table";
 
@@ -26,6 +27,9 @@ export function RowMenu({
   className?: string;
   children: React.ReactNode;
 }): React.ReactElement {
+  const [open, setOpen] = React.useState(false);
+  // Base UI opens on the frame after mousedown. Escape may cancel that same press.
+  const press = React.useRef<{ event: MouseEvent; cancelled: boolean } | null>(null);
   return (
     <div
       className={cn(
@@ -38,7 +42,35 @@ export function RowMenu({
     >
       <Magpie.Menu
         align="end"
-        trigger={<Magpie.IconButton label={label} icon={<EllipsisIcon />} side="bottom" />}
+        open={open}
+        onOpenChange={(next, details) => {
+          const pending = press.current;
+          press.current = null;
+          if (next && pending?.cancelled && pending.event === details.event) {
+            details.cancel();
+            return;
+          }
+          setOpen(next);
+        }}
+        trigger={
+          <Magpie.IconButton
+            label={label}
+            icon={<EllipsisIcon />}
+            side="bottom"
+            onMouseDownCapture={(event) => {
+              if (!open && event.button === 0)
+                press.current = { event: event.nativeEvent, cancelled: false };
+            }}
+            onKeyDownCapture={(event) => {
+              if ((!open && !press.current) || event.key !== "Escape" || isComposingKey(event))
+                return;
+              if (press.current) press.current.cancelled = true;
+              event.preventDefault();
+              event.stopPropagation();
+              setOpen(false);
+            }}
+          />
+        }
       >
         {children}
       </Magpie.Menu>

@@ -293,12 +293,11 @@ export function TablePlotPicker(props: TablePlotProps) {
       disabled={props.disabled}
       label={PLOT_LABEL}
       title={PLOT_LABEL}
-      className={chipButton}
+      className={`${chipButton} @max-xl:justify-center @max-xl:w-7 pointer-coarse:@max-xl:w-9`}
       trigger={
         <>
           <BarChart3 aria-hidden="true" />
-          {PLOT_LABEL}
-          <ChevronDown aria-hidden="true" />
+          <span className="@max-xl:sr-only">{PLOT_LABEL}</span>
         </>
       }
     >

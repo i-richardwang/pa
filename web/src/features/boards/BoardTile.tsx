@@ -17,7 +17,7 @@ import { definitionHost } from "#/shared/definition_host";
 import { useCardQuestion } from "#/shared/agent/copilot_context";
 import { ReadingLiveCard, useReadingExport } from "#/shared/ReadingLiveCard";
 import { mayPass } from "#/shared/LoadFailure";
-import { Badge, Button, Magpie, MenuItem, RowMenu } from "#/ui/index";
+import { Badge, Button, Magpie, MenuItem, RowMenu, TouchMenuItem } from "#/ui/index";
 import { BoardText } from "./BoardText";
 import { type BoardViewport, type TextTile, tileRunInput, type ViewTile } from "./board_model";
 import { type TileEditing, TileFrame } from "./TileFrame";
@@ -286,9 +286,9 @@ function ViewTileContent({
             {!presenting && (
               <RowMenu label={`卡片操作：${title}`} reveal="always">
                 {payload ? (
-                  <MenuItem onClick={() => setExpanded(true)} icon={<Maximize2Icon />}>
+                  <TouchMenuItem onClick={() => setExpanded(true)} icon={<Maximize2Icon />}>
                     放大查看
-                  </MenuItem>
+                  </TouchMenuItem>
                 ) : null}
                 {payload ? <AskAboutView payload={payload} /> : null}
                 {payload && exportable ? (

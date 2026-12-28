@@ -6,3 +6,36 @@
   background: var(--color-field);
   &:has(input:focus) { border-color: var(--color-focus); }
 }
+
+/* The icon stays small. Its target fills the reserved end of the search field. */
+.pa-search .cromma-clear-button {
+  position: relative;
+  &::after {
+    content: "";
+    position: absolute;
+    inset: -7px;
+  }
+  @media (pointer: coarse) {
+    &::after { inset: -9px; }
+  }
+}
+
+/* The command dialog itself frames the input, including the glass and close key. */
+.cromma-command-head {
+  min-height: 52px;
+  border-block-end: 1px solid var(--color-hairline);
+  &:focus-within { border-color: var(--color-hairline-strong); }
+
+  & > .cromma-input {
+    flex: 1;
+    min-width: 0;
+    height: 36px;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    color: var(--color-ink);
+    background: transparent;
+    &:focus-within { box-shadow: none; }
+  }
+  &:has(input:focus) .cromma-command-glass { color: var(--color-ink); }
+}

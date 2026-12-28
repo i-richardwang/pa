@@ -271,9 +271,7 @@ test("分析卡把显示方式放在标题旁，切换表格后仍在原位", as
   await presentation(container, "表格");
   expect(stage(container)).toBe("table");
   expect(placed()).not.toBeNull();
-  const tools = container.querySelector('[data-slot="stage-row"]')!;
-  expect(labelled(tools, "选择指标绘图")).toBeTruthy();
-  expect(tools.querySelector('[aria-label="显示方式"]')).toBeNull();
+  expect(labelled(container, "选择指标绘图").closest("header")).toBe(placed());
 });
 
 test("被隐藏的大号读数写明「已隐藏」，不画成一条横线", async () => {

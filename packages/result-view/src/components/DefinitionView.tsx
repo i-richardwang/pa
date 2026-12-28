@@ -5,7 +5,7 @@ import {
   type DefinitionDiff,
   type TermContext,
 } from "@pa/kernel/protocol";
-import { type ReactNode, useId, useState } from "react";
+import { type ReactNode, useId, useLayoutEffect, useRef, useState } from "react";
 import type { CardHost, CardDefinition } from "../card_host.ts";
 import { changedSteps, keptNames, toYaml } from "../compiler/recipe_yaml.ts";
 import { PanelError } from "./PanelError.tsx";
@@ -39,6 +39,7 @@ type ViewProps = {
 };
 
 function CompleteDefinition({
+  panelId,
   recipe,
   sql,
   at,
@@ -46,8 +47,15 @@ function CompleteDefinition({
   diff,
   onOpenMetric,
   copyText,
-}: CardDefinition & ViewProps & { at?: { step: string }; clearJump(): void }) {
+}: CardDefinition & ViewProps & { panelId: string; at?: { step: string }; clearJump(): void }) {
   const [mode, setMode] = useState<Format>(preferred);
+  const tools = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    // Reveal the first lines along with the format switch, only for a direct disclosure.
+    const bar = tools.current;
+    if (document.activeElement?.getAttribute("aria-controls") === panelId)
+      bar?.scrollIntoView?.({ block: "nearest" });
+  }, [panelId]);
   const pick = (format: Format) => {
     clearJump();
     setMode(format);
@@ -60,8 +68,11 @@ function CompleteDefinition({
   const shown = mode === "SQL" ? sql : undefined;
   const view = { at, changed: diff && changedSteps(diff), onOpenMetric };
   return (
-    <div className="space-y-2">
-      <div className="flex flex-wrap items-center justify-between gap-2">
+    <div className="min-w-0 rounded-xl bg-surface-secondary">
+      <div
+        ref={tools}
+        className="flex scroll-mb-24 flex-wrap items-center justify-between gap-1 px-2 pt-2"
+      >
         {sql ? (
           <Segmented label="定义格式" value={mode} options={formats} onChange={pick} />
         ) : (
@@ -75,7 +86,9 @@ function CompleteDefinition({
           />
         )}
       </div>
-      {shown?.context && <p className="text-secondary text-2xs">{shown.context}</p>}
+      {shown?.context && (
+        <p className="px-3 pt-1.5 text-pretty text-secondary text-2xs">{shown.context}</p>
+      )}
       {shown ? <SqlView sql={shown} {...view} /> : <RecipeView recipe={recipe} {...view} />}
     </div>
   );
@@ -93,6 +106,7 @@ export function DefinitionView({
   params,
   title,
   compact,
+  currentVersions,
   diff,
   onOpenMetric,
   copyText,
@@ -103,6 +117,7 @@ export function DefinitionView({
     params?: TermContext["params"];
     title?: string;
     compact?: boolean;
+    currentVersions?: ReadonlyMap<string, string>;
     children?: ReactNode;
   }) {
   const [expanded, setExpanded] = useState(false);
@@ -120,6 +135,7 @@ export function DefinitionView({
         params={params ?? (recipe && defaultsOf(recipe))}
         title={title}
         compact={compact}
+        currentVersions={currentVersions}
         keptNames={diff && keptNames(diff)}
         onOpenMetric={onOpenMetric}
         onJumpStep={
@@ -155,6 +171,7 @@ export function DefinitionView({
           {doc && (
             <CompleteDefinition
               {...doc}
+              panelId={id}
               at={at}
               clearJump={() => setAt(undefined)}
               diff={diff}

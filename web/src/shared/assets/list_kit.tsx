@@ -26,6 +26,7 @@ export type TabFrame = {
   linked?: { id: string; version?: string; close: () => void };
   onKeyword: (keyword: string) => void;
   panelProps: Record<string, unknown>;
+  bookmark?: React.ComponentProps<typeof ListScrollBody>["bookmark"];
 };
 
 /** A filter that leaves some rows out, and the way to have them back. */
@@ -103,7 +104,9 @@ export function ListTab(props: ListContent & { shown: number; children: ReactNod
             }
           />
         )}
-        <ListScrollBody resetKey={resetKey}>{status ?? children}</ListScrollBody>
+        <ListScrollBody bookmark={frame.bookmark} resetKey={resetKey}>
+          {status ?? children}
+        </ListScrollBody>
       </div>
     </ListPageBody>
   );
@@ -115,8 +118,10 @@ const domainOf = (item: { domain?: string }) => item.domain?.trim() || "其他";
 export function useDomainFilter<T extends { domain?: string }>(
   items: readonly T[] | undefined,
   layout: "compact" | "normal" = "normal",
+  selection?: [string, (value: string) => void],
 ) {
-  const [chosen, setChosen] = useState(ALL_DOMAINS);
+  const local = useState(ALL_DOMAINS);
+  const [chosen, setChosen] = selection ?? local;
   const domains = useMemo(() => groupByDomain(items ?? []).map((group) => group.domain), [items]);
   const picker = useDomainPicker(domains, chosen, setChosen, layout === "compact");
   const domain = picker.narrowing.value;
@@ -206,7 +211,7 @@ export function AssetRow({
           <RowTitle
             description={description !== title ? description : undefined}
             title={
-              <RowOpener ref={current ? opener : undefined} current={current}>
+              <RowOpener ref={opener} current={current}>
                 {title}
               </RowOpener>
             }

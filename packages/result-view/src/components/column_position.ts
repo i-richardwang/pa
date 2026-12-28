@@ -3,9 +3,15 @@ import { observeElementSize } from "../theme/element_size.ts";
 export function columnPosition(pane: HTMLElement | null) {
   const content = pane?.firstElementChild;
   if (!pane || !content) return;
+  let overflow = 0;
+  const edges = () => {
+    pane.toggleAttribute("data-more-left", pane.scrollLeft > 1);
+    pane.toggleAttribute("data-more-right", overflow - pane.scrollLeft > 1);
+  };
   const measure = () => {
-    if (pane.scrollWidth > pane.clientWidth || pane.scrollHeight > pane.clientHeight)
-      pane.tabIndex = 0;
+    overflow = pane.scrollWidth - pane.clientWidth;
+    edges();
+    if (overflow > 0 || pane.scrollHeight > pane.clientHeight) pane.tabIndex = 0;
     else pane.removeAttribute("tabindex");
   };
   // Browser focus navigation and scrollIntoView must clear the frozen cells.
@@ -28,10 +34,14 @@ export function columnPosition(pane: HTMLElement | null) {
     observeElementSize(foot, ({ height }) => {
       pane.style.scrollPaddingBottom = `${height}px`;
     });
+  pane.addEventListener("scroll", edges, { passive: true });
   const stopPane = observeElementSize(pane, measure);
   const stopContent = observeElementSize(content, measure);
 
   return () => {
+    pane.removeEventListener("scroll", edges);
+    pane.removeAttribute("data-more-left");
+    pane.removeAttribute("data-more-right");
     stopFirst?.();
     stopHead?.();
     stopFoot?.();

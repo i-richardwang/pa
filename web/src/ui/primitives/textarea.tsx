@@ -11,7 +11,9 @@ export function Textarea({ className, unstyled, ...props }: TextareaProps) {
         data-slot="textarea"
         className={cn(
           "field-sizing-content min-h-18 max-md:text-base",
-          unstyled && "rounded-none border-none bg-transparent p-0 shadow-none outline-none",
+          unstyled
+            ? "rounded-none border-none bg-transparent p-0 shadow-none outline-none"
+            : "pa-form-entry",
         )}
         {...props}
       />

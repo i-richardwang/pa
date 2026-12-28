@@ -97,11 +97,13 @@ export function TableStage({
   const truncated = canPreview && expandedRun !== payload.run_id;
   const limit = truncated ? PREVIEW_ROWS : MAX_RENDERED_ROWS;
   const columns = tile ? view.columns.filter(({ code }) => !code) : view.columns;
-  const cellClass = `whitespace-nowrap ${tile ? "px-2.5 @max-md:px-1" : "px-3"} last:pr-1 ${FIRST}`;
+  const cellClass = `whitespace-nowrap ${tile ? "px-2.5 @max-md:px-1" : "px-3 @max-sm:px-2"} last:pr-1 ${FIRST}`;
   const labelWidth = tile
     ? "max-w-[min(36cqi,18rem)] @max-md:max-w-[40cqi] @max-[19rem]:max-w-[31cqi]"
-    : "max-w-[min(36cqi,18rem)]";
-  const heading = tile ? "max-w-[clamp(7em,18cqi,13em)] @max-[18rem]:max-w-[5em]" : "max-w-[14em]";
+    : "max-w-[min(36cqi,18rem)] @max-sm:max-w-[30cqi]";
+  const heading = tile
+    ? "max-w-[clamp(7em,18cqi,13em)] @max-[18rem]:max-w-[5em]"
+    : "max-w-[14em] @max-sm:max-w-[min(7em,32cqi)]";
   const decimals = useMemo(
     () =>
       new Map(
@@ -181,8 +183,8 @@ export function TableStage({
         aria-label="结果表格"
         className={`@container pa-focus ${scrollPane(fill)}`}
       >
-        <div className="w-max min-w-full">
-          <table className="w-full border-separate border-spacing-0 text-xs leading-5 tabular-nums">
+        <div className="grid w-max min-w-full">
+          <table className="col-start-1 row-start-1 w-full border-separate border-spacing-0 text-xs leading-5 tabular-nums">
             <thead className="sticky top-0 z-20 bg-surface-primary">
               {compared && (
                 <tr>
@@ -252,7 +254,7 @@ export function TableStage({
                               aria-label={`按「${field ? `${measureTitle(field.measure)} ${field.label}` : measureTitle(c)}」排序当前结果`}
                               title="排序当前结果"
                               onClick={() => toggle(c.key)}
-                              className="relative -ml-4 shrink-0 cursor-pointer rounded-xs before:absolute before:-inset-y-2 before:-inset-x-1 pa-focus in-[th:first-child]:ml-0"
+                              className={`relative -ml-4 ${tile ? "" : "@max-sm:ml-0"} shrink-0 cursor-pointer rounded-xs before:absolute before:-inset-y-2 before:-inset-x-1 pa-focus in-[th:first-child]:ml-0`}
                             >
                               {arrow}
                             </button>
@@ -284,7 +286,7 @@ export function TableStage({
                           type="button"
                           title="排序当前结果"
                           onClick={() => toggle(c.key)}
-                          className="flex cursor-pointer items-center gap-1 rounded-xs text-left hover:text-primary pa-focus"
+                          className="flex cursor-pointer items-center gap-1 rounded-xs text-left hover:text-primary pa-focus pointer-coarse:[&>svg]:order-first"
                         >
                           <span
                             className={`${heading} whitespace-normal text-left leading-4 [overflow-wrap:anywhere]`}

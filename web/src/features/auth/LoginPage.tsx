@@ -28,11 +28,16 @@ function missingCredential(email: string, password: string): LoginError | null {
   return null;
 }
 
-function LoginFieldError({ children }: { children: string }): ReactElement {
+function LoginLabel({ children, error }: { children: string; error?: string }) {
   return (
-    <FieldError match role="alert">
-      {children}
-    </FieldError>
+    <div className="flex flex-wrap items-baseline justify-between gap-x-2">
+      <FieldLabel>{children}</FieldLabel>
+      {error && (
+        <FieldError match role="alert">
+          {error}
+        </FieldError>
+      )}
+    </div>
   );
 }
 
@@ -118,9 +123,9 @@ export function LoginPage({ redirect, searchStr, onNavigate }: LoginPageProps): 
 
   return (
     <AuthFrame title="登录">
-      <form className="mt-6 flex flex-col gap-4" noValidate onSubmit={handleSubmit}>
+      <form className="mt-6 flex flex-col" noValidate onSubmit={handleSubmit}>
         <Field>
-          <FieldLabel>邮箱</FieldLabel>
+          <LoginLabel error={error?.field === "email" ? error.message : undefined}>邮箱</LoginLabel>
           <Input
             aria-describedby={error && !error.field ? errorId : undefined}
             aria-invalid={error?.field === "email" || undefined}
@@ -134,10 +139,11 @@ export function LoginPage({ redirect, searchStr, onNavigate }: LoginPageProps): 
             type="email"
             value={email}
           />
-          {error?.field === "email" ? <LoginFieldError>{error.message}</LoginFieldError> : null}
         </Field>
-        <Field className="relative">
-          <FieldLabel>密码</FieldLabel>
+        <Field className="mt-4">
+          <LoginLabel error={error?.field === "password" ? error.message : undefined}>
+            密码
+          </LoginLabel>
           <PasswordInput
             aria-describedby={error && !error.field ? errorId : undefined}
             aria-invalid={error?.field === "password" || undefined}
@@ -149,15 +155,16 @@ export function LoginPage({ redirect, searchStr, onNavigate }: LoginPageProps): 
             ref={passwordRef}
             value={password}
           />
-          {error?.field === "password" ? <LoginFieldError>{error.message}</LoginFieldError> : null}
         </Field>
-        {error && !error.field ? (
-          <p className="text-negative text-xs leading-5" id={errorId} role="alert">
-            {error.message}
-          </p>
-        ) : null}
+        <div className="flex min-h-7 items-center py-1">
+          {error && !error.field ? (
+            <p className="text-negative text-xs leading-5" id={errorId} role="alert">
+              {error.message}
+            </p>
+          ) : null}
+        </div>
         <Magpie.Button
-          className="mt-2 w-full"
+          className="w-full pointer-coarse:min-h-10"
           size="lg"
           loading={pending}
           type="submit"

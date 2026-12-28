@@ -9,7 +9,6 @@ import {
 import {
   type KeyboardEvent,
   type ReactElement,
-  type ReactNode,
   useLayoutEffect,
   useMemo,
   useState,
@@ -17,7 +16,7 @@ import {
   useRef,
 } from "react";
 import { usePageTitle } from "#/lib/page_title";
-import { isComposingKey, Button, Magpie, RowMenu, MenuItem } from "#/ui/index";
+import { isComposingKey, Magpie, RowMenu, MenuItem } from "#/ui/index";
 import { AgentComposer } from "./AgentComposer";
 import type { BriefHost } from "./brief_host";
 import { BriefThread } from "./BriefThread";
@@ -51,29 +50,6 @@ function useAgentWidth() {
     }
   }
   return { made, resize };
-}
-
-function HeaderAction({
-  label,
-  onClick,
-  children,
-}: {
-  label: string;
-  onClick: () => void;
-  children: ReactNode;
-}): ReactElement {
-  return (
-    <Button
-      aria-label={label}
-      circular
-      onClick={onClick}
-      size="icon"
-      title={label}
-      variant="tertiary-subtle"
-    >
-      {children}
-    </Button>
-  );
 }
 
 /** Only while the panel covers the page can Tab lead to controls hidden underneath it. */
@@ -143,18 +119,23 @@ export function AgentWorkspace({
   const id = useId();
   const { made, resize } = useAgentWidth();
   useLayoutEffect(() => {
-    if (!covering) return;
+    if (!docked) return;
     const opener = document.activeElement;
     const drawer = panel.current;
-    if (drawer && !drawer.contains(opener)) drawer.focus({ preventScroll: true });
     return () => {
       if (
         !visibleRef.current &&
         drawer?.contains(document.activeElement) &&
-        opener instanceof HTMLElement
+        opener instanceof HTMLElement &&
+        opener.isConnected
       )
-        opener.focus();
+        opener.focus({ preventScroll: true });
     };
+  }, [docked]);
+  useLayoutEffect(() => {
+    const drawer = panel.current;
+    if (covering && drawer && !drawer.contains(document.activeElement))
+      drawer.focus({ preventScroll: true });
   }, [covering]);
   const host = useMemo<BriefHost>(
     () => ({
@@ -209,15 +190,15 @@ export function AgentWorkspace({
         <div className="min-w-0 flex-1">
           <SessionSwitcher onOpen={selectSession} />
         </div>
-        <HeaderAction
+        <Magpie.IconButton
           label="新建对话"
           onClick={() => {
             selectSession(undefined);
             focusComposer();
           }}
-        >
-          <SquarePenIcon aria-hidden="true" />
-        </HeaderAction>
+          icon={<SquarePenIcon />}
+          side="bottom"
+        />
         {sessionId && (turns.length > 0 || locked) ? (
           <RowMenu label="对话操作" reveal="always">
             {briefSections(turns).length > 0 && (
@@ -238,17 +219,26 @@ export function AgentWorkspace({
           </RowMenu>
         ) : null}
         {full ? (
-          <HeaderAction label={hasOrigin ? "切回右侧边栏" : "在看板旁打开"} onClick={onDock}>
-            <Minimize2Icon aria-hidden="true" />
-          </HeaderAction>
+          <Magpie.IconButton
+            label={hasOrigin ? "切回右侧边栏" : "在看板旁打开"}
+            onClick={onDock}
+            icon={<Minimize2Icon />}
+            side="bottom"
+          />
         ) : (
           <>
-            <HeaderAction label="展开全屏" onClick={onExpand}>
-              <Maximize2Icon aria-hidden="true" />
-            </HeaderAction>
-            <HeaderAction label="收起 AI 助手" onClick={closeCopilot}>
-              <XIcon aria-hidden="true" />
-            </HeaderAction>
+            <Magpie.IconButton
+              label="展开全屏"
+              onClick={onExpand}
+              icon={<Maximize2Icon />}
+              side="bottom"
+            />
+            <Magpie.IconButton
+              label="收起 AI 助手"
+              onClick={closeCopilot}
+              icon={<XIcon />}
+              side="bottom"
+            />
           </>
         )}
       </header>

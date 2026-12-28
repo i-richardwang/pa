@@ -2,8 +2,6 @@ import type React from "react";
 import { cn } from "#/lib/cn";
 import * as Magpie from "./magpie/components/ui/index";
 
-export const INPUT_BOX = "pointer-coarse:min-h-10 pointer-coarse:text-base pa-invalid-within";
-
 export function Input({
   className,
   size,
@@ -12,7 +10,12 @@ export function Input({
   return (
     <Magpie.Input
       data-slot="input"
-      className={cn(INPUT_BOX, size === "sm" && "text-caption", className)}
+      className={cn(
+        size === "sm"
+          ? "text-caption pointer-coarse:min-h-10 pointer-coarse:text-base"
+          : "pa-form-entry",
+        className,
+      )}
       {...props}
     />
   );

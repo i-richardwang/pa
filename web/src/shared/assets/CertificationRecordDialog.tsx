@@ -32,7 +32,7 @@ export function CertificationRecordDialog({
     <Magpie.Dialog
       title="认证记录"
       size="lg"
-      description={`${title} v${version}`}
+      description={title}
       open
       onOpenChange={(open) => !open && close()}
     >

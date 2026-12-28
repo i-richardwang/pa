@@ -11,6 +11,7 @@ import {
   useRunQueryMutation,
 } from "#/queries";
 import { filterMetrics, filterOfficialViews, groupByDomain } from "#/shared/catalog";
+import { CatalogChoice } from "#/shared/CatalogChoice";
 import { LoadFailure } from "#/shared/LoadFailure";
 import { artifactModeBadge, boardPin, filterArtifacts } from "#/shared/saved_view";
 import {
@@ -66,35 +67,26 @@ function PickRow({
   onPick: () => void;
 }): ReactElement {
   return (
-    <button
-      aria-busy={busy}
-      aria-disabled={disabled || !!blocked}
-      className="group/pick pa-focus flex w-full cursor-pointer items-center gap-3 rounded-lg px-2.5 py-2.5 text-left hover:bg-trans-5 aria-disabled:cursor-default aria-disabled:hover:bg-transparent aria-busy:bg-trough"
-      disabled={!!blocked}
-      onClick={disabled ? undefined : onPick}
-      type="button"
-    >
-      <span className="flex min-w-0 flex-1 flex-col gap-0.5 text-caption text-secondary">
-        <span className="font-medium text-ink group-disabled/pick:text-secondary">
-          <Magpie.Truncate>{title}</Magpie.Truncate>
+    <CatalogChoice
+      title={title}
+      description={description}
+      note={trailing}
+      blocked={blocked}
+      pending={disabled}
+      busy={busy}
+      onPick={onPick}
+      mark={
+        <span className="pointer-events-none flex size-4 shrink-0 items-center justify-center text-secondary">
+          {busy ? (
+            <Magpie.Spinner />
+          ) : blocked ? (
+            <LockIcon aria-hidden className="size-3.5" />
+          ) : !disabled ? (
+            <PlusIcon aria-hidden className="size-4" />
+          ) : null}
         </span>
-        {blocked || (description ? <Magpie.Truncate>{description}</Magpie.Truncate> : null)}
-      </span>
-      {trailing && !blocked ? (
-        <span className="max-w-[38%] text-right text-micro text-secondary">
-          <Magpie.Truncate>{trailing}</Magpie.Truncate>
-        </span>
-      ) : null}
-      <span className="flex size-4 shrink-0 items-center justify-center text-secondary">
-        {busy ? (
-          <Magpie.Spinner />
-        ) : blocked ? (
-          <LockIcon aria-hidden="true" className="size-3.5" />
-        ) : !disabled ? (
-          <PlusIcon aria-hidden="true" className="size-4" />
-        ) : null}
-      </span>
-    </button>
+      }
+    />
   );
 }
 
@@ -221,16 +213,18 @@ export function AddArtifactDialog({
         : metricGroups.map((group) => (
             <section aria-label={group.domain} key={group.domain}>
               <h3 className="px-2.5 pt-3 pb-1 text-2xs text-tertiary">{group.domain}</h3>
-              {group.items.map((unit) => (
-                <PickRow
-                  busy={busyId === unit.id || (pending && addingId === unit.id)}
-                  description={unit.description}
-                  disabled={busy}
-                  key={unit.id}
-                  onPick={() => void pick(unit.id, unit.title, { metrics: [unit.id] })}
-                  title={unit.title}
-                />
-              ))}
+              <Magpie.RowList>
+                {group.items.map((unit) => (
+                  <PickRow
+                    busy={busyId === unit.id || (pending && addingId === unit.id)}
+                    description={unit.description}
+                    disabled={busy}
+                    key={unit.id}
+                    onPick={() => void pick(unit.id, unit.title, { metrics: [unit.id] })}
+                    title={unit.title}
+                  />
+                ))}
+              </Magpie.RowList>
             </section>
           ));
 
@@ -291,7 +285,13 @@ export function AddArtifactDialog({
                   <LoadFailure error={source.error} retry={() => void source.refetch()} />
                 </div>
               ) : rows.length > 0 ? (
-                rows
+                <div className="rounded-xl" data-frame="rows">
+                  {tab === "views" || tab === "saved" ? (
+                    <Magpie.RowList>{rows}</Magpie.RowList>
+                  ) : (
+                    rows
+                  )}
+                </div>
               ) : (
                 <EmptyPanel {...(keyword.trim() ? { text: "没有匹配的内容" } : TABS[tab].empty)} />
               )}

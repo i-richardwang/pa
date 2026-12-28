@@ -1,3 +1,4 @@
+import type { ViewList } from "./use_view_list";
 import { useQuery } from "@tanstack/react-query";
 import { BookOpenIcon } from "lucide-react";
 import { type ReactElement, useState } from "react";
@@ -20,7 +21,6 @@ import {
   ListTab,
   NameHead,
   AssetRow,
-  type TabFrame,
   TextCell,
   useDomainFilter,
   WIDE_ONLY,
@@ -28,15 +28,16 @@ import {
 import type { AssetPage, UnitsNavigation } from "#/shared/assets/units_model";
 
 export function ViewsTab({
-  frame,
+  list,
   navigation,
 }: {
-  frame: TabFrame;
+  list: ViewList<string>;
   navigation: UnitsNavigation;
 }): ReactElement {
   const views = useQuery(officialViewsQueryOptions);
+  const { frame, selection, open, openerFor } = list;
   const [page, setPage] = useState<AssetPage>();
-  const domain = useDomainFilter(views.data);
+  const domain = useDomainFilter(views.data, "normal", selection);
   const rows = filterOfficialViews(domain.within(views.data ?? []), frame.keyword);
 
   return (
@@ -64,14 +65,20 @@ export function ViewsTab({
               const definition = { kind: "view", id: view.id, title: view.title } as const;
               return (
                 <AssetRow
+                  opener={openerFor(view.id)}
                   description={
                     frame.keyword.trim() && matches(frame.keyword, view.description)
                       ? view.description
                       : undefined
                   }
                   key={view.id}
-                  onOpen={() => navigation.runView(view.id)}
+                  onOpen={() => open(view.id)}
                   title={view.title}
+                  mark={
+                    <span className="ml-auto shrink-0 text-secondary text-xs tabular-nums @3xl/catalog:hidden">
+                      {view.metrics.length} 项指标
+                    </span>
+                  }
                 >
                   <TextCell className={WIDE_ONLY}>{view.metrics.length} 项</TextCell>
                   <DomainCell domain={view.domain} />

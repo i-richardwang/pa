@@ -275,8 +275,9 @@
 @utility pa-icon-key {
   @apply inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full border-0 bg-transparent p-0 text-secondary;
   corner-shape: round;
+  @media (pointer: coarse) { width: 36px; height: 36px; }
   transition: background-color var(--duration-fast, 120ms) var(--ease-standard, ease);
-  & svg { width: 17px; height: 17px; }
+  & svg { display: block; width: 17px; height: 17px; }
   &:enabled:not([aria-disabled="true"]):is(:hover, [aria-expanded="true"]) { background: var(--color-accent, var(--trans-10)); }
   &:enabled:not([aria-disabled="true"]):active {
     background: var(--color-accent-pressed, var(--trans-15));
@@ -299,6 +300,28 @@
     border-color: var(--interactive-base) !important;
     box-shadow: var(--shadow-focus-glow);
   }
+}
+
+/* 左侧提示贴着冻结列，右侧提示只落在尚未滑出的边缘。 */
+[data-stage="table"][data-more-right] > div::after {
+  content: "";
+  position: sticky;
+  right: 0;
+  z-index: 21;
+  grid-area: 1 / 1;
+  justify-self: end;
+  width: 12px;
+  background: linear-gradient(to left, var(--trans-10), transparent);
+  pointer-events: none;
+}
+[data-stage="table"][data-more-left] tr:not([data-row-cap]) > :first-child:is(th, td)::after {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  left: 100%;
+  width: 10px;
+  background: linear-gradient(to right, var(--trans-10), transparent);
+  pointer-events: none;
 }
 
 /* 滚动区底边的渐隐，滚到底即消失；内容没有溢出或浏览器不支持滚动时间线时不出现。
@@ -438,7 +461,7 @@
   width: min(16%, 4rem);
   height: 2px;
   border-radius: 999px;
-  background: var(--color-excite, var(--interactive-base));
+  background: currentColor;
   @media (prefers-reduced-motion: no-preference) {
     animation: pa-calculating 900ms ease-in-out infinite alternate;
   }

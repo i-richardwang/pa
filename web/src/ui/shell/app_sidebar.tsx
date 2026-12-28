@@ -68,7 +68,6 @@ function Account({
       <Magpie.MenuItem icon={<KeyboardIcon />} onClick={onOpenShortcuts}>
         快捷键
       </Magpie.MenuItem>
-      <Magpie.MenuSeparator />
       <ThemeSwitcher />
       <Magpie.MenuSeparator />
       <Magpie.MenuItem icon={<LogOutIcon />} onClick={onSignOut}>

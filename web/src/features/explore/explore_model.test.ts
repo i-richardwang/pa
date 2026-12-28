@@ -1,3 +1,4 @@
+import { cardOf } from "../../../tests/agent_harness";
 import { describe, expect, test } from "bun:test";
 import type { CrystalBoxPayload } from "@pa/kernel/protocol";
 import {
@@ -305,17 +306,12 @@ describe("explore_model", () => {
   });
 
   test("最近打开按运行去重并限定为最新二十项", () => {
-    const card = (run_id: string) => ({
-      ...payload,
-      run_id,
-      meta: { ...payload.meta, clock_points: ["2026-11"] },
-    });
-    let runs = rememberRun([], card("a"));
-    for (let i = 0; i < 21; i++) runs = rememberRun(runs, card(String(i)));
-    runs = rememberRun(runs, card("12"));
+    let runs = rememberRun([], cardOf("a"));
+    for (let i = 0; i < 21; i++) runs = rememberRun(runs, cardOf(String(i)));
+    runs = rememberRun(runs, cardOf("12"));
     expect(runs).toHaveLength(20);
     expect(runs.filter((r) => r.run_id === "12")).toHaveLength(1);
-    expect(runs[0]).toMatchObject({ run_id: "12", point: "2026-11" });
+    expect(runs[0]).toMatchObject({ run_id: "12", detail: "2026年11月 · 按组织" });
     expect(runs.at(-1)?.run_id).toBe("1");
   });
 });
