@@ -8,7 +8,7 @@ import {
 } from "#/queries";
 import { LoadFailure } from "#/shared/LoadFailure";
 import { resolveDimensionTitle } from "#/shared/catalog";
-import { Badge, Button, Magpie, MetaList, SheetSection } from "#/ui/index";
+import { Button, Magpie, MetaList, SheetSection } from "#/ui/index";
 import { assetLink, PageBody, type PageProps } from "./asset_page";
 import { QueryState } from "./QueryState";
 import { UNSEEN_METRIC_TITLE } from "./units_model";
@@ -40,7 +40,7 @@ export function ViewPage({ id, open, navigation }: PageProps): ReactElement {
         {view.description ? (
           <p className="text-pretty text-primary text-sm leading-6">{view.description}</p>
         ) : null}
-        {view.domain ? <Badge className="self-start">{view.domain}</Badge> : null}
+        {view.domain ? <Magpie.Tag className="self-start">{view.domain}</Magpie.Tag> : null}
         <MetaList
           items={[
             {

@@ -106,6 +106,8 @@ export function DefinitionView({
   params,
   title,
   compact,
+  summarized,
+  shownSource,
   currentVersions,
   diff,
   onOpenMetric,
@@ -117,6 +119,8 @@ export function DefinitionView({
     params?: TermContext["params"];
     title?: string;
     compact?: boolean;
+    summarized?: boolean;
+    shownSource?: string;
     currentVersions?: ReadonlyMap<string, string>;
     children?: ReactNode;
   }) {
@@ -135,6 +139,8 @@ export function DefinitionView({
         params={params ?? (recipe && defaultsOf(recipe))}
         title={title}
         compact={compact}
+        summarized={summarized}
+        shownSource={shownSource}
         currentVersions={currentVersions}
         keptNames={diff && keptNames(diff)}
         onOpenMetric={onOpenMetric}

@@ -60,7 +60,7 @@ export function InlineLink({
 }): ReactElement {
   return (
     <button
-      className="pa-focus cursor-pointer rounded-sm text-left text-interactive-strong underline-offset-4 hover:underline"
+      className="cursor-pointer rounded-sm text-left text-interactive-strong underline-offset-4 hover:underline"
       onClick={onClick}
       type="button"
     >

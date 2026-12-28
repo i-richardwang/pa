@@ -4,6 +4,7 @@ import {
   filterMetrics,
   filterOfficialViews,
   groupByDomain,
+  matchedDescription,
   resolveDimensionTitle,
   resolveSourceTitle,
 } from "./catalog";
@@ -22,6 +23,16 @@ describe("catalog", () => {
       ["人员流动", ["b"]],
       ["其他", ["d"]],
     ]);
+  });
+
+  test("目录仅在说明能解释额外命中原因时补充说明", () => {
+    const note = "按月末在职人数计算";
+    const result = (text: string) => matchedDescription(text, note, "在职人数", "人员规模");
+    expect(result("")).toBeUndefined();
+    expect(result("在职")).toBeUndefined();
+    expect(result("人员规模")).toBeUndefined();
+    expect(result("headcount")).toBeUndefined();
+    expect(result(" 月末 ")).toBe(note);
   });
 
   test("官方视图与指标按标题、标识、业务域或说明检索", () => {

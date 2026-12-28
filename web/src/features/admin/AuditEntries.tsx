@@ -6,6 +6,7 @@ import { formatClockSeconds, formatExactTime } from "#/lib/format_time";
 import { AUDIT_PAGE_SIZE } from "#/queries";
 import {
   Magpie,
+  useOverlayTarget,
   CopyButton,
   EmptyPanel,
   MetaList,
@@ -54,6 +55,7 @@ export function AuditEntries({
 }): ReactElement {
   const runs = useMemo(() => auditRuns(entries), [entries]);
   const [opened, setOpened] = useState<AuditLogEntry | null>(null);
+  const { shown: entry, onClosed } = useOverlayTarget(opened);
   const [unfolded, setUnfolded] = useState<ReadonlySet<number>>(new Set());
   const toggle = (id: number) =>
     setUnfolded((current) => {
@@ -108,16 +110,17 @@ export function AuditEntries({
       </ListTable>
       <TablePager offset={offset} onOffset={onOffset} pageSize={AUDIT_PAGE_SIZE} total={total} />
       <Magpie.Sheet
-        title={opened && auditActionLabel(opened.action)}
+        onClosed={onClosed}
+        title={entry && auditActionLabel(entry.action)}
         description={
-          opened &&
-          ([opened.user_name, opened.user_email].filter(Boolean).join(" · ") ||
-            auditMemberLabel(opened))
+          entry &&
+          ([entry.user_name, entry.user_email].filter(Boolean).join(" · ") ||
+            auditMemberLabel(entry))
         }
         onOpenChange={(open) => !open && setOpened(null)}
         open={opened !== null}
       >
-        {opened ? <EntryDetails entry={opened} sourceTitles={sourceTitles} /> : null}
+        {entry ? <EntryDetails entry={entry} sourceTitles={sourceTitles} /> : null}
       </Magpie.Sheet>
     </>
   );

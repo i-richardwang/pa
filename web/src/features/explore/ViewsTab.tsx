@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { BookOpenIcon } from "lucide-react";
 import { type ReactElement, useState } from "react";
 import { officialViewsQueryOptions } from "#/queries";
-import { filterOfficialViews, matches } from "#/shared/catalog";
+import { filterOfficialViews, matchedDescription } from "#/shared/catalog";
 import {
   MenuItem,
   RowMenu,
@@ -66,11 +66,12 @@ export function ViewsTab({
               return (
                 <AssetRow
                   opener={openerFor(view.id)}
-                  description={
-                    frame.keyword.trim() && matches(frame.keyword, view.description)
-                      ? view.description
-                      : undefined
-                  }
+                  description={matchedDescription(
+                    frame.keyword,
+                    view.description,
+                    view.title,
+                    view.domain,
+                  )}
                   key={view.id}
                   onOpen={() => open(view.id)}
                   title={view.title}

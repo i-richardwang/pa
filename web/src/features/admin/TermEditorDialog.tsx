@@ -6,20 +6,15 @@ import { governanceQueryOptions, useCreateTermMutation, useUpdateTermMutation } 
 import { LoadFailure } from "#/shared/LoadFailure";
 import { buildTermMemberOptions, TERM_MEMBER_KIND_LABELS } from "#/shared/terms";
 import {
-  Alert,
-  AlertTitle,
-  Badge,
   Button,
   Checkbox,
   DialogClose,
-  Field,
-  FieldError,
-  FieldLabel,
   Form,
   FormError,
   Hint,
   Input,
   Magpie,
+  useOverlaySession,
   SearchInput,
   ScrollArea,
   SheetSection,
@@ -48,7 +43,8 @@ export function TermEditorDialog(props: TermEditorDialogProps): ReactElement | n
   ) : null;
 }
 
-function TermEditorSession({ open, onOpenChange, term }: TermEditorDialogProps): ReactElement {
+function TermEditorSession({ onOpenChange, term }: TermEditorDialogProps): ReactElement {
+  const session = useOverlaySession(() => onOpenChange(false));
   const fieldPrefix = useId();
   const editing = term ?? null;
   const createMutation = useCreateTermMutation();
@@ -113,7 +109,7 @@ function TermEditorSession({ open, onOpenChange, term }: TermEditorDialogProps):
         type: "success",
         title: editing ? `已更新术语「${saved.name}」` : `已创建术语「${saved.name}」`,
       });
-      onOpenChange(false);
+      session.onOpenChange(false);
     } catch {
       // The form shows why it was turned down.
     }
@@ -128,8 +124,7 @@ function TermEditorSession({ open, onOpenChange, term }: TermEditorDialogProps):
       busy={pending}
       disablePointerDismissal
       size="lg"
-      onOpenChange={onOpenChange}
-      open={open}
+      {...session}
     >
       <Form
         className="contents"
@@ -143,31 +138,29 @@ function TermEditorSession({ open, onOpenChange, term }: TermEditorDialogProps):
           <div inert={pending}>
             <SheetSection>
               <div className="grid gap-3 sm:grid-cols-2">
-                <Field validate={(value) => (String(value).trim() ? null : "请填写术语")}>
-                  <FieldLabel htmlFor={`${fieldPrefix}-name`}>术语</FieldLabel>
+                <Magpie.Field
+                  label="术语"
+                  validate={(value) => (String(value).trim() ? null : "请填写术语")}
+                >
                   <Input
                     id={`${fieldPrefix}-name`}
                     maxLength={300}
                     onChange={(event) => setName(event.target.value)}
                     value={name}
                   />
-                  <FieldError />
-                </Field>
-                <Field>
-                  <FieldLabel htmlFor={`${fieldPrefix}-aliases`}>
-                    其他叫法（可选，用顿号分隔）
-                  </FieldLabel>
+                </Magpie.Field>
+                <Magpie.Field label="其他叫法（可选，用顿号分隔）">
                   <Input
                     id={`${fieldPrefix}-aliases`}
                     onChange={(event) => setAliasesText(event.target.value)}
                     value={aliasesText}
                   />
-                </Field>
-                <Field
+                </Magpie.Field>
+                <Magpie.Field
+                  label="定义"
                   className="sm:col-span-2"
                   validate={(value) => (String(value).trim() ? null : "请填写定义")}
                 >
-                  <FieldLabel htmlFor={`${fieldPrefix}-definition`}>定义</FieldLabel>
                   <Textarea
                     id={`${fieldPrefix}-definition`}
                     maxLength={8000}
@@ -175,10 +168,8 @@ function TermEditorSession({ open, onOpenChange, term }: TermEditorDialogProps):
                     rows={3}
                     value={definition}
                   />
-                  <FieldError />
-                </Field>
-                <Field className="sm:col-span-2">
-                  <FieldLabel htmlFor={`${fieldPrefix}-context`}>适用范围与例外（可选）</FieldLabel>
+                </Magpie.Field>
+                <Magpie.Field label="适用范围与例外（可选）" className="sm:col-span-2">
                   <Textarea
                     id={`${fieldPrefix}-context`}
                     maxLength={8000}
@@ -186,7 +177,7 @@ function TermEditorSession({ open, onOpenChange, term }: TermEditorDialogProps):
                     rows={2}
                     value={context}
                   />
-                </Field>
+                </Magpie.Field>
               </div>
             </SheetSection>
 
@@ -201,27 +192,25 @@ function TermEditorSession({ open, onOpenChange, term }: TermEditorDialogProps):
               title="关联的指标与数据（可选）"
             >
               {offlineMembers.length > 0 ? (
-                <Alert variant="warning">
-                  <AlertTitle>
-                    {offlineMembers.length} 项关联内容已下线，移除后才能保存。
-                  </AlertTitle>
-                  <div className="-my-1 max-sm:col-start-2 max-sm:-ml-3" data-slot="alert-action">
-                    <Button
-                      onClick={() =>
-                        setSelectedMembers((current) =>
-                          current.filter((id) => !offlineMembers.includes(id)),
-                        )
-                      }
-                      size="xs"
-                      type="button"
-                      variant="tertiary"
-                    >
-                      全部移除
-                    </Button>
-                  </div>
-                </Alert>
+                <Magpie.Alert
+                  tone="warning"
+                  title={<>{offlineMembers.length} 项关联内容已下线，移除后才能保存。</>}
+                >
+                  <Button
+                    onClick={() =>
+                      setSelectedMembers((current) =>
+                        current.filter((id) => !offlineMembers.includes(id)),
+                      )
+                    }
+                    size="xs"
+                    type="button"
+                    variant="tertiary"
+                  >
+                    全部移除
+                  </Button>
+                </Magpie.Alert>
               ) : null}
-              <Hint>可关联已发布的数据源、字段或官方指标，展示时按查看者权限自动过滤。</Hint>
+              {selectedMembers.length > 0 && <Hint>仅展示查看者有权访问的内容。</Hint>}
               <SearchInput
                 aria-label="搜索关联内容"
                 onValueChange={setMemberSearch}
@@ -234,7 +223,7 @@ function TermEditorSession({ open, onOpenChange, term }: TermEditorDialogProps):
                     checked
                     id={`${fieldPrefix}-offline-${id}`}
                     key={`offline:${id}`}
-                    note={<Badge variant="warning">已下线</Badge>}
+                    note={<Magpie.Tag tone="warning">已下线</Magpie.Tag>}
                     onCheckedChange={() => toggleMember(id, false)}
                     title={id}
                   />
@@ -276,14 +265,14 @@ function TermEditorSession({ open, onOpenChange, term }: TermEditorDialogProps):
           <DialogClose disabled={pending} render={<Magpie.Button variant="ghost" />}>
             取消
           </DialogClose>
-          <Button
+          <Magpie.Button
             disabled={offlineMembers.length > 0}
             loading={pending}
             type="submit"
             variant="primary"
           >
             {editing ? "保存" : "创建术语"}
-          </Button>
+          </Magpie.Button>
         </Magpie.DialogFooter>
       </Form>
     </Magpie.Dialog>

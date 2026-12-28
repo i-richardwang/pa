@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { PlayIcon } from "lucide-react";
 import type { ReactElement } from "react";
 import { certifiedUnitsQueryOptions } from "#/queries";
-import { filterMetrics, groupByDomain, matches } from "#/shared/catalog";
+import { filterMetrics, groupByDomain, matchedDescription } from "#/shared/catalog";
 import { ControlCell, MenuItem, RowMenu, TableBody, TableRow, TableHead } from "#/ui/index";
 import { MetricBrowser } from "./MetricBrowser";
 import { AssetRow, MetricList, type TabFrame, useDomainFilter } from "#/shared/assets/list_kit";
@@ -50,11 +50,12 @@ export function MetricsTab({
                 return (
                   <AssetRow
                     opener={current === unit.id ? opener : undefined}
-                    description={
-                      !matches(frame.keyword, unit.title, unit.domain)
-                        ? unit.description
-                        : undefined
-                    }
+                    description={matchedDescription(
+                      frame.keyword,
+                      unit.description,
+                      unit.title,
+                      unit.domain,
+                    )}
                     key={unit.id}
                     current={current === unit.id}
                     onOpen={() => read(unit.id)}

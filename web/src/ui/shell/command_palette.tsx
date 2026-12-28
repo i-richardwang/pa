@@ -5,7 +5,7 @@ import type { NavEntry } from "./navigation.ts";
 import {
   buildPaletteGroups,
   idlePaletteGroups,
-  itemHint,
+  resultHint,
   itemIcon,
   itemKey,
   itemLabel,
@@ -103,22 +103,24 @@ export function CommandPalette({
       searching={isLoading}
       groups={shown.map((group) => ({
         key: group.value || "matches",
-        label: group.value || "搜索结果",
+        label:
+          sources?.incomplete && searching
+            ? "搜索结果 · 部分内容未加载，请重新搜索"
+            : group.value || "搜索结果",
         items: group.items.map((item) => {
           const path = paletteItemPath(item);
+          const hint = searching ? (resultHint(item, query) ?? undefined) : undefined;
           return {
             key: itemKey(item),
             title: itemLabel(item),
-            description: searching ? (itemHint(item) ?? undefined) : undefined,
+            description: hint,
             icon: itemIcon(item),
             // 页面保留真实链接和修饰键行为，设置类操作仍在当前页面打开。
             render: path ? (
               // biome-ignore lint/a11y/useAnchorContent: Magpie 在渲染结果时把标题、类型和图标传入链接
               <a
                 href={path}
-                aria-label={[itemLabel(item), searching && itemHint(item)]
-                  .filter(Boolean)
-                  .join(" · ")}
+                aria-label={[itemLabel(item), hint].filter(Boolean).join(" · ")}
                 onClick={(event) => {
                   if (
                     event.button ||

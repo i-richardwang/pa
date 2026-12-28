@@ -38,7 +38,7 @@ export function RowOpener({
       aria-current={current || undefined}
       aria-expanded={expanded}
       className={cn(
-        "pa-focus block max-w-full cursor-pointer truncate rounded-sm text-left @max-sm/page:line-clamp-2 @max-sm/page:whitespace-normal @max-sm/page:wrap-anywhere @max-sm/page:text-balance",
+        "block max-w-full cursor-pointer truncate rounded-sm text-left @max-sm/page:line-clamp-2 @max-sm/page:whitespace-normal @max-sm/page:wrap-anywhere @max-sm/page:text-balance",
         current !== undefined && "font-normal aria-[current=true]:font-medium",
       )}
       title={typeof children === "string" ? children : undefined}

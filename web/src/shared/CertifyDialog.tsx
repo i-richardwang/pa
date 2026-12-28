@@ -1,3 +1,4 @@
+import { useAgentCopilot } from "#/shared/agent/copilot_context";
 import { MetricDomainInput } from "#/shared/MetricDomainInput";
 import { cardCalls, type CrystalBoxPayload, type DefinitionDiff } from "@pa/kernel/protocol";
 import { DefinitionView, LoadingMark, RecipeDiffView } from "@pa/result-view";
@@ -22,11 +23,9 @@ import {
   useCertifyMetricMutation,
 } from "#/queries";
 import {
-  Alert,
-  AlertDescription,
-  AlertTitle,
   Button,
   Dialog,
+  useOverlaySession,
   DialogClose,
   DialogDescription,
   DialogFooter,
@@ -34,8 +33,6 @@ import {
   DialogPanel,
   DialogPopup,
   DialogTitle,
-  Field,
-  FieldLabel,
   Form,
   Hint,
   Input,
@@ -43,6 +40,7 @@ import {
   SheetSection,
   Textarea,
   toastManager,
+  Magpie,
 } from "#/ui/index";
 import { CertifyChecks } from "./CertifyChecks";
 import { CheckList } from "./CheckList";
@@ -72,17 +70,22 @@ type CertifyProps = {
  * computes now, so the definition comes first and only its name and evidence are up for entry.
  */
 export function CertifyDialog({
-  open,
-  onOpenChange,
+  onClosed,
   personal,
   card,
 }: CertifyProps & {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
+  onClosed: () => void;
 }): ReactElement {
   const heading = useRef<HTMLHeadingElement>(null);
+  const session = useOverlaySession(onClosed);
   return (
-    <Dialog onOpenChange={onOpenChange} open={open}>
+    <Dialog
+      open={session.open}
+      onOpenChange={session.onOpenChange}
+      onOpenChangeComplete={(next) => {
+        if (!next) onClosed();
+      }}
+    >
       <DialogPopup className="sm:max-w-2xl" initialFocus={heading}>
         <DialogHeader>
           <DialogTitle className="outline-none" ref={heading} tabIndex={-1}>
@@ -90,14 +93,13 @@ export function CertifyDialog({
           </DialogTitle>
           <DialogDescription>发布后，有权限的成员都能在指标字典里使用它。</DialogDescription>
         </DialogHeader>
-        {open ? (
-          <CertifyBody
-            card={card}
-            key={`${personal.id}@${personal.version}`}
-            onDone={() => onOpenChange(false)}
-            personal={personal}
-          />
-        ) : null}
+
+        <CertifyBody
+          card={card}
+          key={`${personal.id}@${personal.version}`}
+          onDone={() => session.onOpenChange(false)}
+          personal={personal}
+        />
       </DialogPopup>
     </Dialog>
   );
@@ -139,6 +141,7 @@ function CertifyForm({
   card,
   onDone,
 }: CertifyProps & { metric: MetricInspection; onDone: () => void }): ReactElement {
+  const copilot = useAgentCopilot();
   const fieldId = useId();
   const publish = useCertifyMetricMutation();
   const units = useQuery(certifiedUnitsQueryOptions);
@@ -287,15 +290,23 @@ function CertifyForm({
       <DialogPanel>
         {error || rejection ? (
           <SheetSection>
-            <Alert className="scroll-my-6" ref={refusal} variant="error">
-              <AlertTitle>尚未发布</AlertTitle>
-              <AlertDescription className="gap-1">
-                {(error ? [error] : (rejection ?? [])).map((message) => (
-                  <span key={message}>{message}</span>
-                ))}
-                {renewed ? <span>已按最新状态重新计算，请确认下方的留底数值后再发布。</span> : null}
-              </AlertDescription>
-            </Alert>
+            <div ref={refusal} className="scroll-my-6">
+              <Magpie.Alert
+                tone="danger"
+                title="尚未发布"
+                role="alert"
+                description={
+                  <div className="flex flex-col gap-1">
+                    {(error ? [error] : (rejection ?? [])).map((message) => (
+                      <span key={message}>{message}</span>
+                    ))}
+                    {renewed ? (
+                      <span>已按最新状态重新计算，请确认下方的留底数值后再发布。</span>
+                    ) : null}
+                  </div>
+                }
+              />
+            </div>
           </SheetSection>
         ) : null}
         <SheetSection title="将发布的定义">
@@ -303,43 +314,39 @@ function CertifyForm({
             {diff ? <RecipeDiffView diff={diff} reading={definition.reading} /> : null}
           </DefinitionView>
         </SheetSection>
-        <SheetSection title="可调参数">
-          {params.length > 0 ? (
+        {params.length > 0 && (
+          <SheetSection title="可调参数">
             <MetaList
               items={params.map((param) => ({
                 label: param.title,
                 value: formatParamDefault(param),
               }))}
             />
-          ) : null}
-          <Hint>
-            {params.length > 0 ? "" : "这个指标没有可调参数。"}
-            需要新增参数时，请先在 AI 助手中修订指标。
-          </Hint>
-        </SheetSection>
+            <Hint>
+              需要新增参数时，请先在 {copilot.enabled ? "AI 助手" : "MCP 客户端"}中修订指标。
+            </Hint>
+          </SheetSection>
+        )}
         <SheetSection title="发布设置">
           <div className="grid gap-3 sm:grid-cols-3">
-            <Field className="sm:col-span-2">
-              <FieldLabel htmlFor={`${fieldId}-title`}>名称</FieldLabel>
+            <Magpie.Field label="名称" className="sm:col-span-2">
               <Input
                 id={`${fieldId}-title`}
                 maxLength={200}
                 onChange={(event) => setTitle(event.target.value)}
                 value={title}
               />
-            </Field>
-            <Field>
-              <FieldLabel htmlFor={`${fieldId}-domain`}>业务域</FieldLabel>
+            </Magpie.Field>
+            <Magpie.Field label="业务域">
               <MetricDomainInput
                 id={`${fieldId}-domain`}
                 units={units.data}
                 value={domain}
                 onChange={setDomain}
               />
-            </Field>
+            </Magpie.Field>
           </div>
-          <Field>
-            <FieldLabel htmlFor={`${fieldId}-description`}>说明（可选）</FieldLabel>
+          <Magpie.Field label="说明（可选）">
             <Textarea
               id={`${fieldId}-description`}
               maxLength={2000}
@@ -347,10 +354,9 @@ function CertifyForm({
               rows={2}
               value={description}
             />
-          </Field>
+          </Magpie.Field>
           <div className="grid gap-3 sm:grid-cols-3">
-            <Field className="sm:col-span-2">
-              <FieldLabel htmlFor={`${fieldId}-id`}>业务标识</FieldLabel>
+            <Magpie.Field label="业务标识" className="sm:col-span-2">
               <Input
                 aria-describedby={`${fieldId}-id-note`}
                 aria-invalid={(unitId !== "" && !validId) || taken ? true : undefined}
@@ -360,16 +366,15 @@ function CertifyForm({
                 spellCheck={false}
                 value={unitId}
               />
-            </Field>
-            <Field>
-              <FieldLabel htmlFor={`${fieldId}-version`}>版本</FieldLabel>
+            </Magpie.Field>
+            <Magpie.Field label="版本">
               <Input
                 id={`${fieldId}-version`}
                 maxLength={40}
                 onChange={(event) => setVersion(event.target.value)}
                 value={version}
               />
-            </Field>
+            </Magpie.Field>
           </div>
           <div className="-mt-1.5 flex min-h-7 flex-wrap items-center gap-x-2">
             <Hint
@@ -408,17 +413,20 @@ function CertifyForm({
           ) : preview.error ? (
             <LoadFailure error={preview.error} retry={() => void preview.refetch()} />
           ) : preview.data && !preview.data.ok ? (
-            <Alert variant="warning">
-              <AlertTitle>暂时算不出留底数值</AlertTitle>
-              <AlertDescription className="gap-1">
-                {preview.data.diagnostics.map(({ message }) => (
-                  <span key={message}>{message}</span>
-                ))}
-                {preview.data.diagnostics.some(({ node_id }) => node_id === "checks") ? (
-                  <span>先填写一项外部核对，再按它计算。</span>
-                ) : null}
-              </AlertDescription>
-            </Alert>
+            <Magpie.Alert
+              tone="warning"
+              title="暂时算不出留底数值"
+              description={
+                <div className="flex flex-col gap-1">
+                  {preview.data.diagnostics.map(({ message }) => (
+                    <span key={message}>{message}</span>
+                  ))}
+                  {preview.data.diagnostics.some(({ node_id }) => node_id === "checks") ? (
+                    <span>先填写一项外部核对，再按它计算。</span>
+                  ) : null}
+                </div>
+              }
+            />
           ) : null}
           {outdated && !change && !preview.isFetching && (first || lead.length > 0) ? (
             <Button

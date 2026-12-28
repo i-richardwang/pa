@@ -86,7 +86,7 @@ test("表格逐列配对，零差值和未对比可区分，整体取内核重�
   const row = (org: string) => rows.find((tr) => tr.textContent?.includes(org))!;
   expect(row("Org A").querySelector("td:nth-child(4) [data-delta]")?.textContent).toContain("+5");
   const rate = row("Org A").querySelector("td:last-child [data-delta]")!;
-  expect(rate.textContent).toContain("−0.8 pp");
+  expect(rate.textContent).toContain("−0.8 个百分点");
   expect(rate.textContent).not.toContain("−16%");
   expect(row("Org B").querySelector("td:nth-child(4) [data-delta]")?.textContent).toBe("0");
   expect(row("Org B").querySelector("td:last-child")?.textContent).toContain("未对比");

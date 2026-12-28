@@ -12,9 +12,10 @@ import {
   type ViewOpening,
   type WriteChange,
 } from "@pa/server/console-protocol";
-import type { ReactElement, ReactNode } from "react";
+import { type ReactElement, type ReactNode, useState } from "react";
 import { copyText } from "#/lib/clipboard";
-import { Alert, AlertTitle, MetaList, ScrollArea, TextMarkdown } from "#/ui/index";
+import { Button, MetaList, ScrollArea, TextMarkdown, Magpie } from "#/ui/index";
+import { duplicateTitles } from "../catalog";
 import { CheckList } from "../CheckList";
 import { VISIBILITY_OPTIONS } from "../choice_options";
 import { BOARD_LAYOUT_LABELS } from "../labels";
@@ -91,7 +92,9 @@ function MetricDefinition({
 }
 
 function BoardTiles({ tiles }: Pick<ChangeOf<"board.write">, "tiles">): ReactElement | null {
+  const [showIds, setShowIds] = useState(false);
   if (tiles.length === 0) return null;
+  const duplicates = duplicateTitles(tiles.filter((tile) => tile.kind === "view"));
   return (
     <Part title={`内容（${tiles.length} 项）`}>
       <ol className="flex flex-col gap-2">
@@ -102,6 +105,9 @@ function BoardTiles({ tiles }: Pick<ChangeOf<"board.write">, "tiles">): ReactEle
               <>
                 <span className="mr-2 text-secondary">视图</span>
                 {tile.title}
+                {duplicates.has(tile.title) && (
+                  <span className="ml-2 text-secondary">第 {at + 1} 项</span>
+                )}
                 <span className="ml-2 text-secondary">
                   {[
                     openingOf(tile.opens),
@@ -112,13 +118,12 @@ function BoardTiles({ tiles }: Pick<ChangeOf<"board.write">, "tiles">): ReactEle
                     .filter(Boolean)
                     .join(" · ")}
                 </span>
-                <span className="block text-secondary">
-                  {tile.view_id ? (
-                    <code className="font-mono">{tile.view_id}</code>
-                  ) : (
-                    "由分析结果新建，随看板一起保存"
-                  )}
-                </span>
+                <span className="ml-2 text-secondary">{tile.view_id ? "引用" : "新建"}</span>
+                {showIds && tile.view_id ? (
+                  <code className="block select-all font-mono text-secondary wrap-anywhere">
+                    {tile.view_id}
+                  </code>
+                ) : null}
               </>
             ) : (
               <ScrollArea className="h-auto max-h-64 rounded-lg bg-surface-secondary" scrollFade>
@@ -128,6 +133,17 @@ function BoardTiles({ tiles }: Pick<ChangeOf<"board.write">, "tiles">): ReactEle
           </li>
         ))}
       </ol>
+      {tiles.some((tile) => tile.kind === "view" && tile.view_id) ? (
+        <Button
+          size="xs"
+          variant="tertiary-subtle"
+          className="self-start"
+          aria-expanded={showIds}
+          onClick={() => setShowIds((open) => !open)}
+        >
+          {showIds ? "收起视图标识" : "核对引用的视图标识"}
+        </Button>
+      ) : null}
     </Part>
   );
 }
@@ -258,11 +274,11 @@ export function ProposalChange({
             ]}
           />
           {change.unscoped_text ? (
-            <Alert variant="warning">
-              <AlertTitle className="text-xs leading-5">
-                团队共享看板的标题、说明与文字内容会按原文向所有查看者展示，不随权限裁剪，请确认不含越权数据
-              </AlertTitle>
-            </Alert>
+            <Magpie.Alert
+              tone="warning"
+              role="alert"
+              title="团队共享看板的标题、说明与文字内容会按原文向所有查看者展示，不随权限裁剪，请确认不含越权数据"
+            />
           ) : null}
           <BoardTiles tiles={change.tiles} />
         </>

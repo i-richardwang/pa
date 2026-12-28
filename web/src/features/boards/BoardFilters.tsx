@@ -126,12 +126,16 @@ export function BoardFilters({
   const organization =
     orgs > 0 ? (onlyOrgName(viewport.org, directory.data?.departments) ?? `${orgs} 项范围`) : null;
   const month = viewport.month && periodText(viewport.month);
+  const keepsComparison = board.tiles.some(
+    (tile) => tile.kind === "artifact" && tile.available && !!tile.artifact.view_spec?.compare_to,
+  );
   const comparison = viewport.compare === "mom" ? "环比" : "同比";
   if (summaryOnly && !editing) {
     const conditions = [
       organization,
       month && `观察月 ${month}`,
-      viewport.compare && `${comparison}（已有对照的视图保留原对照）`,
+      viewport.compare &&
+        (keepsComparison ? `${comparison}（已有对照的视图保留原对照）` : comparison),
     ].filter(Boolean);
     return conditions.length > 0 ? (
       <p className="flex min-h-9 items-center wrap-anywhere text-caption text-secondary">
@@ -248,7 +252,7 @@ export function BoardFilters({
           全部清除
         </Button>
       ) : null}
-      {viewport.compare ? (
+      {viewport.compare && keepsComparison ? (
         <span className="text-micro text-secondary">已有对照的视图保留原对照</span>
       ) : null}
     </div>

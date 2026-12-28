@@ -12,13 +12,13 @@ test("库存与流量保留小数，比率、百分点和相对变化采用统�
   }
   assert.equal(formatMeasureValue(0.123, { quantity: "rate" }), "12.3%");
   assert.deepEqual(formatMeasureDelta({ quantity: "rate", diff: -0.008, pct_change: null }), {
-    diff: "−0.8 pp",
+    diff: "−0.8 个百分点",
     sign: -1,
     change: null,
   });
   assert.equal(
     formatMeasureDelta({ quantity: "rate", diff: 0.012, pct_change: 0.046 }).diff,
-    "+1.2 pp",
+    "+1.2 个百分点",
   );
 });
 
@@ -36,12 +36,12 @@ test("四舍五入为零的数值与差值不带正负号", () => {
   assert.equal(formatMeasureValue(-0.0006, { quantity: "rate" }), "−0.1%");
   for (const tiny of [0.0004, -0.0004, 0, -0])
     assert.deepEqual(formatMeasureDelta({ quantity: "rate", diff: tiny, pct_change: tiny }), {
-      diff: "0.0 pp",
+      diff: "0.0 个百分点",
       sign: 0,
       change: null,
     });
   assert.deepEqual(formatMeasureDelta({ quantity: "rate", diff: -0.0006, pct_change: 0.0006 }), {
-    diff: "−0.1 pp",
+    diff: "−0.1 个百分点",
     sign: -1,
     change: null,
   });

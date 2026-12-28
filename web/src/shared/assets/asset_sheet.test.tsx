@@ -182,6 +182,9 @@ describe("字典详情抽屉", () => {
             safe_slice_dimensions: ["field_3"],
             columns: Array.from({ length: 12 }, (_, at) => ({
               name: `field_${at}`,
+              ...(at === 4
+                ? { description: "月末的任职状态", ordered_values: ["在职", "离职"] }
+                : {}),
               title: `字段 ${at}`,
               scalar: "string",
             })),
@@ -365,6 +368,25 @@ describe("字典详情抽屉", () => {
     expect(origin.textContent).toBe("基于「在职人数」派生");
     await click(rtl.within(origin).getByRole("button", { name: "在职人数" }));
     expect(heading()).toBe("在职人数");
+  });
+
+  test("字段目录只列名称与类型，收起说明时仍可按口径和排序值查找", async () => {
+    const { page, click } = await openDetails({ kind: "source", id: "staff", title: "人员月快照" });
+    const search = page.getByRole("searchbox", { name: "搜索字段" });
+    expect(page.queryByText(/月末的任职状态/)).toBeNull();
+    for (const keyword of ["任职", "在职"]) {
+      await rtl.act(async () => {
+        rtl.fireEvent.change(search, { target: { value: keyword } });
+      });
+      expect(page.getByText("字段 4")).toBeTruthy();
+      expect(page.getByText("1 / 12 个")).toBeTruthy();
+    }
+    expect(page.getByText("取值含 在职")).toBeTruthy();
+    await click(page.getByRole("button", { name: "显示说明" }));
+    expect(page.getByText("月末的任职状态；在职 → 离职")).toBeTruthy();
+    await click(page.getByRole("button", { name: "隐藏说明" }));
+    expect(page.queryByText(/月末的任职状态/)).toBeNull();
+    expect(page.getByText("1 / 12 个")).toBeTruthy();
   });
 
   test("数据源字段可按标识查找，Esc 清空时保留输入焦点与详情", async () => {

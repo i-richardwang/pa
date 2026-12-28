@@ -95,7 +95,10 @@ test("filterBusinessTerms 按名称、释义、别名与关联成员检索", () 
       members: ["leave_type"],
     },
   ] as unknown as BusinessTerm[];
-  for (const keyword of ["", "自愿", "LEAVE_TYPE"])
-    expect(filterBusinessTerms(terms, keyword)).toHaveLength(1);
+  const members = new Map([["leave_type", { title: "离职类型" }]]);
+  for (const keyword of ["", "自愿", "离职类型"])
+    expect(filterBusinessTerms(terms, keyword, members)).toHaveLength(1);
+  expect(filterBusinessTerms(terms, "LEAVE_TYPE", members)).toHaveLength(0);
+  expect(filterBusinessTerms(terms, "离职类型")).toHaveLength(0);
   expect(filterBusinessTerms(terms, "绩效")).toHaveLength(0);
 });

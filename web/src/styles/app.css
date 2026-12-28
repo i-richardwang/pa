@@ -5,7 +5,9 @@
 @import "../ui/primitives/magpie/styles/cromma/index.css";
 @import "@pa/result-view/tokens.css";
 @import "../ui/primitives/form_control.css" layer(components);
+@import "../ui/primitives/feedback.css";
 @import "../ui/primitives/table.css";
+@import "../ui/primitives/overlay.css" layer(components);
 @import "../ui/primitives/radio.css";
 @import "../ui/kit/search_input.css";
 @import "../ui/kit/list_controls.css";
@@ -58,7 +60,7 @@
   --radius-xl: var(--radius-xl);
   --radius-2xl: var(--radius-2xl);
   --radius-3xl: var(--radius-3xl);
-  --spacing-titlebar: 56px;
+  --spacing-titlebar: 50px;
 }
 
 @layer base {

@@ -2,8 +2,8 @@ import { useQuery } from "@tanstack/react-query";
 import { XIcon } from "lucide-react";
 import { type ReactElement, type ReactNode, useMemo } from "react";
 import { certifiedUnitsQueryOptions, personalMetricsQueryOptions } from "#/queries";
-import { filterMetrics, groupByDomain } from "#/shared/catalog";
-import { CatalogChoice } from "#/shared/CatalogChoice";
+import { duplicateTitles, filterMetrics, groupByDomain } from "#/shared/catalog";
+import { CatalogChoice, useChoiceDetails } from "#/shared/CatalogChoice";
 import { ALL_DOMAINS, useDomainPicker } from "#/shared/domain_picker";
 import { LoadFailure } from "#/shared/LoadFailure";
 import {
@@ -14,7 +14,6 @@ import {
   ScrollArea,
   Sheet,
   SheetHeader,
-  SheetPopup,
   SheetTitle,
 } from "#/ui/index";
 import type { ExploreTarget } from "./explore_model";
@@ -77,6 +76,7 @@ function Entries({
 
 function Catalog({ state, onState, onOpen }: CatalogProps): ReactElement {
   const { selected, keyword, domain } = state;
+  const detailsFor = useChoiceDetails();
   const certified = useQuery(certifiedUnitsQueryOptions);
   const personal = useQuery(personalMetricsQueryOptions);
 
@@ -87,6 +87,7 @@ function Catalog({ state, onState, onOpen }: CatalogProps): ReactElement {
     ],
     [personal.data, certified.data],
   );
+  const duplicates = useMemo(() => duplicateTitles(units), [units]);
   const domains = useMemo(() => groupByDomain(units).map((group) => group.domain), [units]);
   const picker = useDomainPicker(domains, domain, (next) => onState({ ...state, domain: next }));
   const shownDomain = picker.narrowing.value;
@@ -158,8 +159,11 @@ function Catalog({ state, onState, onOpen }: CatalogProps): ReactElement {
                     const disabled = selected.length >= MAX_METRICS && !checked;
                     return (
                       <CatalogChoice
+                        details={detailsFor(id)}
                         disabled={disabled}
                         description={description}
+                        keyword={keyword}
+                        context={duplicates.has(title) ? description : undefined}
                         key={id}
                         control={
                           <Checkbox
@@ -246,19 +250,23 @@ export function MetricPicker({
   onOpenChange: (open: boolean) => void;
 }): ReactElement {
   return (
-    <Sheet onOpenChange={onOpenChange} open={open}>
-      <SheetPopup className="max-w-md">
+    <Sheet
+      onOpenChange={onOpenChange}
+      open={open}
+      compact
+      header={
         <SheetHeader className="px-4 pb-3">
           <SheetTitle>选择指标分析</SheetTitle>
         </SheetHeader>
-        <Catalog
-          {...catalog}
-          onOpen={(target) => {
-            onOpenChange(false);
-            onOpen(target);
-          }}
-        />
-      </SheetPopup>
+      }
+    >
+      <Catalog
+        {...catalog}
+        onOpen={(target) => {
+          onOpenChange(false);
+          onOpen(target);
+        }}
+      />
     </Sheet>
   );
 }

@@ -10,7 +10,7 @@ import { inspectMetricQueryOptions, sessionQueryOptions, workspaceQueryOptions }
 import { useRegisterPageContext } from "#/shared/agent/copilot_context";
 import { useMetricVersions } from "#/shared/metric_versions";
 import { formatParamDefault } from "#/shared/catalog";
-import { Badge, Button, Magpie, MenuItem, MetaList, SheetSection } from "#/ui/index";
+import { Button, Magpie, MenuItem, MetaList, SheetSection } from "#/ui/index";
 import { assetLink, InlineLink, PageBody, type PageProps } from "./asset_page";
 import { CertificationRecordDialog } from "./CertificationRecordDialog";
 import { MetricTicket } from "./MetricTicket";
@@ -74,7 +74,6 @@ export function MetricPage({
 }: PageProps): ReactElement {
   const query = useQuery(inspectMetricQueryOptions(id, version));
   const admin = useQuery(sessionQueryOptions).data?.principal?.role === "admin";
-  const [showReading, setShowReading] = useState(!inlineTitle);
   const [showGroups, setShowGroups] = useState(false);
   const [recordOpen, setRecordOpen] = useState(false);
   const workspace = useQuery(workspaceQueryOptions);
@@ -152,7 +151,7 @@ export function MetricPage({
           ) : null}
           {superseded ? (
             <div className="flex flex-wrap items-center gap-1.5">
-              <Badge>历史版本 v{metric.version}</Badge>
+              <Magpie.Tag>历史版本 v{metric.version}</Magpie.Tag>
             </div>
           ) : null}
         </SheetSection>
@@ -165,16 +164,7 @@ export function MetricPage({
       <SheetSection
         title="计算方式"
         action={
-          inlineTitle ? (
-            <Button
-              size="xs"
-              variant="tertiary-subtle"
-              aria-expanded={showReading}
-              onClick={() => setShowReading((value) => !value)}
-            >
-              {showReading ? "收起口径说明" : "展开口径说明"}
-            </Button>
-          ) : metric.domain ? (
+          !inlineTitle && metric.domain ? (
             <span className="text-caption text-ink-2">{metric.domain}</span>
           ) : undefined
         }
@@ -184,18 +174,22 @@ export function MetricPage({
             按{d.fixed_dimensions.map((item) => item.title).join(" × ")}分别计算
           </p>
         ) : null}
-        {showReading && (
-          <DefinitionView
-            currentVersions={versions}
-            copyText={copyText}
-            diff={d.diff}
-            onOpenMetric={openMetric}
-            reading={d.reading}
-            recipe={d.recipe}
-            sql={d.sql}
-            title={metric.title}
-          />
-        )}
+        <DefinitionView
+          summarized={!!inlineTitle}
+          shownSource={
+            inlineTitle && !workspace.error && d.sources.length === 1
+              ? sources.find((item) => item.id === d.sources[0])?.title
+              : undefined
+          }
+          currentVersions={versions}
+          copyText={copyText}
+          diff={d.diff}
+          onOpenMetric={openMetric}
+          reading={d.reading}
+          recipe={d.recipe}
+          sql={d.sql}
+          title={metric.title}
+        />
         {groups.length ? (
           <div className="space-y-1">
             <Button

@@ -174,7 +174,7 @@ export function formatMeasureDelta(
   const signed = FORMATS.exceptZero;
   const percent = isPercent(column);
   const text = percent
-    ? `${numberText(signed.points, diff * 100)} pp`
+    ? `${numberText(signed.points, diff * 100)} 个百分点`
     : numberText(signed.decimal, diff / unitScale(column));
   return {
     diff: text,
@@ -187,7 +187,7 @@ export function formatMeasureDelta(
 export function formatContribution(value: number, column: UnitColumn) {
   const { decimal, finePoints } = FORMATS.exceptZero;
   const text = isPercent(column)
-    ? `${numberText(finePoints, value * 100)} pp`
+    ? `${numberText(finePoints, value * 100)} 个百分点`
     : numberText(decimal, value / unitScale(column));
   return { text, sign: signOf(text) };
 }

@@ -1,10 +1,4 @@
-import {
-  aggregateText,
-  formatRowStep,
-  resolveLeafLabels,
-  termText,
-  unitLabel,
-} from "@pa/kernel/protocol";
+import { unitLabel } from "@pa/kernel/protocol";
 import type { MetricInspection } from "@pa/server/console-protocol";
 import { ArrowLeftRightIcon, HashIcon, LayersIcon } from "lucide-react";
 import type { ReactNode } from "react";
@@ -15,27 +9,13 @@ function summary({ metric, reading, recipe }: MetricInspection) {
     reading.measures.find((item) => item.key === recipe.primary_measure) ?? reading.measures[0];
   if (!measure) return { text: metric.description };
   const { formula, quantity } = measure;
-  const ctx = { labels: resolveLeafLabels(measure, reading) };
   const figure = formula.t === "figure" ? reading.figures[formula.key] : undefined;
-  const steps = figure && reading.rows[figure.rows]?.steps;
-  const read = steps?.find((step) => step.r === "read");
-  const calculation = figure
-    ? [
-        read?.scope && termText(read.scope, ctx),
-        ...(steps?.filter((step) => step.r === "filter").map((step) => formatRowStep(step, ctx)) ??
-          []),
-        figure.where && termText(figure.where, ctx),
-        aggregateText(figure, ctx),
-      ]
-        .filter(Boolean)
-        .join("，")
-    : termText(formula, ctx);
-  const text =
-    metric.description && metric.description !== metric.title ? metric.description : calculation;
+  const read = figure && reading.rows[figure.rows]?.steps.find((step) => step.r === "read");
+  const text = metric.description !== metric.title ? metric.description : undefined;
   const time = read?.time_label;
   const unit = unitLabel(measure);
   const meta = [
-    time && !text.includes(time) && time,
+    time && !text?.includes(time) && time,
     unit && `单位 ${unit}`,
     reading.measures.length > 1 && `共 ${reading.measures.length} 项输出`,
   ]
@@ -72,13 +52,7 @@ export function MetricTicket({
         <Magpie.TicketPiece>
           <div className="space-y-1 px-0.5 py-2">
             {domain && domain.length > 8 ? <p>{domain}</p> : null}
-            {text ? (
-              <p
-                className={`text-pretty text-body font-medium text-primary ${text === metric.description ? "" : "line-clamp-3"}`}
-              >
-                {text}
-              </p>
-            ) : null}
+            {text ? <p className="text-pretty text-body font-medium text-primary">{text}</p> : null}
             {meta ? <p>{meta}</p> : null}
           </div>
         </Magpie.TicketPiece>

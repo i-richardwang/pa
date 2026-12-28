@@ -10,7 +10,7 @@ import { type ReactElement, useState } from "react";
 import { cn } from "#/lib/cn";
 import { errorText } from "#/lib/errors";
 import { useDismissProposalMutation, useExecuteProposalMutation } from "#/queries";
-import { Badge, Button, Field, FieldLabel, Hint, Input, Magpie, Textarea } from "#/ui/index";
+import { Button, Hint, Input, Magpie, Textarea } from "#/ui/index";
 import type { BriefHost } from "./brief_host";
 import { ProposalChange, wordingOf } from "./ProposalChange";
 
@@ -123,9 +123,7 @@ export function ProposalCard({
                 {executing ? "正在执行" : "正在忽略"}
               </span>
             ) : (
-              <Badge className="mt-0.5" variant={destructive ? "error" : "warning"}>
-                待确认
-              </Badge>
+              <Magpie.Tag tone={destructive ? "danger" : "warning"}>待确认</Magpie.Tag>
             )}
           </header>
           {pending && changed ? (
@@ -142,10 +140,9 @@ export function ProposalCard({
                   value: edited[field] ?? original?.[field] ?? "",
                 };
                 return (
-                  <Field key={field}>
-                    <FieldLabel>{label}</FieldLabel>
+                  <Magpie.Field label={label} key={field}>
                     {field === "title" ? <Input {...text} /> : <Textarea {...text} rows={2} />}
-                  </Field>
+                  </Magpie.Field>
                 );
               })
             : null}

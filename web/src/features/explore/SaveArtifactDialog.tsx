@@ -16,8 +16,7 @@ import {
   ChoiceCards,
   ChoiceLine,
   Magpie,
-  Alert,
-  AlertTitle,
+  useOverlaySession,
   DialogClose,
   Input,
   Textarea,
@@ -33,33 +32,26 @@ import {
 export function SaveArtifactDialog({
   payload,
   saveSource,
-  instanceKey,
-  open,
-  onOpenChange,
+  onClosed,
   onSaved,
 }: {
   payload: CrystalBoxPayload;
   /** Immutable snapshot of the reader's saveable presentation state. */
   saveSource?: SaveSource;
-  /** Unique modal instance identity so reopening the same run starts fresh. */
-  instanceKey?: number | string;
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
+  onClosed: () => void;
   onSaved?: (artifact: ArtifactView) => void;
 }): ReactElement {
+  const session = useOverlaySession(onClosed);
   return (
-    <Magpie.Dialog title="存为视图" size="lg" onOpenChange={onOpenChange} open={open}>
-      {open ? (
-        <SaveArtifactForm
-          key={instanceKey ?? payload.run_id}
-          onDone={(artifact) => {
-            onSaved?.(artifact);
-            onOpenChange(false);
-          }}
-          payload={payload}
-          saveSource={saveSource}
-        />
-      ) : null}
+    <Magpie.Dialog title="存为视图" size="lg" {...session}>
+      <SaveArtifactForm
+        onDone={(artifact) => {
+          onSaved?.(artifact);
+          session.onOpenChange(false);
+        }}
+        payload={payload}
+        saveSource={saveSource}
+      />
     </Magpie.Dialog>
   );
 }
@@ -137,11 +129,7 @@ function SaveArtifactForm({
     <Magpie.DialogForm onSubmit={(event) => void handleSubmit(event)}>
       <Magpie.DialogBody>
         <div className="grid gap-4">
-          {error ? (
-            <Alert variant="error">
-              <AlertTitle>{error}</AlertTitle>
-            </Alert>
-          ) : null}
+          {error ? <Magpie.Alert tone="danger" title={error} role="alert" /> : null}
           <Magpie.Field label="名称">
             <Input
               maxLength={200}

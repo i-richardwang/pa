@@ -39,7 +39,7 @@ function MonthCell({
     <button
       aria-pressed={selected}
       className={cn(
-        "pa-focus h-11 w-full cursor-pointer rounded-lg text-sm transition-colors duration-150 disabled:pointer-events-none disabled:text-disabled md:h-9",
+        "h-11 w-full cursor-pointer rounded-lg text-sm transition-colors duration-150 disabled:pointer-events-none disabled:text-disabled md:h-9",
         selected
           ? "bg-blue-weaker font-medium text-blue-strong"
           : cn("hover:bg-trans-5", current ? "font-medium text-blue-strong" : "text-primary"),
@@ -67,7 +67,7 @@ function MonthGrid({
   onSelect: (month: number) => void;
 }): React.ReactElement {
   const arrow =
-    "pa-focus grid size-11 shrink-0 cursor-pointer place-items-center rounded-lg text-secondary hover:bg-trans-5 hover:text-primary disabled:pointer-events-none disabled:text-disabled md:size-8 [&_svg]:size-4";
+    "grid size-11 shrink-0 cursor-pointer place-items-center rounded-lg text-secondary hover:bg-trans-5 hover:text-primary disabled:pointer-events-none disabled:text-disabled md:size-8 [&_svg]:size-4";
   return (
     <div>
       <div className="mb-1 flex items-center justify-between">

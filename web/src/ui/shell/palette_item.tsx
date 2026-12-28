@@ -1,3 +1,4 @@
+import { foldText, matchExcerpt } from "#/lib/search";
 import { boardLayout, type BoardSummary } from "@pa/server/console-protocol";
 import {
   BookAIcon,
@@ -22,7 +23,13 @@ export type PaletteItem =
   | ({ kind: "nav" } & Pick<NavEntry, "key" | "path" | "label" | "icon" | "keywords">)
   | { kind: "settings"; tab?: "account" | "keys"; label?: string }
   | { kind: "view"; id: string; title: string; description: string; domain?: string }
-  | { kind: "personal" | "term"; id: string; title: string; description: string }
+  | {
+      kind: "personal" | "term";
+      id: string;
+      title: string;
+      description: string;
+      aliases?: string[];
+    }
   | { kind: "unit"; id: string; title: string; description: string }
   | ({ kind: "board" } & PaletteBoard)
   | { kind: "artifact"; id: string; title: string };
@@ -56,6 +63,7 @@ export function itemText(item: PaletteItem): string {
     case "view":
       return `${item.title} ${item.id} ${item.domain ?? ""} ${item.description}`.trim();
     case "term":
+      return [item.title, item.description, ...(item.aliases ?? [])].join(" ");
     case "personal":
     case "unit":
       return `${item.title} ${item.id} ${item.description}`.trim();
@@ -221,7 +229,8 @@ export function buildPaletteGroups(
         kind: "term",
         id: t.id,
         title: t.name,
-        description: [t.definition, ...t.aliases].join(" "),
+        description: t.definition,
+        aliases: t.aliases,
       })),
     },
     { value: "看板", items: (sources?.boards ?? []).map((board) => ({ kind: "board", ...board })) },
@@ -251,20 +260,49 @@ export function idlePaletteGroups(groups: readonly PaletteGroup[]): PaletteGroup
   ].filter((group) => group.items.length > 0);
 }
 
-const foldText = (text: string): string => text.normalize("NFKC").toLowerCase();
+function searchFields(item: Extract<PaletteItem, { description: string }>) {
+  return [
+    ...("aliases" in item ? (item.aliases ?? []) : []),
+    "domain" in item ? item.domain : undefined,
+    item.description,
+  ];
+}
 
-/** Items holding every word of the query: names that start with it, names that contain it, the rest. */
+export function resultHint(item: PaletteItem, query: string) {
+  const type = itemHint(item);
+  if (!type || !("description" in item)) return type;
+  const label = foldText(item.title);
+  const words = foldText(query.trim())
+    .split(/\s+/)
+    .filter((word) => word && !label.includes(word));
+  if (!words.length) return type;
+  const fields = searchFields(item);
+  const pieces = new Set<string>();
+  for (const word of words) {
+    const value = fields.find((field) => field && foldText(field).includes(word));
+    if (value) pieces.add(matchExcerpt(word, value));
+    else if (item.kind !== "term" && foldText(item.id) === word) pieces.add("代码匹配");
+  }
+  return [type, ...pieces].join(" · ");
+}
+
 export function searchPalette(items: readonly PaletteItem[], query: string): PaletteItem[] {
   const phrase = foldText(query.trim());
   const words = phrase.split(/\s+/).filter(Boolean);
-  const ranked: [PaletteItem[], PaletteItem[], PaletteItem[]] = [[], [], []];
+  const ranked: PaletteItem[][] = [[], [], [], [], []];
   for (const item of items) {
     const label = foldText(itemLabel(item));
     if (label.startsWith(phrase)) ranked[0].push(item);
     else if (words.every((word) => label.includes(word))) ranked[1].push(item);
+    else if ("aliases" in item && item.aliases?.some((alias) => foldText(alias).includes(phrase)))
+      ranked[2].push(item);
     else {
-      const text = foldText(itemText(item));
-      if (words.every((word) => text.includes(word))) ranked[2].push(item);
+      const text = foldText(
+        "description" in item ? [item.title, ...searchFields(item)].join(" ") : itemText(item),
+      );
+      if (words.every((word) => text.includes(word))) ranked[3].push(item);
+      else if ("description" in item && item.kind !== "term" && foldText(item.id) === phrase)
+        ranked[4].push(item);
     }
   }
   return ranked.flat();

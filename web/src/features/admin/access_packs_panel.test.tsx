@@ -281,11 +281,14 @@ describe("数据权限包管理与成员权限配置组件", () => {
       expect(view.getByText("基础人事与敬业度")).toBeTruthy();
     });
     expect(view.getByText("2 张表 · 3 个字段")).toBeTruthy();
-    expect(view.getByText("仅汇总")).toBeTruthy();
+    expect(view.getByRole("cell", { name: "仅汇总" })).toBeTruthy();
     expect(view.getByText("2 人")).toBeTruthy();
-    expect(view.getByText("1 张表可查明细")).toBeTruthy();
+    expect(view.getAllByText("含实名明细").length).toBeGreaterThan(0);
 
     const search = view.getByRole("searchbox", { name: "搜索数据权限包" });
+    expect(view.queryByText("日常人事与匿名敬业度分析")).toBeNull();
+    rtl.fireEvent.change(search, { target: { value: "日常人事" } });
+    expect(view.getByText("日常人事与匿名敬业度分析")).toBeTruthy();
     rtl.fireEvent.change(search, { target: { value: "q12" } });
     expect(view.queryByRole("button", { name: "员工实名明细" })).toBeNull();
     expect(view.getByRole("button", { name: "基础人事与敬业度" })).toBeTruthy();
@@ -736,17 +739,25 @@ describe("数据权限包管理与成员权限配置组件", () => {
     const drillPack = view.getByRole("checkbox", { name: /员工实名明细/ });
     expect(drillPack.getAttribute("aria-checked")).toBe("false");
     expect(view.queryByText("受控实名下钻")).toBeNull();
-    expect(view.getByText("可看明细 · 员工月度快照")).toBeTruthy();
+    expect(view.getByText("含实名明细")).toBeTruthy();
+    expect(view.queryByText("可看明细 · 员工月度快照")).toBeNull();
+    expect(view.queryByText("员工月度快照、Q12 匿名敬业度")).toBeNull();
     expect(view.getByText("生效权限预览")).toBeTruthy();
+    expect(view.queryByText("月份、性别、全职当量")).toBeNull();
+    rtl.fireEvent.click(view.getByRole("button", { name: "员工月度快照" }));
     expect(view.getByText("月份、性别、全职当量")).toBeTruthy();
     rtl.fireEvent.click(drillPack);
     expect(view.getByText("适用范围为全部组织。同一字段取各权限包中最高的权限。")).toBeTruthy();
     expect(view.getByText("月份、全职当量")).toBeTruthy();
     expect(view.getByText("性别、员工姓名")).toBeTruthy();
+    expect(view.getByText("实名字段 · 员工姓名")).toBeTruthy();
     rtl.fireEvent.click(drillPack);
     expect(view.queryByText("性别、员工姓名")).toBeNull();
     rtl.fireEvent.click(view.getByRole("button", { name: "「员工实名明细」的说明" }));
     expect(await view.findByText("受控实名下钻")).toBeTruthy();
+    const info = rtl.within(view.getByRole("dialog", { name: "「员工实名明细」的说明" }));
+    expect(info.getByText("员工月度快照")).toBeTruthy();
+    expect(info.getByText("可看明细")).toBeTruthy();
     expect(drillPack.getAttribute("aria-checked")).toBe("false");
     rtl.fireEvent.keyDown(document.activeElement!, { key: "Escape" });
     const coreCheckbox = view.getByRole("checkbox", { name: /基础人事与敬业度/ });
@@ -769,6 +780,6 @@ describe("数据权限包管理与成员权限配置组件", () => {
     expect(view.getByText(/管理员仅拥有系统管理与官方指标认证权限/)).toBeTruthy();
 
     rtl.fireEvent.click(view.getByRole("checkbox", { name: /基础人事与敬业度/ }));
-    expect(view.getByText("未选择数据权限包，该成员将无法查看业务数据。")).toBeTruthy();
+    expect(view.getByText("未选择，无法查看业务数据")).toBeTruthy();
   });
 });

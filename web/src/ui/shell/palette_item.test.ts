@@ -14,6 +14,7 @@ import {
   itemText,
   type PaletteItem,
   paletteItemPath,
+  resultHint,
   searchPalette,
 } from "./palette_item.tsx";
 import { buildPaletteSources } from "./palette_sources.ts";
@@ -204,4 +205,16 @@ test("搜索按名称开头、名称包含、说明命中排序，多个词须�
   expect(found(" 离职率  年初 ")).toEqual(["年初至今离职率"]);
   expect(found("ｅｎｐｓ")).toEqual(["员工净推荐值"]);
   expect(found("不存在")).toEqual([]);
+});
+
+test("别名优先于说明，完整代码可直查，不因代码片段混入无关资产", () => {
+  const items: PaletteItem[] = [
+    { kind: "unit", id: "planned_headcount", title: "计划编制", description: "" },
+    { kind: "unit", id: "active", title: "在职人数", description: "Headcount 按月末统计" },
+    { kind: "term", id: "term1", title: "月末在职人数", description: "", aliases: ["Headcount"] },
+  ];
+  const hits = searchPalette(items, "headcount");
+  expect(hits.map(itemLabel)).toEqual(["月末在职人数", "在职人数"]);
+  expect(resultHint(hits[0]!, "headcount")).toContain("Headcount");
+  expect(searchPalette(items, "planned_headcount")).toEqual([items[0]!]);
 });

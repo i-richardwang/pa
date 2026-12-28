@@ -6,12 +6,11 @@ import { type ReactElement, useMemo, useState } from "react";
 import { artifactsQueryOptions, useArchiveArtifactMutation, useAssetMutation } from "#/queries";
 import {
   artifactHasDrift,
-  artifactMetricSummary,
+  savedViewContexts,
   artifactModeBadge,
   filterArtifacts,
 } from "#/shared/saved_view";
 import {
-  Badge,
   ListControlCategory,
   MenuItem,
   RowMenu,
@@ -24,9 +23,11 @@ import {
   toastMutationFailure,
   toastWithUndo,
   ControlCell,
+  UpdateAction,
 } from "#/ui/index";
 import { ListTab, NameHead, AssetRow, TextCell, WIDE_ONLY } from "#/shared/assets/list_kit";
 import { SavedViewDriftSheet, SavedViewEditor } from "./SavedViewDialogs";
+import { matchedDescription } from "#/shared/catalog";
 import { pinSummary } from "#/shared/assets/units_model";
 
 const OWNERS = [
@@ -39,12 +40,6 @@ export type Owner = (typeof OWNERS)[number]["value"];
 function sharingOf(artifact: ArtifactView): string {
   if (artifact.owner === "shared") return "他人共享";
   return artifact.visibility === "shared" ? "团队共享" : "仅自己";
-}
-
-/** What a view shows, in its owner's words or by its metrics; nothing when its name says it already. */
-function aboutOf(artifact: ArtifactView): string | undefined {
-  const about = artifact.description || artifactMetricSummary(artifact);
-  return about === artifact.title ? undefined : about;
 }
 
 export function SavedViewsTab({ list }: { list: ViewList<Owner> }): ReactElement {
@@ -62,6 +57,7 @@ export function SavedViewsTab({ list }: { list: ViewList<Owner> }): ReactElement
       ),
     [live, frame.keyword, owner],
   );
+  const contexts = useMemo(() => savedViewContexts(live), [live]);
   const target = artifacts.data?.find((artifact) => artifact.id === opened?.id);
   const close = () => setOpened(undefined);
 
@@ -110,26 +106,17 @@ export function SavedViewsTab({ list }: { list: ViewList<Owner> }): ReactElement
             {rows.map((artifact) => (
               <AssetRow
                 opener={openerFor(artifact.id)}
-                description={aboutOf(artifact)}
+                description={
+                  matchedDescription(frame.keyword, artifact.description, artifact.title) ??
+                  contexts.get(artifact.id)
+                }
                 key={artifact.id}
                 mark={
                   artifactHasDrift(artifact) ? (
-                    <Badge
-                      render={
-                        <button
-                          aria-label={`查看更新：${artifact.title}`}
-                          className="pa-focus"
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            setOpened({ id: artifact.id, as: "drift" });
-                          }}
-                          type="button"
-                        />
-                      }
-                      variant="warning"
-                    >
-                      有更新
-                    </Badge>
+                    <UpdateAction
+                      label={`查看更新：${artifact.title}`}
+                      onClick={() => setOpened({ id: artifact.id, as: "drift" })}
+                    />
                   ) : null
                 }
                 onOpen={() => open(artifact.id)}

@@ -114,7 +114,7 @@ function TileTools({
       <button
         aria-label={`拖动 ${title}`}
         className={cn(
-          "pa-focus hidden h-7 w-6 touch-none cursor-grab items-center justify-center rounded-md text-secondary hover:bg-trans-5 active:cursor-grabbing",
+          "hidden h-7 w-6 touch-none cursor-grab items-center justify-center rounded-md text-secondary hover:bg-trans-5 active:cursor-grabbing",
           "@3xl/board:inline-flex",
         )}
         tabIndex={-1}

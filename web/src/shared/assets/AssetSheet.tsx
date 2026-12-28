@@ -1,7 +1,7 @@
 import { ArrowLeftIcon, BookOpenTextIcon } from "lucide-react";
 import { type ReactElement, useLayoutEffect, useRef, useState } from "react";
 import { useEscape } from "#/shared/use_escape";
-import { Button, Sheet, SheetHeader, SheetPopup, SheetTitle } from "#/ui/index";
+import { useOverlaySession, Button, Sheet, SheetHeader, SheetTitle } from "#/ui/index";
 import type { PageProps } from "./asset_page";
 import { MetricPage } from "./MetricPage";
 import { SourcePage } from "./SourcePage";
@@ -35,6 +35,7 @@ export function AssetSheet({
   navigation: UnitsNavigation;
   close: () => void;
 }): ReactElement {
+  const session = useOverlaySession(close);
   const [trail, setTrail] = useState<readonly AssetPage[]>([root]);
 
   const page = trail.at(-1)!;
@@ -136,8 +137,11 @@ export function AssetSheet({
       </section>
     );
   return (
-    <Sheet onOpenChange={(next) => !next && close()} open>
-      <SheetPopup className="sm:max-w-3xl" initialFocus={heading} ref={popup} side="right">
+    <Sheet
+      {...session}
+      contentRef={popup}
+      initialFocus={heading}
+      header={
         <SheetHeader className="gap-1.5">
           {previous}
           <SheetTitle
@@ -148,8 +152,9 @@ export function AssetSheet({
             {page.title}
           </SheetTitle>
         </SheetHeader>
-        {body}
-      </SheetPopup>
+      }
+    >
+      {body}
     </Sheet>
   );
 }

@@ -9,39 +9,32 @@ import {
   useDefineMetricMutation,
   useOpenCardMutation,
 } from "#/queries";
-import { Magpie, Alert, AlertTitle, DialogClose, Input, Textarea, toastManager } from "#/ui/index";
+import { useOverlaySession, Magpie, DialogClose, Input, Textarea, toastManager } from "#/ui/index";
 import { savedMetricLaunch } from "./explore_model";
 
 /** Saves a card's single run-local metric into "My Metrics" so it can be reused or certified. */
 export function SaveMetricDialog({
   payload,
   defaultTitle,
-  instanceKey,
-  open,
-  onOpenChange,
+  onClosed,
   onSaved,
 }: {
   payload: CrystalBoxPayload;
   defaultTitle: string;
-  /** Unique modal instance identity so reopening the same run starts fresh. */
-  instanceKey?: number | string;
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
+  onClosed: () => void;
   onSaved: (next: CrystalBoxPayload) => void;
 }): ReactElement {
+  const session = useOverlaySession(onClosed);
   return (
-    <Magpie.Dialog title="存为个人指标" size="lg" onOpenChange={onOpenChange} open={open}>
-      {open ? (
-        <SaveMetricForm
-          defaultTitle={defaultTitle}
-          key={instanceKey ?? payload.run_id}
-          onDone={(next) => {
-            onOpenChange(false);
-            onSaved(next);
-          }}
-          payload={payload}
-        />
-      ) : null}
+    <Magpie.Dialog title="存为个人指标" size="lg" {...session}>
+      <SaveMetricForm
+        defaultTitle={defaultTitle}
+        onDone={(next) => {
+          session.onOpenChange(false);
+          onSaved(next);
+        }}
+        payload={payload}
+      />
     </Magpie.Dialog>
   );
 }
@@ -122,11 +115,7 @@ function SaveMetricForm({
     <Magpie.DialogForm onSubmit={(event) => void handleSubmit(event)}>
       <Magpie.DialogBody>
         <div className="grid gap-4">
-          {error ? (
-            <Alert variant="error">
-              <AlertTitle>{error}</AlertTitle>
-            </Alert>
-          ) : null}
+          {error ? <Magpie.Alert tone="danger" title={error} role="alert" /> : null}
           {defineMetric.data ? (
             <p>
               已存为个人指标「{defineMetric.data.title}」{submitting ? "，正在打开…" : "。"}

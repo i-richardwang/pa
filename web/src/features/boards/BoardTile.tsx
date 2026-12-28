@@ -17,7 +17,7 @@ import { definitionHost } from "#/shared/definition_host";
 import { useCardQuestion } from "#/shared/agent/copilot_context";
 import { ReadingLiveCard, useReadingExport } from "#/shared/ReadingLiveCard";
 import { mayPass } from "#/shared/LoadFailure";
-import { Badge, Button, Magpie, MenuItem, RowMenu, TouchMenuItem } from "#/ui/index";
+import { Button, Magpie, MenuItem, RowMenu, TouchMenuItem, UpdateAction } from "#/ui/index";
 import { BoardText } from "./BoardText";
 import { type BoardViewport, type TextTile, tileRunInput, type ViewTile } from "./board_model";
 import { type TileEditing, TileFrame } from "./TileFrame";
@@ -83,7 +83,7 @@ export function BoardTile(props: BoardTileProps): ReactElement {
             aria-label="编辑文本"
             title="编辑文本"
             disabled={editing.saving}
-            className="pa-focus absolute inset-0 cursor-text rounded-lg"
+            className="absolute inset-0 cursor-text rounded-lg"
             onClick={rewrite}
           />
         ) : null}
@@ -246,22 +246,11 @@ function ViewTileContent({
         editing={editing !== null}
         mark={
           !presenting && tile.has_drift ? (
-            <Badge
-              className="h-4 px-1.5 text-2xs md:h-4 md:px-1.5 md:text-2xs"
-              render={
-                preview ? undefined : (
-                  <button
-                    aria-label={`有更新，查看变化：${title}`}
-                    className="pa-focus relative shrink-0 after:absolute after:-inset-2"
-                    onClick={() => onCompare(tile)}
-                    type="button"
-                  />
-                )
-              }
-              variant="warning"
-            >
-              有更新
-            </Badge>
+            preview ? (
+              <Magpie.Tag tone="warning">有更新</Magpie.Tag>
+            ) : (
+              <UpdateAction label={`有更新，查看变化：${title}`} onClick={() => onCompare(tile)} />
+            )
           ) : null
         }
         title={title}

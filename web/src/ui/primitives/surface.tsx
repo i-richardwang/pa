@@ -1,12 +1,6 @@
 import type * as React from "react";
 import { MenuGroup, MenuSeparator } from "./magpie/components/ui/index";
 
-export const POPUP_SURFACE =
-  "flex flex-col overflow-hidden rounded-2xl bg-raised text-caption text-ink shadow-popover-glow focus:outline-hidden";
-
-export const POPUP_MOTION =
-  "transition-opacity duration-(--duration-fast) ease-standard data-ending-style:opacity-0 data-starting-style:opacity-0";
-
 export const POPUP_WIDTH = {
   "x-small": "w-45",
   small: "w-50",

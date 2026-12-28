@@ -1,0 +1,63 @@
+/* Use the same transition for Magpie dialogs and composed forms. */
+:is(.cromma-dialog, .pa-dialog, .cromma-command) {
+  transition:
+    opacity var(--duration-fast) ease-out,
+    scale var(--duration-base) var(--ease-standard);
+
+  &:is([data-starting-style], [data-ending-style]) {
+    opacity: 0;
+    scale: 0.98;
+  }
+
+  &[data-ending-style] {
+    transition-duration: var(--duration-fast);
+    transition-timing-function: ease-in;
+  }
+}
+
+:root {
+  --panel-enter-duration: 250ms;
+  --panel-enter-ease: cubic-bezier(0.22, 0.75, 0.2, 1);
+  --panel-exit-ease: cubic-bezier(0.4, 0, 0.8, 0.4);
+}
+
+.cromma-overlay-edge:not([data-swiping]) {
+  transition-duration: var(--panel-enter-duration);
+  transition-timing-function: var(--panel-enter-ease);
+
+  &[data-ending-style] {
+    transition-duration: calc(var(--drawer-swipe-strength, 1) * var(--duration-base));
+    transition-timing-function: var(--panel-exit-ease);
+  }
+}
+
+.cromma-overlay-backdrop:not([data-swiping]) {
+  transition: opacity var(--duration-base) ease-out;
+
+  &[data-ending-style] {
+    transition-duration: var(--duration-fast);
+    transition-timing-function: ease-in;
+  }
+}
+
+.cromma-shell-panel {
+  --cromma-overlay-away: calc(100% + 6px);
+}
+
+/* The page can be active again while its old panel is still leaving. */
+.cromma-overlay-card[data-ending-style] {
+  interactivity: inert;
+  pointer-events: none;
+}
+
+/* Laper2's menu motion, anchored to the actual trigger after collision handling. */
+@media (prefers-reduced-motion: no-preference) {
+  .cromma-menu-surface {
+    transform-origin: var(--transform-origin);
+    transition: opacity var(--duration-fast) ease-out, transform var(--duration-fast) ease-out;
+
+    &:is([data-starting-style], [data-ending-style]) {
+      transform: translateY(8px) scale(0.95);
+    }
+  }
+}

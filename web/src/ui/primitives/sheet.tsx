@@ -1,80 +1,55 @@
-import { Dialog as SheetPrimitive } from "@base-ui/react/dialog";
+import { Drawer } from "@base-ui/react/drawer";
 import { mergeProps } from "@base-ui/react/merge-props";
 import { useRender } from "@base-ui/react/use-render";
-import { XIcon } from "lucide-react";
 import type React from "react";
 import { cn } from "#/lib/cn";
-import {
-  Dialog,
-  DIALOG_BACKDROP_CLASS,
-  OVERLAY_CLOSE_INSET_CLASS,
-  OverlayCloseButton,
-} from "#/ui/primitives/dialog";
 import { ScrollArea } from "#/ui/primitives/scroll-area";
+import { type OverlayControl, useDismissibleParts } from "./magpie/components/ui/contract/overlay";
+import { CloseButton } from "./magpie/components/ui/cromma/close-button";
 
-export const Sheet = Dialog;
-
-const SIDESHEET_WIDTH = "max-w-160";
-
-type SheetSide = "right" | "left" | "bottom";
-
-const SHEET_VIEWPORT: Record<SheetSide, string> = {
-  bottom: "grid-rows-[1fr_auto] pt-12",
-  left: "flex justify-start",
-  right: "flex justify-end",
-};
-
-const SHEET_POPUP: Record<SheetSide, string> = {
-  bottom:
-    "row-start-2 rounded-t-3xl data-ending-style:translate-y-8 data-starting-style:translate-y-8",
-  left: "w-[calc(100%-(--spacing(12)))] max-w-md border-e data-ending-style:-translate-x-1/2 data-starting-style:-translate-x-1/2",
-  right: `col-start-2 sm:w-[calc(100%-(--spacing(12)))] ${SIDESHEET_WIDTH} data-ending-style:translate-x-6 data-starting-style:translate-x-6`,
-};
-
-export function SheetPopup({
-  className,
+/** A wide Cromma sheet for tables and readers with their own heading and scrolling region. */
+export function Sheet({
   children,
-  showCloseButton = true,
-  side = "right",
-  closeProps,
-  portalProps,
-  ...props
-}: SheetPrimitive.Popup.Props & {
-  showCloseButton?: boolean;
-  side?: SheetSide;
-  closeProps?: SheetPrimitive.Close.Props;
-  portalProps?: SheetPrimitive.Portal.Props;
+  header,
+  initialFocus,
+  contentRef,
+  compact,
+  ...control
+}: OverlayControl & {
+  children: React.ReactNode;
+  header: React.ReactNode;
+  initialFocus?: Drawer.Popup.Props["initialFocus"];
+  compact?: boolean;
+  contentRef?: React.Ref<HTMLDivElement>;
 }): React.ReactElement {
+  const { root, outside, popup } = useDismissibleParts(control);
   return (
-    <SheetPrimitive.Portal {...portalProps}>
-      <SheetPrimitive.Backdrop className={DIALOG_BACKDROP_CLASS} data-slot="sheet-backdrop" />
-      <SheetPrimitive.Viewport
-        className={cn("fixed inset-0 z-50 grid p-1.5", SHEET_VIEWPORT[side])}
-        data-slot="sheet-viewport"
-      >
-        <SheetPrimitive.Popup
-          className={cn(
-            "cromma-overlay-card max-h-full w-full min-w-0 text-caption transition-[opacity,translate] duration-(--duration-base) ease-standard will-change-transform data-ending-style:opacity-0 data-starting-style:opacity-0",
-            SHEET_POPUP[side],
-            className,
-          )}
-          data-slot="sheet-popup"
-          {...props}
-        >
-          {children}
-          {showCloseButton && (
-            <SheetPrimitive.Close
-              aria-label="关闭"
-              className={OVERLAY_CLOSE_INSET_CLASS}
-              render={<OverlayCloseButton />}
-              {...closeProps}
-            >
-              <XIcon />
-            </SheetPrimitive.Close>
-          )}
-        </SheetPrimitive.Popup>
-      </SheetPrimitive.Viewport>
-    </SheetPrimitive.Portal>
+    <Drawer.Root {...root} swipeDirection="right">
+      <Drawer.Portal>
+        <Drawer.Backdrop className="cromma-overlay-backdrop" />
+        <Drawer.Viewport {...outside} className="cromma-overlay-viewport">
+          <Drawer.Popup
+            {...popup}
+            inert={!control.open}
+            aria-hidden={!control.open || undefined}
+            initialFocus={initialFocus}
+            className={cn(
+              "cromma-overlay-card cromma-overlay-edge cromma-sheet w-[calc(100vw-12px)] text-caption",
+              compact ? "max-w-md" : "sm:w-[calc(100vw-60px)] sm:max-w-3xl",
+            )}
+            data-slot="sheet-popup"
+          >
+            <div className="cromma-overlay-close">
+              <Drawer.Close render={<CloseButton />} />
+            </div>
+            {header}
+            <Drawer.Content ref={contentRef} className="cromma-overlay-content">
+              {children}
+            </Drawer.Content>
+          </Drawer.Popup>
+        </Drawer.Viewport>
+      </Drawer.Portal>
+    </Drawer.Root>
   );
 }
 
@@ -85,7 +60,7 @@ export function SheetHeader({
 }: useRender.ComponentProps<"div">): React.ReactElement {
   const defaultProps = {
     className: cn(
-      "flex flex-col gap-1.5 px-6 pt-4 pb-6 in-[[data-slot=sheet-popup]:has([data-slot=sheet-panel])]:pb-3",
+      "flex flex-col gap-1.5 px-6 pt-3 pb-6 in-[[data-slot=sheet-popup]:has([data-slot=sheet-panel])]:pb-3",
       className,
     ),
     "data-slot": "sheet-header",
@@ -98,13 +73,10 @@ export function SheetHeader({
   });
 }
 
-export function SheetTitle({
-  className,
-  ...props
-}: SheetPrimitive.Title.Props): React.ReactElement {
+export function SheetTitle({ className, ...props }: Drawer.Title.Props): React.ReactElement {
   return (
-    <SheetPrimitive.Title
-      className={cn("pe-8 font-medium text-lg leading-6", className)}
+    <Drawer.Title
+      className={cn("pe-8 font-medium text-headline leading-6", className)}
       data-slot="sheet-title"
       {...props}
     />
@@ -114,9 +86,9 @@ export function SheetTitle({
 export function SheetDescription({
   className,
   ...props
-}: SheetPrimitive.Description.Props): React.ReactElement {
+}: Drawer.Description.Props): React.ReactElement {
   return (
-    <SheetPrimitive.Description
+    <Drawer.Description
       className={cn("text-secondary text-xs leading-5", className)}
       data-slot="sheet-description"
       {...props}

@@ -162,7 +162,7 @@ describe("回答中的卡片", () => {
       asked(1, "人数"),
       answered(2, [card]),
     ]);
-    expect(view.getByRole("img", { name: /AI 看不到/ })).toBeTruthy();
+    expect(view.getByText(/AI 看不到实名明细/)).toBeTruthy();
     await press("在探索中调整");
     expect(opened).toEqual(["run_a"]);
     expect(exhibit("run_a").textContent).toContain("卡片 run_a");
@@ -583,13 +583,16 @@ describe("提案", () => {
     const card = view.getByRole("region", { name: "提案 · 新建看板「周会」" });
     expect(card.querySelector("strong")?.textContent).toBe("减少");
     expect(rowsOf(view.getByRole("region", { name: "内容（4 项）" })).slice(0, 3)).toEqual([
-      "视图在职人数随数据更新view_a",
-      "视图人员流动排行条（净增） · 随数据更新由分析结果新建，随看板一起保存",
-      "视图在职人数口径：固定为现在的口径 · 数据版本：始终用最新数据 · 观察时点：随数据往后推由分析结果新建，随看板一起保存",
+      "视图在职人数第 1 项随数据更新引用",
+      "视图人员流动排行条（净增） · 随数据更新新建",
+      "视图在职人数第 3 项口径：固定为现在的口径 · 数据版本：始终用最新数据 · 观察时点：随数据往后推新建",
     ]);
     expect(view.getByRole("alert").textContent).toBe(
       "团队共享看板的标题、说明与文字内容会按原文向所有查看者展示，不随权限裁剪，请确认不含越权数据",
     );
+    expect(card.textContent).not.toContain("view_a");
+    harness.rtl.fireEvent.click(view.getByRole("button", { name: "核对引用的视图标识" }));
+    expect(card.textContent).toContain("view_a");
     expect(view.getByRole("button", { name: "新建看板" })).toBeTruthy();
     harness.reset();
 
@@ -698,8 +701,7 @@ describe("存为看板", () => {
     const page = await harness.mount(
       <modules.CrystallizeBriefDialog
         onOpenBoard={(id) => boards.push(id)}
-        onOpenChange={() => {}}
-        open
+        onClosed={() => {}}
         sessionId="s1"
         title="人数简报"
         turns={shown}
@@ -776,6 +778,27 @@ describe("存为看板", () => {
     expect(boards).toEqual(["board_new"]);
   });
 
+  test("同名卡片用已展示的时点区分，不发起额外查询", async () => {
+    const cards = ["2026-10", "2026-11"].map((at) =>
+      cardOf(`run_${at}`, { title: "人数", clock: { kind: "point", at } }),
+    );
+    const { client, piece } = await openDialog([asked(1, "人数"), answered(2, cards)]);
+    for (const payload of cards)
+      client.setQueryData(queryKeys.shownCards.detail(payload.run_id), { payload, stale: false });
+    await harness.rtl.waitFor(() => expect(piece("card")[0]?.textContent).toContain("2026年10月"));
+    expect(piece("card")[1]?.textContent).toContain("2026年11月");
+    expect(harness.called("getShownCardFn")).toHaveLength(0);
+  });
+
+  test("完整可读的短正文没有多余的展开操作", async () => {
+    const { view } = await openDialog([
+      asked(1, "人数"),
+      answered(2, [cardOf("run_plain")], { content: "本月人数稳定。" }),
+    ]);
+    expect(view.getByRole("checkbox", { name: "本月人数稳定。" })).toBeTruthy();
+    expect(view.queryByRole("button", { name: "展开查看完整正文" })).toBeNull();
+  });
+
   test("正文可展开核对原文，只有主动选中并共享时才提示权限风险", async () => {
     const content = `${"第一段。".repeat(30)}\n\n**末段** 具体数字 1234`;
     const { view, click, press } = await openDialog([
@@ -784,7 +807,8 @@ describe("存为看板", () => {
     ]);
     expect(document.body.textContent).not.toContain("末段");
     await press("展开查看完整正文");
-    expect(view.getByText(/末段/).textContent).toBe(content);
+    expect(view.getByText("末段").tagName).toBe("STRONG");
+    expect(document.body.textContent?.match(/第一段。/g)).toHaveLength(30);
     await press("收起正文");
     expect(document.body.textContent).not.toContain("末段");
     const warning = () => view.queryByRole("alert")?.textContent;
@@ -811,6 +835,7 @@ describe("存为看板", () => {
       await click(box);
       expect(box.getAttribute("aria-checked")).toBe("false");
     }
+    expect(view.getByRole("status").textContent).toBe("这段对话暂无可保存的内容");
     const submit = view.getByRole("button", { name: "存为看板" });
     expect(submit.getAttribute("aria-disabled")).toBe("true");
     await click(submit);

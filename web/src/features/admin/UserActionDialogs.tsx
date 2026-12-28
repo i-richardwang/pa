@@ -4,6 +4,7 @@ import { errorText } from "#/lib/errors";
 import { useResetUserPasswordMutation, useSetUserBannedMutation } from "#/queries";
 import {
   Magpie,
+  useOverlayTarget,
   AlertDialog,
   AlertDialogClose,
   AlertDialogDescription,
@@ -30,6 +31,7 @@ export function ResetPasswordDialog({
   user: AdminUser | null;
   onClose: () => void;
 }): ReactElement {
+  const { shown, onClosed } = useOverlayTarget(user);
   const resetMutation = useResetUserPasswordMutation();
   const { reset } = resetMutation;
   const [password, setPassword] = useState("");
@@ -59,13 +61,14 @@ export function ResetPasswordDialog({
 
   return (
     <Magpie.Dialog
+      onClosed={onClosed}
       busy={resetMutation.isPending}
-      title={`重置「${user?.name}」的密码`}
-      description={<span className="sr-only">{user?.email}</span>}
+      title={`重置「${shown?.name ?? ""}」的密码`}
+      description={<span className="sr-only">{shown?.email}</span>}
       onOpenChange={(open) => !open && onClose()}
       open={user != null}
     >
-      {user ? (
+      {shown ? (
         <Magpie.DialogForm onSubmit={(event) => void handleSubmit(event)}>
           <Magpie.DialogBody>
             <div className="flex flex-col gap-2">
@@ -115,6 +118,7 @@ export function BanUserAlertDialog({
   currentPrincipal: PrincipalView;
   onClose: () => void;
 }): ReactElement {
+  const { shown, onClosed } = useOverlayTarget(user);
   const banMutation = useSetUserBannedMutation();
   const { reset } = banMutation;
   const [reason, setReason] = useState("");
@@ -125,7 +129,7 @@ export function BanUserAlertDialog({
     setReason("");
   }, [user, reset]);
 
-  const willBan = user ? !user.banned : true;
+  const willBan = !shown?.banned;
   const guard = user ? guardSelfBan(user.id, currentPrincipal.userId) : { allowed: false };
 
   async function handleConfirm(): Promise<void> {
@@ -148,13 +152,16 @@ export function BanUserAlertDialog({
 
   return (
     <AlertDialog
+      onOpenChangeComplete={(open) => {
+        if (!open) onClosed();
+      }}
       onOpenChange={(open) => !open && !banMutation.isPending && onClose()}
       open={user != null}
     >
       <AlertDialogPopup>
         <AlertDialogHeader>
           <AlertDialogTitle>
-            {user ? (willBan ? `停用「${user.name}」？` : `恢复「${user.name}」？`) : "确认操作"}
+            {shown ? (willBan ? `停用「${shown.name}」？` : `恢复「${shown.name}」？`) : "确认操作"}
           </AlertDialogTitle>
           <AlertDialogDescription>
             {willBan
@@ -163,7 +170,7 @@ export function BanUserAlertDialog({
           </AlertDialogDescription>
         </AlertDialogHeader>
 
-        {user && willBan ? (
+        {shown && willBan ? (
           <div className="px-6 pb-2">
             <Magpie.Field label="停用原因（可选）">
               <Input

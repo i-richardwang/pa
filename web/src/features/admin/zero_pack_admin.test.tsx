@@ -350,7 +350,7 @@ describe("零权限包管理员控制面完全解耦测试", () => {
     expect(releases.map((button) => button.getAttribute("aria-label"))).toEqual(
       ZERO_PACK_GOVERNANCE.history_vintages.map((version) => `复制版本标识 ${version}`),
     );
-    expect(view.getByText("当前使用").parentElement?.textContent).toContain(
+    expect(view.getByText("当前使用").closest("li")?.textContent).toContain(
       ZERO_PACK_GOVERNANCE.publication_version,
     );
     expect(view.getByText("员工月度快照")).toBeTruthy();

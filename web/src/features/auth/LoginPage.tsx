@@ -2,7 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactElement, useEffect, useId, useRef, useState } from "react";
 import { parseAppErrorPayload } from "#/lib/errors";
 import { queryKeys, queryRoots } from "#/queries";
-import { Field, FieldError, FieldLabel, Input, Magpie, PasswordInput } from "#/ui/index";
+import { Input, Magpie, PasswordInput } from "#/ui/index";
 import { AuthFrame } from "./AuthFrame";
 import { resolveAuthErrorMessage } from "./auth_format";
 import { sanitizeRedirect } from "./redirect";
@@ -26,19 +26,6 @@ function missingCredential(email: string, password: string): LoginError | null {
   if (!email.includes("@")) return { field: "email", message: "请填写有效的邮箱地址" };
   if (!password) return { field: "password", message: "请填写密码" };
   return null;
-}
-
-function LoginLabel({ children, error }: { children: string; error?: string }) {
-  return (
-    <div className="flex flex-wrap items-baseline justify-between gap-x-2">
-      <FieldLabel>{children}</FieldLabel>
-      {error && (
-        <FieldError match role="alert">
-          {error}
-        </FieldError>
-      )}
-    </div>
-  );
 }
 
 export function LoginPage({ redirect, searchStr, onNavigate }: LoginPageProps): ReactElement {
@@ -124,11 +111,14 @@ export function LoginPage({ redirect, searchStr, onNavigate }: LoginPageProps): 
   return (
     <AuthFrame title="登录">
       <form className="mt-6 flex flex-col" noValidate onSubmit={handleSubmit}>
-        <Field>
-          <LoginLabel error={error?.field === "email" ? error.message : undefined}>邮箱</LoginLabel>
+        <Magpie.Field
+          className="pa-login-field"
+          label="邮箱"
+          validationMode="onSubmit"
+          error={error?.field === "email" ? <span role="alert">{error.message}</span> : undefined}
+        >
           <Input
             aria-describedby={error && !error.field ? errorId : undefined}
-            aria-invalid={error?.field === "email" || undefined}
             autoCapitalize="none"
             autoComplete="username"
             onChange={(event) => {
@@ -139,14 +129,17 @@ export function LoginPage({ redirect, searchStr, onNavigate }: LoginPageProps): 
             type="email"
             value={email}
           />
-        </Field>
-        <Field className="mt-4">
-          <LoginLabel error={error?.field === "password" ? error.message : undefined}>
-            密码
-          </LoginLabel>
+        </Magpie.Field>
+        <Magpie.Field
+          className="pa-login-field mt-4"
+          label="密码"
+          validationMode="onSubmit"
+          error={
+            error?.field === "password" ? <span role="alert">{error.message}</span> : undefined
+          }
+        >
           <PasswordInput
             aria-describedby={error && !error.field ? errorId : undefined}
-            aria-invalid={error?.field === "password" || undefined}
             autoComplete="current-password"
             onChange={(event) => {
               setPassword(event.target.value);
@@ -155,7 +148,7 @@ export function LoginPage({ redirect, searchStr, onNavigate }: LoginPageProps): 
             ref={passwordRef}
             value={password}
           />
-        </Field>
+        </Magpie.Field>
         <div className="flex min-h-7 items-center py-1">
           {error && !error.field ? (
             <p className="text-negative text-xs leading-5" id={errorId} role="alert">

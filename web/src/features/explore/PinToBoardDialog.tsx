@@ -21,8 +21,7 @@ import {
   ChoiceCards,
   ChoiceLine,
   Magpie,
-  Alert,
-  AlertTitle,
+  useOverlaySession,
   DialogClose,
   Hint,
   Input,
@@ -45,36 +44,29 @@ const NEW_BOARD = "new";
 export function PinToBoardDialog({
   payload,
   saveSource,
-  instanceKey,
-  open,
-  onOpenChange,
+  onClosed,
   onPinned,
   onOpenBoard,
 }: {
   payload: CrystalBoxPayload;
   /** Immutable snapshot of the reader's saveable presentation state. */
   saveSource?: SaveSource;
-  /** Unique modal instance identity so reopening the same run starts fresh. */
-  instanceKey?: number | string;
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
+  onClosed: () => void;
   onPinned?: (boardId: string) => void;
   onOpenBoard?: (boardId: string) => void;
 }): ReactElement {
+  const session = useOverlaySession(onClosed);
   return (
-    <Magpie.Dialog title="添加到看板" size="lg" onOpenChange={onOpenChange} open={open}>
-      {open ? (
-        <PinToBoardForm
-          key={instanceKey ?? payload.run_id}
-          onDone={(boardId) => {
-            onOpenChange(false);
-            onPinned?.(boardId);
-          }}
-          onOpenBoard={onOpenBoard}
-          payload={payload}
-          saveSource={saveSource}
-        />
-      ) : null}
+    <Magpie.Dialog title="添加到看板" size="lg" {...session}>
+      <PinToBoardForm
+        onDone={(boardId) => {
+          session.onOpenChange(false);
+          onPinned?.(boardId);
+        }}
+        onOpenBoard={onOpenBoard}
+        payload={payload}
+        saveSource={saveSource}
+      />
     </Magpie.Dialog>
   );
 }
@@ -224,11 +216,7 @@ function PinToBoardForm({
     <Magpie.DialogForm onSubmit={(event) => void handleSubmit(event)}>
       <Magpie.DialogBody>
         <div className="grid gap-4">
-          {submitError ? (
-            <Alert variant="error">
-              <AlertTitle>{submitError}</AlertTitle>
-            </Alert>
-          ) : null}
+          {submitError ? <Magpie.Alert tone="danger" title={submitError} role="alert" /> : null}
 
           <Magpie.Field label="名称">
             <Input

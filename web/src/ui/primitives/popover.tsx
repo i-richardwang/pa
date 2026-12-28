@@ -1,7 +1,7 @@
 import { Popover as PopoverPrimitive } from "@base-ui/react/popover";
 import type * as React from "react";
 import { cn } from "#/lib/cn";
-import { POPUP_MOTION, POPUP_SURFACE, POPUP_WIDTH, type PopupWidth } from "#/ui/primitives/surface";
+import { POPUP_WIDTH, type PopupWidth } from "#/ui/primitives/surface";
 import { innermostEscape } from "./magpie/components/ui/contract/overlay";
 
 export const Popover: typeof PopoverPrimitive.Root = ({ onOpenChange, ...props }) => (
@@ -42,16 +42,14 @@ export function PopoverPopup({
         collisionPadding={12}
         alignOffset={alignOffset}
         anchor={anchor}
-        className="z-50"
+        className="cromma-menu-positioner"
         data-slot="popover-positioner"
         side={side}
         sideOffset={sideOffset}
       >
         <PopoverPrimitive.Popup
           className={cn(
-            "relative max-h-(--available-height) max-w-(--available-width) min-h-0 overflow-y-auto",
-            POPUP_SURFACE,
-            POPUP_MOTION,
+            "cromma-menu-surface relative min-h-0 overflow-y-auto text-caption",
             width && POPUP_WIDTH[width],
             className,
           )}

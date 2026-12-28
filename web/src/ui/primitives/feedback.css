@@ -1,0 +1,37 @@
+/* Laper2 mixes ink into the lettering. Keep the original wash and icon hue. */
+.cromma-alert-title {
+  color: color-mix(in srgb, var(--cromma-alert-tone) 75%, var(--color-ink));
+}
+
+:is(.cromma-tag-danger, .cromma-tag-warning) {
+  color: color-mix(in srgb, var(--cromma-tag-tone) 75%, var(--color-ink));
+}
+
+/* A narrow sheet needs the stacked layout even on a wide screen. */
+.cromma-alert {
+  container: notice / inline-size;
+  flex-wrap: wrap;
+  --notice-indent: calc(var(--cromma-alert-mark) + var(--cromma-alert-gap));
+}
+
+@container notice (width < 24rem) {
+  .cromma-alert-action {
+    width: calc(100% - var(--notice-indent));
+    margin-block: 4px 0;
+    margin-inline-start: var(--notice-indent);
+    height: auto;
+  }
+}
+
+.pa-update-action.cromma-button {
+  --cromma-button-gap: 2px;
+  --cromma-button-pad-icon: 6px;
+  --cromma-button-pad-after-icon: 8px;
+  --update-tint: 10%;
+  color: color-mix(in srgb, var(--color-warning) 75%, var(--color-ink));
+  background-color: color-mix(in srgb, var(--color-warning) var(--update-tint), transparent);
+
+  &:hover, &:focus-visible {
+    --update-tint: 17%;
+  }
+}

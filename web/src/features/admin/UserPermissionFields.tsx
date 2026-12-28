@@ -8,22 +8,20 @@ import {
 import { InfoIcon } from "lucide-react";
 import { type ReactElement, useId, useMemo, useState } from "react";
 import { FieldGrants } from "#/shared/FieldGrants";
-import { matches } from "#/shared/catalog";
+import { matches, matchedDescription } from "#/shared/catalog";
 import { summarizeUserOrgScope } from "#/shared/labels";
 import { LoadFailure } from "#/shared/LoadFailure";
 import {
-  Alert,
-  AlertDescription,
-  AlertTitle,
   Button,
   CheckboxField,
   Hint,
   Magpie,
+  MetaList,
   SearchInput,
   OrgTree,
   SheetSection,
 } from "#/ui/index";
-import { summarizeAccessPack } from "./access_packs_helpers";
+import { type AccessPackDisplaySummary, summarizeAccessPack } from "./access_packs_helpers";
 import { USER_ROLE_OPTIONS, type UserRole } from "./users_guard";
 import {
   buildDepartmentNameMap,
@@ -73,6 +71,53 @@ export type PermissionPacks = {
   onRefreshPacks?: () => unknown;
   catalogSources?: readonly AdminCatalogSource[];
 };
+
+function packAccess(summary: AccessPackDisplaySummary | undefined) {
+  if (!summary) return "范围待核对";
+  if (!summary.sourceCount) return "未授权任何表";
+  if (summary.hasPersonalDetails) return "含实名明细";
+  return summary.drilldownCount ? "可看明细" : null;
+}
+
+/** Keep the consequence beside the choice, with the full scope available before granting it. */
+function PackInfo({
+  pack,
+  summary,
+}: {
+  pack: AccessPack;
+  summary: AccessPackDisplaySummary | undefined;
+}) {
+  const label = `「${pack.name}」的说明`;
+  const allDetails = summary && summary.drilldownCount === summary.sourceCount;
+  return (
+    <Magpie.Popover
+      align="end"
+      aria-label={label}
+      trigger={<Magpie.IconButton icon={<InfoIcon />} label={label} />}
+    >
+      <div className="grid gap-2">
+        <p className="font-medium wrap-anywhere">{pack.name}</p>
+        {pack.description && pack.description !== pack.name ? (
+          <p className="whitespace-pre-wrap text-ink-2 wrap-anywhere">{pack.description}</p>
+        ) : null}
+        {summary?.sourceCount ? (
+          <MetaList
+            className="gap-x-3 wrap-anywhere"
+            items={[
+              {
+                label: summary.drilldownCount ? "覆盖表" : "仅汇总",
+                value: allDetails ? null : summary.sourceTitles.join("、"),
+              },
+              { label: "可看明细", value: summary.drilldownTitles.join("、") },
+            ]}
+          />
+        ) : (
+          <Hint>{summary ? "未授权任何表" : "数据表范围待核对"}</Hint>
+        )}
+      </div>
+    </Magpie.Popover>
+  );
+}
 
 /** Org scope and data access packs assigned to a member, identical for `user` and `admin`. */
 export function AccessFields({
@@ -154,82 +199,82 @@ export function AccessFields({
           value={orgScope.kind}
         />
         {orgScope.kind === "scoped" ? (
-          <>
-            <OrgTree
-              departmentLabels={directory.departmentLabels}
-              directory={directory.data}
-              error={directory.error}
-              isLoading={directory.isLoading}
-              layout="stack"
-              maxHeightClassName="max-h-56"
-              onChange={(selection) => onChange({ orgScope: { kind: "scoped", ...selection } })}
-              onRetry={directory.retry}
-              value={{
-                organizations: orgScope.organizations,
-                department_ids: orgScope.department_ids,
-              }}
-            />
-            {nothingChosen ? <Hint>未选组织或部门，无法查看业务数据。</Hint> : null}
-          </>
+          <OrgTree
+            departmentLabels={directory.departmentLabels}
+            directory={directory.data}
+            error={directory.error}
+            isLoading={directory.isLoading}
+            emptySelection={
+              <Hint className="flex min-h-7 items-center pointer-coarse:min-h-10">
+                未选组织或部门，无法查看业务数据。
+              </Hint>
+            }
+            maxHeightClassName="max-h-56"
+            onChange={(selection) => onChange({ orgScope: { kind: "scoped", ...selection } })}
+            onRetry={directory.retry}
+            value={{
+              organizations: orgScope.organizations,
+              department_ids: orgScope.department_ids,
+            }}
+          />
         ) : null}
       </SheetSection>
 
       <SheetSection
         title="数据权限包"
         action={
-          packsLoaded && packIds.length ? (
+          packsLoaded && (packIds.length > 0 || !nothingChosen) ? (
             <span className="text-secondary text-xs tabular-nums" aria-live="polite">
-              已选 {packIds.length} 个
+              {packIds.length ? `已选 ${packIds.length} 个` : "未选择，无法查看业务数据"}
             </span>
           ) : null
         }
       >
-        {packIds.length === 0 && !nothingChosen ? (
-          <Hint>未选择数据权限包，该成员将无法查看业务数据。</Hint>
-        ) : null}
         {packsError ? (
           <LoadFailure error={packsError} retry={() => void onRefreshPacks?.()} />
         ) : !packsLoaded ? (
           <Magpie.Spinner aria-label="正在读取数据权限包" />
         ) : null}
         {unknownPackIds.length > 0 ? (
-          <Alert variant="warning">
-            <AlertTitle>有权限包不在当前列表中</AlertTitle>
-            <AlertDescription>
-              <p>保存时保留勾选的权限包。取消勾选会移除对应授权。</p>
-              <div className="mt-2 flex flex-col gap-1.5">
-                {unknownPackIds.map((packId) => (
-                  <CheckboxField
-                    checked={packIds.includes(packId)}
-                    id={`${id}-unknown-pack-${packId}`}
-                    key={packId}
-                    label={
-                      <span className="inline-flex flex-wrap items-baseline gap-x-2">
-                        <span className="font-mono text-primary text-xs wrap-anywhere">
-                          {packId}
+          <Magpie.Alert
+            tone="warning"
+            title="有权限包不在当前列表中"
+            description={
+              <div className="flex flex-col gap-1">
+                <p>保存时保留勾选的权限包。取消勾选会移除对应授权。</p>
+                <div className="flex flex-col gap-1.5">
+                  {unknownPackIds.map((packId) => (
+                    <CheckboxField
+                      checked={packIds.includes(packId)}
+                      id={`${id}-unknown-pack-${packId}`}
+                      key={packId}
+                      label={
+                        <span className="inline-flex flex-wrap items-baseline gap-x-2">
+                          <span className="font-mono text-primary text-xs wrap-anywhere">
+                            {packId}
+                          </span>
                         </span>
-                      </span>
-                    }
-                    onCheckedChange={(next) =>
-                      onChange({ packIds: togglePackId(packIds, packId, next) })
-                    }
-                  />
-                ))}
+                      }
+                      onCheckedChange={(next) =>
+                        onChange({ packIds: togglePackId(packIds, packId, next) })
+                      }
+                    />
+                  ))}
+                </div>
               </div>
-            </AlertDescription>
+            }
+          >
             {onRefreshPacks ? (
-              <div className="-my-1 max-sm:col-start-2 max-sm:-ml-3" data-slot="alert-action">
-                <Button
-                  onClick={() => void onRefreshPacks()}
-                  size="xs"
-                  type="button"
-                  variant="tertiary"
-                >
-                  刷新权限包列表
-                </Button>
-              </div>
+              <Button
+                onClick={() => void onRefreshPacks()}
+                size="xs"
+                type="button"
+                variant="tertiary"
+              >
+                刷新权限包列表
+              </Button>
             ) : null}
-          </Alert>
+          </Magpie.Alert>
         ) : null}
         {packsLoaded && packs.length === 0 && unknownPackIds.length === 0 ? (
           <Hint>暂无数据权限包，请先在「数据权限包」中创建。</Hint>
@@ -244,49 +289,40 @@ export function AccessFields({
               />
             ) : null}
             {visible.length === 0 ? <Hint>没有匹配的权限包</Hint> : null}
-            <div className="flex flex-col divide-y divide-hairline text-sm">
+            <div className="flex flex-col text-sm">
               {visible.map(({ pack, summary }) => {
-                const allDrillable =
-                  summary.drilldownCount > 0 && summary.drilldownCount === summary.sourceCount;
-                const description = `「${pack.name}」的说明`;
+                const scope = catalogSources ? summary : undefined;
+                const access = packAccess(scope);
+                const hit = matches(search, pack.name)
+                  ? undefined
+                  : (scope?.sourceTitles.find((title) => matches(search, title)) ??
+                    matchedDescription(search, pack.description));
                 return (
-                  <div key={pack.id} className="flex items-start gap-2 py-3 first:pt-0 last:pb-0">
+                  <div key={pack.id} className="flex items-center gap-2">
                     <CheckboxField
                       checked={packIds.includes(pack.id)}
-                      className="min-w-0 flex-1 items-start"
+                      className="min-w-0 flex-1 [&>label]:flex-1 [&>label]:pb-0"
                       id={`${id}-pack-${pack.id}`}
                       label={
-                        <span className="flex flex-col gap-1 wrap-anywhere">
-                          <span className="text-primary font-medium">{pack.name}</span>
-                          {(!catalogSources || !allDrillable) && (
-                            <span className="text-secondary text-xs leading-5">
-                              {catalogSources
-                                ? summary.sourceTitles.join("、") || "未授权任何表"
-                                : "数据表范围待核对"}
-                            </span>
+                        <span className="flex min-h-10 items-center justify-between gap-2 pointer-coarse:min-h-11">
+                          <span className="min-w-0 font-medium wrap-anywhere">
+                            {pack.name}
+                            {hit && (
+                              <span className="block text-secondary text-xs font-normal">
+                                {hit}
+                              </span>
+                            )}
+                          </span>
+                          {access && (
+                            <span className="shrink-0 text-caption text-ink-soft">{access}</span>
                           )}
-                          {summary.drilldownCount && catalogSources ? (
-                            <span className="text-xs leading-5">
-                              可看明细 · {summary.drilldownTitles.join("、")}
-                            </span>
-                          ) : null}
                         </span>
                       }
                       onCheckedChange={(next) =>
                         onChange({ packIds: togglePackId(packIds, pack.id, next) })
                       }
                     />
-                    {pack.description && (
-                      <Magpie.Popover
-                        align="end"
-                        aria-label={description}
-                        trigger={<Magpie.IconButton icon={<InfoIcon />} label={description} />}
-                      >
-                        <p className="max-w-64 text-caption whitespace-pre-wrap wrap-anywhere">
-                          {pack.description}
-                        </p>
-                      </Magpie.Popover>
-                    )}
+                    <PackInfo pack={pack} summary={scope} />
                   </div>
                 );
               })}
@@ -307,13 +343,16 @@ export function AccessFields({
                 适用范围为{scope.text}。{packIds.length > 1 && "同一字段取各权限包中最高的权限。"}
               </Hint>
               {unsupportedSources?.length ? (
-                <Alert variant="warning">
-                  <AlertTitle>部分数据表仅支持按组织授权</AlertTitle>
-                  <AlertDescription>
-                    当前仅选择了部门，该成员无法查看「
-                    {unsupportedSources.map((source) => source.title).join("」、「")}」的数据。
-                  </AlertDescription>
-                </Alert>
+                <Magpie.Alert
+                  tone="warning"
+                  title="部分数据表仅支持按组织授权"
+                  description={
+                    <>
+                      当前仅选择了部门，该成员无法查看「
+                      {unsupportedSources.map((source) => source.title).join("」、「")}」的数据。
+                    </>
+                  }
+                />
               ) : null}
               <FieldGrants grants={grants} />
             </>

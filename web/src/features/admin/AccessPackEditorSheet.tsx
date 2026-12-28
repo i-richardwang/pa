@@ -14,9 +14,6 @@ import { matches } from "#/shared/catalog";
 import { protectionRule } from "./governance_format";
 import { LoadFailure } from "#/shared/LoadFailure";
 import {
-  Alert,
-  AlertDescription,
-  AlertTitle,
   Button,
   CheckboxField,
   ChoiceLine,
@@ -26,6 +23,7 @@ import {
   Input,
   ListToolGroup,
   Magpie,
+  useOverlaySession,
   SearchInput,
   SheetSection,
   Textarea,
@@ -61,11 +59,11 @@ export function AccessPackEditorSheet(props: AccessPackEditorSheetProps): ReactE
 }
 
 function AccessPackEditorSession({
-  open,
   pack,
   catalogState,
   onOpenChange,
 }: AccessPackEditorSheetProps): ReactElement {
+  const session = useOverlaySession(() => onOpenChange(false));
   const fieldPrefix = useId();
   const editing = pack ?? null;
   const createMutation = useCreateAccessPackMutation();
@@ -136,7 +134,7 @@ function AccessPackEditorSession({
         type: "success",
         title: editing ? `已更新数据权限包「${saved.name}」` : `已创建数据权限包「${saved.name}」`,
       });
-      onOpenChange(false);
+      session.onOpenChange(false);
     } catch {
       // The form displays the server refusal message.
     }
@@ -147,12 +145,15 @@ function AccessPackEditorSession({
   const [search, setSearch] = useState("");
   const visible = configurable.filter((source) => matches(search, source.title));
   const grants = grantedFields([form], configurable);
+  const isExpanded = (source: AdminCatalogSource) => expansion.get(source.id) ?? !multiple;
+  const showIdentityNotice = visible.some(
+    (source) => isExpanded(source) && grants.has(source.id) && identityColumns(source).length > 0,
+  );
   const summary = readySources ? summarizeGrants(grants, configurable) : null;
 
   return (
     <Magpie.Sheet
-      open={open}
-      onOpenChange={onOpenChange}
+      {...session}
       busy={pending}
       title={editing ? `编辑「${editing.name}」` : "新建数据权限包"}
       description={editing?.user_count ? `保存后立即影响 ${editing.user_count} 名成员` : undefined}
@@ -212,36 +213,35 @@ function AccessPackEditorSession({
               ) : (
                 <>
                   {stale.hasStaleRules ? (
-                    <Alert variant="warning">
-                      <AlertTitle>
-                        {sourcesDirty
+                    <Magpie.Alert
+                      tone="warning"
+                      title={
+                        sourcesDirty
                           ? "存在已失效的数据表或字段规则，请先移除后再保存规则修改"
-                          : "包含已失效的数据表或字段规则"}
-                      </AlertTitle>
-                      <AlertDescription>
-                        <ul className="list-disc space-y-1 pl-4">
-                          {staleLines.map((line) => (
-                            <li key={line}>{line}</li>
-                          ))}
-                        </ul>
-                        {!sourcesDirty && editing ? (
-                          <span>仅改名称或说明会保留现有规则。修改授权前请移除失效项。</span>
-                        ) : null}
-                      </AlertDescription>
-                      <div
-                        className="-my-1 max-sm:col-start-2 max-sm:-ml-3"
-                        data-slot="alert-action"
+                          : "包含已失效的数据表或字段规则"
+                      }
+                      description={
+                        <div className="flex flex-col gap-1">
+                          <ul className="list-disc space-y-1 pl-4">
+                            {staleLines.map((line) => (
+                              <li key={line}>{line}</li>
+                            ))}
+                          </ul>
+                          {!sourcesDirty && editing ? (
+                            <span>仅改名称或说明会保留现有规则。修改授权前请移除失效项。</span>
+                          ) : null}
+                        </div>
+                      }
+                    >
+                      <Button
+                        onClick={handleCleanStaleRules}
+                        size="xs"
+                        type="button"
+                        variant="tertiary"
                       >
-                        <Button
-                          onClick={handleCleanStaleRules}
-                          size="xs"
-                          type="button"
-                          variant="tertiary"
-                        >
-                          移除已失效规则
-                        </Button>
-                      </div>
-                    </Alert>
+                        移除已失效规则
+                      </Button>
+                    </Magpie.Alert>
                   ) : null}
 
                   {configurable.length === 0 ? (
@@ -251,6 +251,7 @@ function AccessPackEditorSession({
                       <Hint>
                         选表后可按时间、组织汇总。查看名单需要对筛选和分组字段也有明细权限。
                       </Hint>
+                      {showIdentityNotice && <Hint>个人标识单独授权，AI 无法查看。</Hint>}
                       {configurable.length > 5 || search ? (
                         <SearchInput
                           aria-label="搜索数据表"
@@ -264,7 +265,7 @@ function AccessPackEditorSession({
                         {visible.map((source) => (
                           <SourceRuleRow
                             fieldPrefix={fieldPrefix}
-                            expanded={expansion.get(source.id) ?? !multiple}
+                            expanded={isExpanded(source)}
                             onExpand={(expand) =>
                               setExpansion((prev) => new Map(prev).set(source.id, expand))
                             }
@@ -294,7 +295,7 @@ function AccessPackEditorSession({
         ) : null}
         <Magpie.Button
           disabled={pending}
-          onClick={() => onOpenChange(false)}
+          onClick={() => session.onOpenChange(false)}
           type="button"
           variant="ghost"
         >
@@ -320,6 +321,12 @@ const FIELD_LEVELS = [
   { value: "records", label: "可看明细" },
 ] as const;
 const STRUCTURAL_LEVELS = FIELD_LEVELS.slice(1);
+
+function identityColumns(source: AdminCatalogSource) {
+  return source.supports_drilldown
+    ? source.columns.filter((col) => !col.hidden && (col.pii || col.identity))
+    : [];
+}
 
 function SourceRuleRow({
   source,
@@ -347,9 +354,7 @@ function SourceRuleRow({
       : col.structural || fields?.analysis.has(col.name)
         ? "analysis"
         : "none";
-  const identifiers = source.supports_drilldown
-    ? source.columns.filter((col) => !col.hidden && (col.pii || col.identity))
-    : [];
+  const identifiers = identityColumns(source);
   const identified = (col: AdminCatalogColumn) =>
     col.pii ? !!fields?.pii.has(col.name) : levelOf(col) === "records";
   const selectedCount = businessCols.filter((col) => levelOf(col) !== "none").length;
@@ -418,7 +423,6 @@ function SourceRuleRow({
                   />
                 ))}
               </div>
-              <Hint>个人标识单独授权，AI 无法查看。</Hint>
             </div>
           )}
           {visible.length > 0 && (

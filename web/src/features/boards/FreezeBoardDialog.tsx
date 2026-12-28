@@ -69,7 +69,7 @@ export function FreezeBoardDialog({
         <>
           定稿会保留排版，固定每张视图的口径、数据和时点。
           {filtered ? "页面上的临时筛选不会带入。" : null}
-          {board.visibility === "shared" ? "定稿仍向团队共享。" : "定稿仍然仅自己可见。"}
+          {board.visibility === "shared" ? "定稿仍向团队共享。" : null}
         </>
       }
       busy={pending}
@@ -135,9 +135,7 @@ function FreezeForm({
               />
             </Magpie.Field>
           ) : (
-            <Magpie.Field key="current" label="当前页面">
-              <Input readOnly value={board.title} />
-            </Magpie.Field>
+            <p className="text-caption text-secondary wrap-anywhere">当前页面 · {board.title}</p>
           )}
         </div>
       </Magpie.DialogBody>

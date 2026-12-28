@@ -151,7 +151,7 @@ function Canvas({
       "data-node": key,
       "data-column": column,
       "data-index": index,
-      className: `flex w-full min-h-10 pointer-coarse:min-h-11 items-center gap-1 rounded-xl px-2.5 py-2 @min-[700px]:px-3 text-left text-caption leading-5 shadow-control transition-[opacity,background-color,box-shadow] motion-reduce:transition-none ${current ? "bg-brand text-brand-ink font-medium" : "pa-focus cursor-pointer bg-raised hover:ring-1 hover:ring-ink/30 text-ink"} ${lit && !lit.has(key) ? "opacity-45" : ""}`,
+      className: `flex w-full min-h-10 pointer-coarse:min-h-11 items-center gap-1 rounded-xl px-2.5 py-2 @min-[700px]:px-3 text-left text-caption leading-5 shadow-control transition-[opacity,background-color,box-shadow] motion-reduce:transition-none ${current ? "bg-brand text-brand-ink font-medium" : "cursor-pointer bg-raised hover:ring-1 hover:ring-ink/30 text-ink"} ${lit && !lit.has(key) ? "opacity-45" : ""}`,
     };
     const first = columns[column]![index - 1]?.role !== n.role;
     return (

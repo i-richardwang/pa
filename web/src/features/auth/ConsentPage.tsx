@@ -189,7 +189,7 @@ export function ConsentPage({ searchStr, onRedirect }: ConsentPageProps): ReactE
         <button
           aria-controls={detailsId}
           aria-expanded={detailsOpen}
-          className="pa-focus -mx-1 inline-flex cursor-pointer items-center gap-1 self-start rounded-md px-1 text-secondary hover:text-primary"
+          className="-mx-1 inline-flex cursor-pointer items-center gap-1 self-start rounded-md px-1 text-secondary hover:text-primary"
           onClick={() => setDetailsOpen((shown) => !shown)}
           type="button"
         >

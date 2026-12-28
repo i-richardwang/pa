@@ -4,6 +4,7 @@ import { errorText } from "#/lib/errors";
 import { useCreateUserMutation, useUpdateUserAuthMutation } from "#/queries";
 import {
   Magpie,
+  useOverlaySession,
   DialogClose,
   Form,
   FormError,
@@ -89,7 +90,7 @@ export function CreateUserDialog({
     >
       <Magpie.DialogForm onSubmit={(event) => void handleSubmit(event)}>
         <Magpie.DialogBody>
-          <div inert={createMutation.isPending}>
+          <div data-expandable-form="" inert={createMutation.isPending}>
             <SheetSection>
               <div className="grid gap-3 sm:grid-cols-2">
                 <Magpie.Field
@@ -217,6 +218,7 @@ function EditAuthorizationSession({
 }: Omit<EditAuthorizationSheetProps, "user"> & {
   user: AdminUser;
 }): ReactElement {
+  const session = useOverlaySession(onClose);
   const formId = useId();
   const updateMutation = useUpdateUserAuthMutation();
   const { reset } = updateMutation;
@@ -250,7 +252,7 @@ function EditAuthorizationSession({
         ...permittedGrant(grant),
       });
       toastManager.add({ type: "success", title: `已更新「${user.name}」的权限` });
-      onClose();
+      session.onOpenChange(false);
     } catch {
       // The form shows why it was turned down.
     }
@@ -260,9 +262,8 @@ function EditAuthorizationSession({
 
   return (
     <Magpie.Sheet
-      open
+      {...session}
       busy={updateMutation.isPending}
-      onOpenChange={(open) => !open && onClose()}
       title={user.name}
       description={user.banned ? `${user.email} · 已停用，恢复后权限生效` : user.email}
     >
@@ -293,7 +294,7 @@ function EditAuthorizationSession({
         </span>
         <Magpie.Button
           disabled={updateMutation.isPending}
-          onClick={onClose}
+          onClick={() => session.onOpenChange(false)}
           type="button"
           variant="ghost"
         >

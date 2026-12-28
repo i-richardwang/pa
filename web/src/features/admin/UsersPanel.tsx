@@ -18,7 +18,6 @@ import { usersQueryOptions } from "#/queries";
 import { ROLE_LABELS, summarizeUserOrgScope } from "#/shared/labels";
 import { LoadFailure } from "#/shared/LoadFailure";
 import {
-  Badge,
   ControlCell,
   EmptyPanel,
   HeaderTextAction,
@@ -149,13 +148,8 @@ export function UsersPanel({
   );
   const packsById = useMemo(() => new Map(packs.map((pack) => [pack.id, pack])), [packs]);
 
-  const drilldownPacks = useMemo(
-    () =>
-      new Set(
-        packs
-          .filter((pack) => summarizeAccessPack(pack, catalogSources).drilldownCount > 0)
-          .map((pack) => pack.id),
-      ),
+  const summaries = useMemo(
+    () => new Map(packs.map((pack) => [pack.id, summarizeAccessPack(pack, catalogSources)])),
     [packs, catalogSources],
   );
 
@@ -292,7 +286,15 @@ export function UsersPanel({
                     onEdit={() => setEditTarget(user)}
                     onReset={() => setResetTarget(user)}
                     packsById={packsById}
-                    hasDrilldown={user.packIds.some((id) => drilldownPacks.has(id))}
+                    access={
+                      user.packIds.some((id) => summaries.get(id)?.hasPersonalDetails)
+                        ? "含实名明细"
+                        : !catalogSources || user.packIds.some((id) => !summaries.has(id))
+                          ? "范围待核对"
+                          : user.packIds.some((id) => summaries.get(id)?.drilldownCount)
+                            ? "可看明细"
+                            : undefined
+                    }
                     user={user}
                   />
                 ))}
@@ -339,7 +341,7 @@ function UserRow({
   currentUserId,
   departmentNameById,
   packsById,
-  hasDrilldown,
+  access,
   onEdit,
   onReset,
   onBan,
@@ -347,7 +349,7 @@ function UserRow({
   user: AdminUser;
   currentUserId: string;
   departmentNameById: ReadonlyMap<string, string>;
-  hasDrilldown: boolean;
+  access?: string;
   packsById: ReadonlyMap<string, AccessPack>;
   onEdit: () => void;
   onReset: () => void;
@@ -393,7 +395,7 @@ function UserRow({
                 {isSelf ? (
                   <span className="shrink-0 text-secondary text-xs font-normal">当前账号</span>
                 ) : null}
-                {user.banned ? <Badge className="shrink-0">已停用</Badge> : null}
+                {user.banned ? <Magpie.Tag className="shrink-0">已停用</Magpie.Tag> : null}
               </span>
             }
           />
@@ -414,13 +416,13 @@ function UserRow({
           <span className="block truncate" title={packSummary}>
             {packSummary}
           </span>
-        ) : (
-          <span className="@max-md/admin:hidden">未分配</span>
-        )}
-        {orgSummary.kind === "empty" || !user.packIds.length ? (
-          <span className="block whitespace-normal text-xs">无业务数据权限</span>
-        ) : hasDrilldown ? (
-          <span className="block whitespace-normal text-xs font-medium text-primary">含明细</span>
+        ) : null}
+        {!user.packIds.length || orgSummary.kind === "empty" ? (
+          <span className="block whitespace-normal text-xs">
+            {user.packIds.length ? "未授权组织范围" : "无业务数据权限"}
+          </span>
+        ) : access ? (
+          <span className="block whitespace-normal text-xs font-medium text-primary">{access}</span>
         ) : null}
       </TableCell>
       <ControlCell className="w-12 px-1.5">

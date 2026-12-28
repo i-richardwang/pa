@@ -11,9 +11,6 @@ import { BoardLayoutChoice, VISIBILITY_OPTIONS } from "#/shared/choice_options";
 import {
   ChoiceLine,
   Magpie,
-  Alert,
-  AlertDescription,
-  AlertTitle,
   DialogClose,
   focusDialogInput,
   Input,
@@ -75,11 +72,7 @@ function BoardForm({
     <Magpie.DialogForm onSubmit={handleSubmit}>
       <Magpie.DialogBody>
         <div className="grid gap-4 text-xs">
-          {error ? (
-            <Alert variant="error">
-              <AlertTitle>{error}</AlertTitle>
-            </Alert>
-          ) : null}
+          {error ? <Magpie.Alert tone="danger" title={error} role="alert" /> : null}
           <Magpie.Field
             validationMode="onSubmit"
             validate={(value) => (String(value).trim() ? null : "请填写名称")}
@@ -123,12 +116,16 @@ function BoardForm({
               value={draft.visibility}
             />
             {shared && privateTexts > 0 ? (
-              <Alert variant="warning">
-                <AlertDescription>
-                  共享后，{privateTexts}{" "}
-                  段文字会按原文向所有查看者展示，不受数据权限限制。请确认内容适合公开给团队。
-                </AlertDescription>
-              </Alert>
+              <Magpie.Alert
+                tone="warning"
+                role="alert"
+                title={
+                  <>
+                    共享后，{privateTexts}{" "}
+                    段文字会按原文向所有查看者展示，不受数据权限限制。请确认内容适合公开给团队。
+                  </>
+                }
+              />
             ) : null}
           </div>
         </div>

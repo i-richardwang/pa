@@ -151,3 +151,7 @@
 .cromma-dialog:has([data-expandable-list]) {
   height: 36rem;
 }
+
+.cromma-dialog:has([data-expandable-form]) {
+  height: 50rem;
+}

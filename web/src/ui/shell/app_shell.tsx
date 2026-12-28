@@ -1,5 +1,5 @@
 import { isComposingKey } from "#/ui/primitives/index";
-import { ChevronLeftIcon, PanelRightIcon } from "lucide-react";
+import { ChevronLeftIcon } from "lucide-react";
 import type * as React from "react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { cn } from "#/lib/cn";
@@ -220,14 +220,14 @@ function MainColumn({
   return (
     <div
       ref={copilot?.workspaceRef}
-      className="@container/workspace flex min-h-0 min-w-0 flex-1 gap-1.5"
+      className="@container/workspace flex min-h-0 min-w-0 flex-1 [--workspace-gap:6px] gap-(--workspace-gap)"
     >
       <div
         data-page-measure={measure}
         data-split-view={split || undefined}
         inert={copilot?.covering || undefined}
         className={cn(
-          "@container/page flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-3xl bg-page",
+          "@container/page relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-3xl bg-page",
           PAGE_WIDTH[measure],
           copilot?.onPage && "hidden",
         )}
@@ -270,6 +270,7 @@ function ShellTitlebar({
   const detailCrumb = useDetailCrumb();
   const titlebarActions = useTitlebarActions();
   const titlebarTabs = useTitlebarTabs();
+  const showCopilot = copilot && !copilot.onPage;
   const hasTabs = tabbed || Boolean(titlebarTabs);
   usePageTitle(detailCrumb?.current);
   const [pastHeading, setPastHeading] = useState(false);
@@ -317,7 +318,7 @@ function ShellTitlebar({
           <nav aria-label="面包屑" className="flex min-w-0 items-center gap-1">
             <a
               aria-label={detailCrumb.parentLabel}
-              className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1 rounded-full pr-2 text-ink-2 text-caption hover:text-ink pa-focus"
+              className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1 rounded-full pr-2 text-ink-2 text-caption hover:text-ink"
               href={detailCrumb.parentHref}
               onClick={handleCrumbClick}
             >
@@ -344,12 +345,19 @@ function ShellTitlebar({
           {titlebarTabs}
         </div>
       )}
-      <div className="flex min-w-0 max-w-[80%] items-center gap-1 text-caption">
+      <div
+        className={cn(
+          "flex min-w-0 max-w-[80%] items-center gap-1 text-caption",
+          showCopilot && "pa-titlebar-actions",
+        )}
+      >
         {titlebarActions}
-        {copilot && !copilot.onPage ? (
+      </div>
+      {showCopilot ? (
+        <div className="absolute end-2.5 top-0 flex h-titlebar items-center">
           <Magpie.IconButton
             aria-expanded={copilot.open}
-            className={titlebarActions ? "ml-2 @md/page:ml-3" : undefined}
+            size="lg"
             keys={["mod", COPILOT_KEY.toUpperCase()]}
             label={`${copilot.open ? "收起" : "打开"} AI 助手侧栏${copilot.running ? "（正在分析）" : copilot.finished ? "（分析结束）" : ""}`}
             pressed={copilot.open}
@@ -357,7 +365,8 @@ function ShellTitlebar({
             onClick={copilot.onToggle}
             icon={
               <>
-                <PanelRightIcon aria-hidden="true" />
+                {/* Mirror Cromma's navigation fold key on the opposite edge. */}
+                <Magpie.Glyph d="M6.5 4h11a5 5 0 0 1 5 5v6a5 5 0 0 1-5 5h-11a5 5 0 0 1-5-5V9a5 5 0 0 1 5-5m11 3.5v9" />
                 {copilot.running || copilot.finished ? (
                   <span
                     className={cn(
@@ -370,8 +379,8 @@ function ShellTitlebar({
               </>
             }
           />
-        ) : null}
-      </div>
+        </div>
+      ) : null}
     </Titlebar>
   );
 }

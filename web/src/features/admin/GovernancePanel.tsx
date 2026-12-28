@@ -7,10 +7,6 @@ import { TIME_GRAIN_LABELS } from "#/lib/governance";
 import { governanceQueryOptions } from "#/queries";
 import { LoadFailure } from "#/shared/LoadFailure";
 import {
-  Alert,
-  AlertDescription,
-  AlertTitle,
-  Badge,
   CopyButton,
   MetaList,
   ListScrollBody,
@@ -143,12 +139,11 @@ export function GovernancePanel(): ReactElement {
       <ListScrollBody>
         <div className="flex flex-col gap-7">
           {disabled > 0 ? (
-            <Alert variant="warning">
-              <AlertTitle>{disabled} 个指标已停用</AlertTitle>
-              <AlertDescription>
-                定义与当前数据不匹配。用到它们的视图暂时打不开，重新定义后恢复。
-              </AlertDescription>
-            </Alert>
+            <Magpie.Alert
+              tone="warning"
+              title={<>{disabled} 个指标已停用</>}
+              description="定义与当前数据不匹配。用到它们的视图暂时打不开，重新定义后恢复。"
+            />
           ) : null}
 
           <SourceTable sources={rows} />
@@ -246,7 +241,7 @@ function ReleaseList({
         >
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
             <span className="wrap-anywhere text-primary">{version}</span>
-            {version === current && <Badge>当前使用</Badge>}
+            {version === current && <Magpie.Tag>当前使用</Magpie.Tag>}
           </div>
         </Magpie.Row>
       ))}

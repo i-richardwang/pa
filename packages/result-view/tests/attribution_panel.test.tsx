@@ -297,7 +297,7 @@ describe("归因面板", () => {
   test("比率总量：先说一句人话，水平效应、结构效应与权重在「怎么算的」里展开", async () => {
     const { container } = render(<AttributionPanel attribution={leaveRate} />);
     expect(container.textContent).toContain("4.0% → 5.0%");
-    expect(container.textContent).toContain("+1.00 pp");
+    expect(container.textContent).toContain("+1.00 个百分点");
     expect(reading(container)?.dataset.conservation).toBe("ratio_bennet");
     expect(reading(container)?.textContent).not.toMatch(/守恒|水平效应|结构效应/);
     expect(essential(container)).toEqual(["占总变化"]);
@@ -317,15 +317,15 @@ describe("归因面板", () => {
       "权重",
     ]);
     expect(slice(container, "Org A").cells.slice(2)).toEqual([
-      "+1.25 pp",
+      "+1.25 个百分点",
       "125.0%",
       "5.0% → 6.0%",
-      "+0.85 pp",
-      "+0.40 pp",
+      "+0.85 个百分点",
+      "+0.40 个百分点",
       "60.0% → 70.0%",
     ]);
-    expect(slice(container, "Org A").others).toContain("水平效应 +0.85 pp");
-    expect(slice(container, "Org C").cells).toContain("−0.25 pp");
+    expect(slice(container, "Org A").others).toContain("水平效应 +0.85 个百分点");
+    expect(slice(container, "Org C").cells).toContain("−0.25 个百分点");
     expect(slice(container, "Org C").badge).toBe("新增");
   });
 
@@ -387,7 +387,7 @@ describe("归因面板", () => {
     expect(slice(container, "Org B").cells).toEqual([
       "Org B",
       "",
-      "−1.00 pp",
+      "−1.00 个百分点",
       "30.0%",
       "3.0%",
       "50.0%",

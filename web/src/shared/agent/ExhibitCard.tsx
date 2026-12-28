@@ -273,16 +273,6 @@ function QueryExhibit({
               <div className="flex items-center" ref={setTools} />
               <TileCaliber payload={payload} host={definitionHost(payload.run_id)} />
             </div>
-            {!cells.length && hasDrilldown(payload) ? (
-              <span
-                aria-label="实名明细只有你能看到，AI 看不到"
-                className="p-1 text-ink-2"
-                role="img"
-                title="实名明细只有你能看到，AI 看不到"
-              >
-                <LockKeyholeIcon aria-hidden="true" className="size-3.5" />
-              </span>
-            ) : null}
             <Magpie.IconButton
               label={`放大查看：${payload.title}`}
               className="text-secondary"
@@ -298,7 +288,13 @@ function QueryExhibit({
         </>
       }
       card={card}
-      footer={stale && <StaleResult host={host} run_id={run_id} />}
+      footer={
+        stale ? (
+          <StaleResult host={host} run_id={run_id} />
+        ) : !cells.length && hasDrilldown(payload) ? (
+          <span className="text-micro text-secondary">AI 看不到实名明细</span>
+        ) : null
+      }
       subtitle={sliceSummary(payload)}
     >
       <div

@@ -9,6 +9,7 @@ import {
   visibleTermsQueryOptions,
   workspaceQueryOptions,
 } from "#/queries";
+import { savedViewContexts } from "../saved_view";
 import type { Mention } from "./copilot_context";
 
 export interface MentionGroup {
@@ -68,6 +69,11 @@ export function useMentionables(enabled: boolean) {
   const sources = [metrics, personal, official, saved, boards, terms, workspace];
   const failed = sources.filter((source) => source.isError);
   return {
+    savedContexts: useMemo(() => savedViewContexts(saved.data ?? []), [saved.data]),
+    aliases: useMemo(
+      () => new Map(terms.data?.map((term) => [term.id, term.aliases])),
+      [terms.data],
+    ),
     groups,
     loading: sources.some((source) => source.isLoading),
     incomplete: failed.length > 0,

@@ -16,7 +16,7 @@ export function Explained({
       <PopoverTrigger
         aria-description={reason}
         className={cn(
-          "pa-focus cursor-help rounded-sm underline decoration-dotted decoration-trans-25 underline-offset-4",
+          "cursor-help rounded-sm underline decoration-dotted decoration-trans-25 underline-offset-4",
           className,
         )}
         openOnHover

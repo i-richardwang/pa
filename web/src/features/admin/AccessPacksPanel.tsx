@@ -8,10 +8,11 @@ import {
   governanceQueryOptions,
   useDeleteAccessPackMutation,
 } from "#/queries";
-import { matches } from "#/shared/catalog";
+import { matchedDescription, matches } from "#/shared/catalog";
 import { LoadFailure } from "#/shared/LoadFailure";
 import {
   Magpie,
+  useOverlayTarget,
   ControlCell,
   EmptyPanel,
   HeaderTextAction,
@@ -47,6 +48,7 @@ const FILTERS = [
   { value: "assigned", label: "已分配" },
   { value: "unused", label: "未分配" },
   { value: "drilldown", label: "含明细" },
+  { value: "personal", label: "含实名明细" },
 ] as const;
 
 export function AccessPacksPanel(): ReactElement {
@@ -61,6 +63,7 @@ export function AccessPacksPanel(): ReactElement {
   const [filter, setFilter] = useState<(typeof FILTERS)[number]["value"]>("all");
   const [keyword, setKeyword] = useState("");
   const [deleteTarget, setDeleteTarget] = useState<AccessPack | null>(null);
+  const { shown: deleting, onClosed } = useOverlayTarget(deleteTarget);
 
   const catalogSources = governanceQuery.error ? undefined : governanceQuery.data?.catalog_sources;
   const catalogState = useMemo<AccessPackCatalogState>(() => {
@@ -91,10 +94,12 @@ export function AccessPacksPanel(): ReactElement {
       : catalogState.status === "failed"
         ? "无法核对"
         : undefined;
+  const detailFilter = filter === "drilldown" || filter === "personal";
   const rows = summaries.filter(({ pack, summary }) => {
     if (filter === "assigned" && !pack.user_count) return false;
     if (filter === "unused" && pack.user_count) return false;
-    if (filter === "drilldown" && (!catalogSources || !summary.drilldownCount)) return false;
+    if (detailFilter && (!catalogSources || !summary.drilldownCount)) return false;
+    if (filter === "personal" && !summary.hasPersonalDetails) return false;
     return matches(
       keyword,
       pack.name,
@@ -103,7 +108,7 @@ export function AccessPacksPanel(): ReactElement {
     );
   });
   const checkingMatches =
-    (Boolean(keyword.trim()) || filter === "drilldown") && catalogState.status === "loading";
+    (Boolean(keyword.trim()) || detailFilter) && catalogState.status === "loading";
 
   useSetTitlebarActions(
     useMemo(
@@ -153,7 +158,7 @@ export function AccessPacksPanel(): ReactElement {
                   onValueChange={setFilter}
                 />
               </ListToolGroup>
-              {packs && !checkingMatches && !(scopeUnavailable && filter === "drilldown") ? (
+              {packs && !checkingMatches && !(scopeUnavailable && detailFilter) ? (
                 <ListCount shown={rows.length} unit="个" />
               ) : null}
             </>
@@ -196,7 +201,7 @@ export function AccessPacksPanel(): ReactElement {
               }
               text={
                 catalogState.status === "failed"
-                  ? filter === "drilldown"
+                  ? detailFilter
                     ? "无法核对明细权限"
                     : "包名和说明中没有匹配项"
                   : "没有匹配的数据权限包"
@@ -220,13 +225,16 @@ export function AccessPacksPanel(): ReactElement {
                       <RowTitle
                         description={
                           <>
-                            <span className="@max-xl/admin:hidden" title={pack.description}>
-                              {pack.description}
+                            <span className="block truncate">
+                              {matchedDescription(keyword, pack.description, pack.name) ??
+                                (catalogSources && !matches(keyword, pack.name)
+                                  ? summary.sourceTitles.find((title) => matches(keyword, title))
+                                  : undefined)}
                             </span>
                             <span className="@xl/admin:hidden">
                               {scopeUnavailable ??
                                 (summary.sourceCount
-                                  ? `${summary.sourceCount} 张表 · ${summary.drilldownCount > 0 ? "可查明细" : "仅看汇总"}`
+                                  ? `${summary.sourceCount} 张表 · ${summary.hasPersonalDetails ? "含实名明细" : summary.drilldownCount > 0 ? "可看明细" : "仅汇总"}`
                                   : "未授权任何表")}
                             </span>
                           </>
@@ -241,17 +249,14 @@ export function AccessPacksPanel(): ReactElement {
                       <span className="block truncate">
                         {scopeUnavailable ?? summary.scopeText}
                       </span>
-                      {!scopeUnavailable &&
-                      keyword.trim() &&
-                      matches(keyword, ...summary.sourceTitles) ? (
-                        <span className="block truncate text-xs">
-                          {summary.sourceTitles
-                            .filter((title) => matches(keyword, title))
-                            .join("、")}
+                      {!scopeUnavailable && summary.sourceCount > 0 ? (
+                        <span className="block text-xs @3xl/admin:hidden">
+                          {summary.hasPersonalDetails
+                            ? "含实名明细"
+                            : summary.drilldownCount
+                              ? "可看明细"
+                              : "仅汇总"}
                         </span>
-                      ) : null}
-                      {!scopeUnavailable && summary.drilldownCount > 0 ? (
-                        <span className="block text-xs @3xl/admin:hidden">可看明细</span>
                       ) : null}
                     </TableCell>
                     <TableCell
@@ -261,7 +266,9 @@ export function AccessPacksPanel(): ReactElement {
                       {scopeUnavailable ? (
                         "—"
                       ) : summary.drilldownCount > 0 ? (
-                        <span className="font-medium text-primary">{summary.drilldownText}</span>
+                        <span className="font-medium text-primary">
+                          {summary.hasPersonalDetails ? "含实名明细" : summary.drilldownText}
+                        </span>
                       ) : summary.sourceCount ? (
                         summary.drilldownText
                       ) : (
@@ -306,15 +313,16 @@ export function AccessPacksPanel(): ReactElement {
       />
 
       <Magpie.ConfirmDialog
+        onClosed={onClosed}
         onOpenChange={(open) => {
           if (!open) setDeleteTarget(null);
         }}
         open={deleteTarget !== null}
         busy={deleteMutation.isPending}
-        title={deleteTarget ? `删除「${deleteTarget.name}」？` : "删除权限包"}
+        title={deleting ? `删除「${deleting.name}」？` : "删除权限包"}
         description={
-          deleteTarget && deleteTarget.user_count > 0
-            ? `当前有 ${deleteTarget.user_count} 名成员绑定了该数据权限包，删除后会立即移除这些成员的对应访问权限，且不可撤销。`
+          deleting && deleting.user_count > 0
+            ? `当前有 ${deleting.user_count} 名成员绑定了该数据权限包，删除后会立即移除这些成员的对应访问权限，且不可撤销。`
             : "删除后该数据权限包无法恢复，请确认不再需要。"
         }
         confirmLabel="删除权限包"
