@@ -75,6 +75,7 @@ export async function withAccounts<T>(
         if (!publication) {
           return {
             catalogSources: staticCatalogSources,
+            adminDepartmentLabels: () => ({}),
             adminOrgDirectory: () => {
               throw new Error("组织授权需要已发布的数据目录");
             },
@@ -84,6 +85,8 @@ export async function withAccounts<T>(
         return {
           catalogSources: buildAdminCatalogSources(loaded.catalog, loaded.policy),
           adminOrgDirectory: () => loaded.orgDirectory.visibleDirectory({ kind: "all" }),
+          adminDepartmentLabels: (ids) =>
+            loaded.orgDirectory.resolveDepartmentLabels({ kind: "all" }, ids),
         };
       },
     };

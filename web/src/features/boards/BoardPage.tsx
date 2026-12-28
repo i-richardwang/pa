@@ -388,6 +388,7 @@ function BoardCanvas({
   }
   const filters = !showsViews ? null : (
     <BoardFilters
+      board={board}
       asOf={asOf}
       offersLatest={
         board.preset === "report" ||

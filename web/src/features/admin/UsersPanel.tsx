@@ -15,7 +15,7 @@ import {
 } from "lucide-react";
 import { type ReactElement, useEffect, useMemo, useState } from "react";
 import { usersQueryOptions } from "#/queries";
-import { ROLE_LABELS } from "#/shared/labels";
+import { ROLE_LABELS, summarizeUserOrgScope } from "#/shared/labels";
 import { LoadFailure } from "#/shared/LoadFailure";
 import {
   Badge,
@@ -58,10 +58,8 @@ import {
   isSelfAccount,
   ROLE_FILTER_OPTIONS,
   type RoleFilterValue,
-  summarizeUserOrgScope,
 } from "./users_guard";
 import {
-  buildDepartmentNameMap,
   buildUsersQueryParams,
   DEFAULT_USER_SORT,
   nextUserSort,
@@ -146,8 +144,8 @@ export function UsersPanel({
   );
 
   const departmentNameById = useMemo(
-    () => buildDepartmentNameMap(directory.data),
-    [directory.data],
+    () => new Map(Object.entries(data?.departmentLabels ?? {})),
+    [data?.departmentLabels],
   );
   const packsById = useMemo(() => new Map(packs.map((pack) => [pack.id, pack])), [packs]);
 
@@ -322,7 +320,7 @@ export function UsersPanel({
       <EditAuthorizationSheet
         {...permissions}
         currentPrincipal={currentPrincipal}
-        directory={directory}
+        directory={{ ...directory, departmentLabels: data?.departmentLabels }}
         onClose={() => setEditTarget(null)}
         user={editTarget}
       />

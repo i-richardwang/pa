@@ -6,7 +6,12 @@ import {
   quoteIdent,
   sourceRowsSql,
 } from "@pa/kernel";
-import type { KernelOrgDepartment, KernelOrgDirectoryView, OrgScope } from "@pa/kernel/protocol";
+import type {
+  KernelOrgDepartment,
+  KernelOrgDirectoryView,
+  OrgScope,
+  StandaloneOrg,
+} from "@pa/kernel/protocol";
 import {
   type AuthoritativeUnit,
   readAndValidateOrgDirectory,
@@ -186,6 +191,14 @@ export class KernelOrgDirectory {
     return access.canReadSource(requiredSource);
   }
 
+  private admitsUnit(unit: AuthoritativeUnit, access?: DirectoryReadableAccess): boolean {
+    return (
+      this.admitsSource(unit.required_source, access) &&
+      (!unit.applicable_sources ||
+        unit.applicable_sources.some((id) => this.admitsSource(id, access)))
+    );
+  }
+
   /**
    * The directory inside `orgScope`, optionally limited to `access`. When `access` is omitted,
    * every known source and non-PII label is admitted (for admin grant management).
@@ -260,7 +273,8 @@ export class KernelOrgDirectory {
     const visibleActive = this.units!.filter(
       (u) =>
         u.status === "active" &&
-        this.admitsSource(u.required_source, access) &&
+        u.selectable &&
+        this.admitsUnit(u, access) &&
         orgAdmits(clauses, u.represents_org ?? u.organization, u.path),
     );
 
@@ -359,7 +373,19 @@ export class KernelOrgDirectory {
       (a, b) => orgOrder(a) - orgOrder(b) || compare(a, b),
     );
 
+    const standalone: StandaloneOrg[] = [];
+    for (const name of orderedOrganizations) {
+      const rep = this.representedByOrg.get(name);
+      if (rep?.path !== null || !(rep.tier_label || rep.applicable_sources)) continue;
+      const sources = rep.applicable_sources?.filter((id) => this.admitsSource(id, access));
+      standalone.push({
+        name,
+        ...(rep.tier_label && { label: rep.tier_label }),
+        ...(sources && { sources }),
+      });
+    }
     return {
+      ...(standalone.length > 0 && { standalone }),
       organizations: orderedOrganizations,
       departments: orderedDepartments,
     };
@@ -390,7 +416,7 @@ export class KernelOrgDirectory {
     const out: Record<string, string> = {};
     for (const u of this.units) {
       if (!requested.has(u.unit_id)) continue;
-      if (!this.admitsSource(u.required_source, resolved)) continue;
+      if (!this.admitsUnit(u, resolved)) continue;
       if (!orgAdmits(clauses, u.represents_org ?? u.organization, u.path)) continue;
       if (u.name !== u.unit_id) out[u.unit_id] = u.name;
     }

@@ -285,6 +285,7 @@ ORG_UNITS_COLUMNS = (
     ("required_source", "VARCHAR"),
     ("sort_order", "INTEGER"),
     ("status", "VARCHAR"),
+    ("selectable", "BOOLEAN"),
 )
 
 
@@ -319,6 +320,7 @@ def org_units_rows() -> list[tuple[object, ...]]:
             None,
             index * 10,
             "active",
+            True,
         )
         for index, (org_name, code) in enumerate(ORGANIZATION_CODES.items(), start=1)
     ]
@@ -336,6 +338,7 @@ def org_units_rows() -> list[tuple[object, ...]]:
                 None,
                 index * 10,
                 "active",
+                True,
             )
         )
     rows.append(
@@ -351,6 +354,7 @@ def org_units_rows() -> list[tuple[object, ...]]:
             None,
             900,
             "archived",
+            False,
         )
     )
     return rows

@@ -1,6 +1,6 @@
 import type { DuckDBConnection } from "@duckdb/node-api";
 import { inspectPhysicalColumns, mapDuckDbType, PHYSICAL_SCALAR, quoteIdent } from "@pa/kernel";
-import { MAX_ENTITY_ID_LENGTH } from "@pa/kernel/protocol";
+import { IDENT_RE, MAX_ENTITY_ID_LENGTH } from "@pa/kernel/protocol";
 
 export interface AuthoritativeUnit {
   unit_id: string;
@@ -12,8 +12,10 @@ export interface AuthoritativeUnit {
   tier_label: string | null;
   represents_org: string | null;
   required_source: string | null;
+  applicable_sources: readonly string[] | null;
   sort_order: number | null;
   status: "active" | "archived";
+  selectable: boolean;
 }
 
 /**
@@ -38,10 +40,28 @@ const ORG_DIR_OPTIONAL_STRINGS = [
   "tier_label",
   "represents_org",
   "required_source",
+  "applicable_sources",
 ] as const;
 
 const optText = (value: unknown): string | null =>
   typeof value === "string" && value !== "" ? value : null;
+
+function parseApplicableSources(raw: string, known?: ReadonlySet<string>): string[] | null {
+  let ids: unknown;
+  try {
+    ids = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (
+    !Array.isArray(ids) ||
+    !ids.length ||
+    ids.some((id) => typeof id !== "string" || !IDENT_RE.test(id) || (known && !known.has(id))) ||
+    new Set(ids).size !== ids.length
+  )
+    return null;
+  return ids;
+}
 
 const previewId = (value: string) => (value.length > 32 ? `${value.slice(0, 32)}…` : value);
 
@@ -72,7 +92,7 @@ export async function readAndValidateOrgDirectory(
   }
 
   const colNames = new Map<string, string>();
-  const checkCol = (col: string, expected: "string" | "number", required: boolean) => {
+  const checkCol = (col: string, expected: "string" | "number" | "boolean", required: boolean) => {
     const hits = actual.get(col) ?? [];
     if (!hits.length) {
       if (required) {
@@ -86,9 +106,11 @@ export async function readAndValidateOrgDirectory(
     const physical = mapDuckDbType(type);
     if (!physical || PHYSICAL_SCALAR[physical] !== expected) {
       schemaOk = false;
+      const label = { string: "字符串", number: "数值", boolean: "布尔" }[expected];
+      const target = { string: "VARCHAR", number: "整数或数值", boolean: "BOOLEAN" }[expected];
       fail(
-        `组织目录列「${col}」须为${expected === "string" ? "字符串" : "数值"}类型，实际为 ${type}`,
-        `将 ${col} 修正为${expected === "string" ? " VARCHAR " : "整数或数值"}类型`,
+        `组织目录列「${col}」须为${label}类型，实际为 ${type}`,
+        `将 ${col} 修正为 ${target} 类型`,
       );
       return;
     }
@@ -98,6 +120,7 @@ export async function readAndValidateOrgDirectory(
   for (const col of ORG_DIR_REQUIRED_STRINGS) checkCol(col, "string", true);
   for (const col of ORG_DIR_OPTIONAL_STRINGS) checkCol(col, "string", false);
   checkCol("sort_order", "number", false);
+  checkCol("selectable", "boolean", false);
 
   const isParquet = tableRef.endsWith(".parquet");
   const from = isParquet ? "read_parquet($1)" : tableRef.split(".").map(quoteIdent).join(".");
@@ -130,6 +153,7 @@ export async function readAndValidateOrgDirectory(
       ...ORG_DIR_REQUIRED_STRINGS.map((c) => selectCol(c, "VARCHAR")),
       ...ORG_DIR_OPTIONAL_STRINGS.map((c) => selectCol(c, "VARCHAR")),
       selectCol("sort_order", "DOUBLE"),
+      colNames.has("selectable") ? selectCol("selectable", "BOOLEAN") : "TRUE AS selectable",
     ].join(", ")} FROM ${from}`,
     params,
   );
@@ -216,6 +240,12 @@ export async function readAndValidateOrgDirectory(
       );
     }
 
+    if (typeof row.selectable !== "boolean") {
+      fail(
+        `组织单元${label}的 selectable 不能为空`,
+        "明确指定 TRUE 或 FALSE，或省略整列以允许选择现行节点",
+      );
+    }
     let sort_order: number | null = null;
     if (row.sort_order !== null && row.sort_order !== undefined) {
       const n = Number(row.sort_order);
@@ -258,6 +288,22 @@ export async function readAndValidateOrgDirectory(
       }
     }
 
+    let applicable_sources: string[] | null = null;
+    if (typeof row.applicable_sources === "string") {
+      applicable_sources = parseApplicableSources(row.applicable_sources, options.knownSources);
+      if (path !== null) {
+        fail(
+          `组织单元${label}的 applicable_sources 仅适用于树外对象`,
+          "将树节点的 applicable_sources 置空",
+        );
+      } else if (!applicable_sources) {
+        fail(
+          `组织单元${label}的 applicable_sources 必须为非空、无重复的已声明数据源 ID 数组`,
+          "用 JSON 字符串数组声明适用数据源，无限制时置为 NULL",
+        );
+      }
+    }
+
     if (represents_org && organization && represents_org !== organization) {
       fail(
         `组织单元${label}的 represents_org「${represents_org}」与 organization「${organization}」矛盾`,
@@ -290,8 +336,10 @@ export async function readAndValidateOrgDirectory(
         tier_label,
         represents_org,
         required_source,
+        applicable_sources,
         sort_order,
         status,
+        selectable: row.selectable === true,
       };
       byId.set(rawId!, parsed);
       units.push(parsed);
@@ -310,6 +358,7 @@ export async function readAndValidateOrgDirectory(
   const visitState = new Map<string, 1 | 2>();
   const reportedCycles = new Set<string>();
   const canonicalPath = new Map<string, string | null>();
+  const businessRoot = new Map<string, string>();
   const resolveCanonical = (id: string, stack: string[]): string | null => {
     if (canonicalPath.has(id)) return canonicalPath.get(id)!;
     if (visitState.get(id) === 1) {
@@ -332,6 +381,22 @@ export async function readAndValidateOrgDirectory(
     } else {
       const parentPath = resolveCanonical(u.parent_id, [...stack, id]);
       computed = parentPath === null ? null : `${parentPath}${u.unit_id}/`;
+    }
+    const inherited = u.parent_id && businessRoot.get(u.parent_id);
+    const root = inherited || (u.status === "active" && u.represents_org);
+    if (root && computed && u.path) businessRoot.set(id, root);
+    if (inherited && u.status === "active" && u.path) {
+      if (u.represents_org) {
+        fail(
+          `现行组织「${u.represents_org}」不能嵌套在现行组织「${inherited}」下`,
+          "将各业务组织声明为独立范围",
+        );
+      } else if (u.organization !== inherited) {
+        fail(
+          `组织单元「${id}」的 organization 与所属组织「${inherited}」不一致`,
+          "为现行部门声明所属业务组织",
+        );
+      }
     }
     visitState.set(id, 2);
     canonicalPath.set(id, computed);

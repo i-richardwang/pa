@@ -1,4 +1,3 @@
-import type { OrgScope } from "@pa/kernel/protocol";
 import type { Role } from "@pa/server/console-protocol";
 import { ROLE_LABELS } from "#/shared/labels";
 
@@ -47,21 +46,4 @@ export function clampPage(page: number, total: number, pageSize: number): number
   const totalPages = Math.max(Math.ceil(Math.max(total, 0) / safeSize), 1);
   const safePage = Number.isFinite(page) ? Math.trunc(page) : 1;
   return Math.min(Math.max(safePage, 1), totalPages);
-}
-
-export function summarizeUserOrgScope(
-  scope: OrgScope,
-  departmentNameById: ReadonlyMap<string, string>,
-): { kind: "all" | "scoped" | "empty"; text: string } {
-  if (scope.kind === "all") {
-    return { kind: "all", text: "全部组织" };
-  }
-  const labels = [
-    ...(scope.organizations ?? []),
-    ...(scope.department_ids ?? []).map((id) => departmentNameById.get(id) ?? id),
-  ];
-  if (labels.length === 0) {
-    return { kind: "empty", text: "未授权" };
-  }
-  return { kind: "scoped", text: labels.join("、") };
 }

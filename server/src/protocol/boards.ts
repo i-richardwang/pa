@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { CrystalBoxPayload, QueryComparison } from "@pa/kernel/protocol";
+import type { CrystalBoxPayload, OrgScopeSource, QueryComparison } from "@pa/kernel/protocol";
 import type { ArtifactDrift, ArtifactView, ResolvedPins } from "./artifacts.ts";
 
 /** Pin policy. Only report requires every view to be fully locked. */
@@ -111,6 +111,10 @@ export type BoardTileView =
 
 export interface BoardView extends BoardSummary {
   tiles: BoardTileView[];
+  /** Every governed source the viewport must narrow. Null if a readable view cannot resolve. */
+  org_sources: OrgScopeSource[] | null;
+  /** Preview changes only the data vintage, retaining each view's logic policy. */
+  latest_org_sources: OrgScopeSource[] | null;
 }
 
 export interface TileRun {

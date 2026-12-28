@@ -1,11 +1,10 @@
-import { type KernelOrgDepartment, own } from "@pa/kernel/protocol";
+import { type KernelOrgDepartment, orgScopeIssue } from "@pa/kernel/protocol";
 import { ChevronRight, X } from "lucide-react";
 import { useMemo, useState } from "react";
 import {
   buildOrgDirectoryModel,
   countVisibleOrgRows,
   hasSelectedAncestor,
-  isLegacyRepresentedDeptSelected,
   isNodeExplicitlySelected,
   ORG_HISTORY_ATTRIBUTION_NOTE,
   representedOrgOf,
@@ -46,8 +45,12 @@ export function OrgPanel({ payload, host, edit, close }: PanelProps) {
   const [extraLimit, setExtraLimit] = useState(0);
   const [searchExtraLimit, setSearchExtraLimit] = useState(0);
 
-  const model = useMemo(() => buildOrgDirectoryModel(directory), [directory]);
-  const { byId, children, orgSet, standaloneOrgs, hasUnifiedOrgNodes } = model;
+  const sources = payload.controls?.org_sources;
+  const model = useMemo(() => buildOrgDirectoryModel(directory, sources), [directory, sources]);
+  const { byId, children, orgSet, standaloneGroups, hasUnifiedOrgNodes, supportsDepartments } =
+    model;
+  const issue =
+    sources && orgScopeIssue({ organizations: orgs, department_ids: depts }, sources, directory);
   const query = needle.trim().toLowerCase();
   const limit = ORG_PAGE + extraLimit;
   const searchLimit = ORG_PAGE + searchExtraLimit;
@@ -74,40 +77,20 @@ export function OrgPanel({ payload, host, edit, close }: PanelProps) {
       : 0
     : Math.max(0, totalVisible - limit);
 
-  const visibleStandaloneOrgs = standaloneOrgs.filter(
-    (org) => !query || org.toLowerCase().includes(query),
-  );
+  const visibleGroups = standaloneGroups.flatMap(({ label, names }) => {
+    const matches = names.filter((org) => org.toLowerCase().includes(query));
+    return matches.length > 0 ? [{ label, names: matches }] : [];
+  });
   const selectedOrgs = useMemo(() => new Set(orgs), [orgs]);
   const selectedDepts = useMemo(() => new Set(depts), [depts]);
 
-  const labels = payload.department_labels;
-  const unavailableItems = useMemo(() => {
-    const items: Array<{ kind: "org" | "dept"; id: string; label: string; note: string }> = [];
-    for (const org of orgs) {
-      if (!orgSet.has(org)) {
-        items.push({ kind: "org", id: org, label: org, note: "不在当前目录" });
-      }
-    }
-    for (const id of depts) {
-      const dept = byId.get(id);
-      if (!dept) {
-        items.push({
-          kind: "dept",
-          id,
-          label: (labels && own(labels, id)) ?? id,
-          note: "历史范围",
-        });
-      } else if (isLegacyRepresentedDeptSelected(dept, selectedDepts, orgSet)) {
-        items.push({
-          kind: "dept",
-          id,
-          label: (labels && own(labels, id)) ?? dept.department_name,
-          note: "历史部门项",
-        });
-      }
-    }
-    return items;
-  }, [orgs, depts, orgSet, byId, labels, selectedDepts]);
+  const unavailableItems = (["organizations", "department_ids"] as const).flatMap((field) => {
+    const ids = field === "organizations" ? orgs : depts;
+    return ids.flatMap((id) => {
+      const { label, note } = model.selectedItem(field, id, payload.department_labels);
+      return note ? [{ field, id, label, note }] : [];
+    });
+  });
 
   // Without a branch to open there is no arrow, and nothing to leave room for.
   const branches = !query && displayedRows.some(({ dept }) => children.has(dept.department_id));
@@ -129,26 +112,26 @@ export function OrgPanel({ payload, host, edit, close }: PanelProps) {
     });
   };
 
-  const hasDirectory = directory.organizations.length + directory.departments.length > 0;
-  const standaloneHeading = hasUnifiedOrgNodes ? "其他组织" : "组织";
+  const hasDirectory = orgSet.size + byId.size > 0;
+  const scopeLabel = supportsDepartments ? "组织或部门" : "组织";
   const showTreeHeading = hasUnifiedOrgNodes
-    ? visibleStandaloneOrgs.length > 0 && displayedRows.length > 0
+    ? visibleGroups.length > 0 && displayedRows.length > 0
     : displayedRows.length > 0;
 
-  const standaloneList = visibleStandaloneOrgs.length > 0 && (
-    <>
-      <ListHeading>{standaloneHeading}</ListHeading>
-      {visibleStandaloneOrgs.map((org) => (
+  const standaloneList = visibleGroups.map(({ label, names }) => (
+    <section key={label} aria-label={label}>
+      <ListHeading>{label}</ListHeading>
+      {names.map((org) => (
         <CheckRow
-          key={`org:${org}`}
+          key={org}
           checked={selectedOrgs.has(org)}
           onToggle={() => setOrgs((prev) => toggle(prev, org))}
         >
           {org}
         </CheckRow>
       ))}
-    </>
-  );
+    </section>
+  ));
 
   const treeList = displayedRows.length > 0 && (
     <>
@@ -208,28 +191,30 @@ export function OrgPanel({ payload, host, edit, close }: PanelProps) {
   return (
     <>
       <SearchField
-        label="搜索组织或部门"
+        label={`搜索${scopeLabel}`}
         value={needle}
         onChange={(next) => {
           setNeedle(next);
           setSearchExtraLimit(0);
         }}
       />
+      {!supportsDepartments && !issue && <ListNote>当前指标仅支持按组织筛选。</ListNote>}
+      {issue && <ListNote>{issue}</ListNote>}
       {unavailableItems.length > 0 && (
         <section
-          aria-label="不在当前目录的已选范围"
+          aria-label="无法重新选择的范围"
           data-slot="org-unavailable"
           className="mt-2 rounded-md border border-trans-10 bg-trans-2 p-1.5"
         >
-          <p className="mb-1 px-0.5 text-2xs text-secondary">历史或不在当前目录（仅支持移除）</p>
+          <p className="mb-1 px-0.5 text-2xs text-secondary">请先移除不可用范围，再应用新选择</p>
           <div className="flex flex-wrap gap-1">
             {unavailableItems.map((item) => (
               <button
-                key={`${item.kind}:${item.id}`}
+                key={`${item.field}:${item.id}`}
                 type="button"
-                aria-label={`移除${item.kind === "org" ? "组织" : "部门"} ${item.label}`}
+                aria-label={`移除${item.field === "organizations" ? "组织" : "部门"} ${item.label}`}
                 onClick={() =>
-                  item.kind === "org"
+                  item.field === "organizations"
                     ? setOrgs((prev) => prev.filter((v) => v !== item.id))
                     : setDepts((prev) => prev.filter((v) => v !== item.id))
                 }
@@ -255,8 +240,11 @@ export function OrgPanel({ payload, host, edit, close }: PanelProps) {
             {treeList}
           </>
         )}
-        {visibleStandaloneOrgs.length + displayedRows.length === 0 && (
-          <ListNote>{query ? "没有匹配的组织或部门" : "没有可选的组织或部门"}</ListNote>
+        {visibleGroups.length + displayedRows.length === 0 && (
+          <ListNote>
+            {query ? "没有匹配的" : "没有可选的"}
+            {scopeLabel}
+          </ListNote>
         )}
         {remainingCount > 0 && (
           <div className="px-2 py-1">
@@ -271,23 +259,32 @@ export function OrgPanel({ payload, host, edit, close }: PanelProps) {
             >
               {searched
                 ? `显示更多（还有 ${remainingCount} 个匹配）`
-                : `显示更多（还有 ${remainingCount} 个部门）`}
+                : `显示更多（还有 ${remainingCount} 个${supportsDepartments ? "部门" : "组织"}）`}
             </button>
           </div>
         )}
       </div>
-      {hasDirectory && (
+      {hasDirectory && supportsDepartments && (
         <p className="mt-2 px-1 text-2xs text-secondary">{ORG_HISTORY_ATTRIBUTION_NOTE}</p>
       )}
       <PopupFooter
-        note={orgs.length + depts.length ? `已选 ${orgs.length + depts.length} 项` : "全部可见组织"}
+        note={
+          orgs.length + depts.length
+            ? `已选 ${orgs.length + depts.length} 项`
+            : orgScopeLabel(undefined)
+        }
       >
         {scope && (
           <button type="button" className={quietButton} onClick={() => apply([], [])}>
             清除组织范围
           </button>
         )}
-        <button type="button" className={primaryButton} onClick={() => apply(orgs, depts)}>
+        <button
+          type="button"
+          className={primaryButton}
+          disabled={unavailableItems.length > 0}
+          onClick={() => apply(orgs, depts)}
+        >
           应用范围
         </button>
       </PopupFooter>

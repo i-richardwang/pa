@@ -929,6 +929,66 @@ const unifiedOrgDirectory: KernelOrgDirectoryView = {
   ],
 };
 
+test("组织选择只提供本卡全部数据源能接受的范围，移除不适用项后可重新提交", async () => {
+  const directory: KernelOrgDirectoryView = {
+    ...unifiedOrgDirectory,
+    standalone: [{ name: "财务专项", label: "独立核算项目", sources: ["cost", "plan"] }],
+  };
+  const staff = { id: "staff", title: "员工快照", level: "department" } as const;
+  const cost = { id: "cost", title: "费用", level: "organization" } as const;
+  const plan = { id: "plan", title: "计划", level: "organization" } as const;
+  const open = async (sources: (typeof staff | typeof cost | typeof plan)[], selected = false) => {
+    const { patches, host } = recorder({ orgDirectory: directory });
+    const payload = {
+      ...withView(
+        pointCard,
+        selected
+          ? {
+              org_scope: [
+                { kind: "scoped", department_ids: ["engineering"], organizations: ["财务专项"] },
+              ],
+            }
+          : {},
+      ),
+      controls: { org_sources: sources, dimensions: [], org_hierarchy: [], membership_only: false },
+    };
+    const { container } = render(<CrystalBoxCard payload={payload} host={host} />);
+    return { menu: await openPill(container, "组织范围", "选择组织范围"), patches };
+  };
+  const people = await open([staff]);
+  expect(people.menu.textContent).not.toContain("财务专项");
+  await click(labelled(people.menu, "展开 产品与技术事业部"));
+  expect(people.menu.textContent).toContain("工程研发");
+  cleanup();
+  const finance = await open([cost, plan]);
+  expect(finance.menu.textContent).toContain("独立核算项目");
+  expect(finance.menu.textContent).not.toContain("其他组织");
+  expect(finance.menu.textContent).toContain("仅支持按组织筛选");
+  expect(finance.menu.querySelector("[aria-expanded]")).toBeNull();
+  await type(labelled(finance.menu, "搜索组织"), "工程研发");
+  expect(finance.menu.textContent).toContain("没有匹配的组织");
+  await type(labelled(finance.menu, "搜索组织"), "财务");
+  await click(button(finance.menu, "财务专项"));
+  await click(button(finance.menu, "应用范围"));
+  expect(finance.patches).toEqual([
+    { org_scope: [{ kind: "scoped", organizations: ["财务专项"], department_ids: [] }] },
+  ]);
+  cleanup();
+  const mixed = await open([staff, cost], true);
+  expect(mixed.menu.querySelector("[aria-expanded]")).toBeNull();
+  expect(mixed.menu.textContent).not.toContain("独立核算项目");
+  expect((button(mixed.menu, "应用范围") as HTMLButtonElement).disabled).toBe(true);
+  await click(labelled(mixed.menu, "移除部门 工程研发"));
+  expect((button(mixed.menu, "应用范围") as HTMLButtonElement).disabled).toBe(true);
+  await click(labelled(mixed.menu, "移除组织 财务专项"));
+  expect(mixed.menu.textContent).not.toContain("财务专项");
+  await click(button(mixed.menu, "产品与技术事业部"));
+  await click(button(mixed.menu, "应用范围"));
+  expect(mixed.patches).toEqual([
+    { org_scope: [{ kind: "scoped", organizations: ["产品与技术事业部"], department_ids: [] }] },
+  ]);
+});
+
 test("OrgPanel 统一单树：represents_org 映射 organizations、树外组织单列、父选禁用子孙并保留历史显式子勾选", async () => {
   const { patches, host } = recorder({ orgDirectory: unifiedOrgDirectory });
   const { container } = render(<CrystalBoxCard payload={pointCard} host={host} />);
@@ -1084,18 +1144,13 @@ test("OrgPanel 展示并允许显式移除已归档部门与遗留 represents_or
   expect(unavailable.textContent).toContain("旧版客服组");
   expect(unavailable.textContent).toContain("历史范围");
 
-  // Without removing it, legacy_support stays intact (never silently dropped).
+  expect((button(menu, "应用范围") as HTMLButtonElement).disabled).toBe(true);
+  await click(button(menu, "产品与技术事业部"));
+  expect((button(menu, "应用范围") as HTMLButtonElement).disabled).toBe(true);
+  expect(patches).toEqual([]);
+  await click(labelled(menu, "移除部门 旧版客服组"));
+  expect(menu.querySelector('[data-slot="org-unavailable"]')).toBeNull();
   await click(button(menu, "应用范围"));
-  expect(patches).toEqual([
-    { org_scope: [{ kind: "scoped", organizations: [], department_ids: ["legacy_support"] }] },
-  ]);
-
-  // Removing the archived chip and selecting an active org submits only the active org.
-  const reopened = await openPill(container, "组织范围", "选择组织范围");
-  await click(labelled(reopened, "移除部门 旧版客服组"));
-  expect(reopened.querySelector('[data-slot="org-unavailable"]')).toBeNull();
-  await click(button(reopened, "产品与技术事业部"));
-  await click(button(reopened, "应用范围"));
   expect(patches.at(-1)).toEqual({
     org_scope: [{ kind: "scoped", organizations: ["产品与技术事业部"], department_ids: [] }],
   });
@@ -1132,7 +1187,7 @@ test("OrgPanel 展示并允许显式移除已归档部门与遗留 represents_or
   expect(treeTech.getAttribute("aria-pressed")).toBe("true");
   expect(treeEng.getAttribute("aria-pressed")).toBe("true");
   expect(treeEng.disabled).toBe(true);
-  // Explicitly remove the legacy department chip so only canonical `organizations` remains.
+  expect((button(legacyMenu, "应用范围") as HTMLButtonElement).disabled).toBe(true);
   await click(labelled(legacyMenu, "移除部门 产品与技术事业部"));
   await click(button(legacyMenu, "应用范围"));
   expect(legacyRec.patches).toEqual([

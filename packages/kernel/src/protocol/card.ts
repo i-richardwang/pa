@@ -21,7 +21,12 @@ import {
   type RunFacts,
 } from "./reading.ts";
 import { ClockSpecSchema, type ClockSpec } from "./clock.ts";
-import { type KernelOrgDirectoryView, KernelOrgDirectoryViewSchema } from "./org.ts";
+import {
+  type KernelOrgDirectoryView,
+  KernelOrgDirectoryViewSchema,
+  type OrgScopeSource,
+  OrgScopeSourceSchema,
+} from "./org.ts";
 import {
   own,
   type ExecutionMeta,
@@ -520,6 +525,7 @@ export const CardHierarchySchema: z.ZodType<CardHierarchy> = z.strictObject({
 });
 
 const CardContextSchema = z.strictObject({
+  org_sources: z.array(OrgScopeSourceSchema).optional(),
   dimensions: z.array(
     z.strictObject({
       key: z.string(),
@@ -622,6 +628,7 @@ export interface CardSourceMeta {
 
 /** What a card's query controls may offer, derived from the sources its viewer can read. */
 export interface CardContext {
+  org_sources?: OrgScopeSource[];
   dimensions: CrystalDimensionOption[];
   /** Organization levels from coarse to fine; grouping by one can drill into the next. */
   org_hierarchy: readonly string[];

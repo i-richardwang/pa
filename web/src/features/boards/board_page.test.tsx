@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, mock, test } from "bun:test";
 import { resolve } from "node:path";
-import type { OrgScope } from "@pa/kernel/protocol";
+import type { KernelOrgDirectoryView, OrgScope } from "@pa/kernel/protocol";
 import type { BoardTileView, BoardView } from "@pa/server/console-protocol";
 import type { Editor } from "@tiptap/core";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -61,6 +61,7 @@ describe("看板编辑", () => {
   /** What the server answers with instead of doing as asked. */
   let refusal: Error | null = null;
   let orgScope: OrgScope | null = null;
+  let directory: KernelOrgDirectoryView | undefined;
   let tilePayload: ReturnType<typeof cardOf> | null = null;
   let pickedView: Promise<ReturnType<typeof cardOf>> | null = null;
   const pinRun = mock(async () => stored);
@@ -82,7 +83,7 @@ describe("看板编辑", () => {
         sources: [{ id: "staff", watermark: "2026-11" }],
         publication_version: "v2",
       }),
-      getOrgDirectoryFn: async () => ({ organizations: [], departments: [] }),
+      getOrgDirectoryFn: async () => directory ?? { organizations: [], departments: [] },
       listCertifiedUnitsFn: async () => [],
       listPersonalMetricsFn: async () => [],
       listOfficialViewsFn: async () => [{ id: "staff", title: "当月人员规模" }],
@@ -147,6 +148,7 @@ describe("看板编辑", () => {
     saves = [];
     refusal = null;
     orgScope = null;
+    directory = undefined;
     tilePayload = null;
     pickedView = null;
     pinRun.mockClear();
@@ -234,6 +236,110 @@ describe("看板编辑", () => {
     },
     layout: { x: 0, y: 0, w: 6, h: 8 },
   } as unknown as BoardTileView;
+
+  test("看板只提供全部视图共同支持的范围，单卡结果和加载失败均不会放宽选择", async () => {
+    directory = {
+      organizations: ["技术中心", "公共项目", "外部计划"],
+      standalone: [
+        { name: "公共项目", label: "核算项目", sources: ["cost"] },
+        { name: "外部计划", label: "计划项目", sources: ["plan"] },
+      ],
+      departments: [
+        {
+          department_id: "tech",
+          department_id_path: "/tech/",
+          department_name: "技术中心",
+          parent_id: null,
+          represents_org: "技术中心",
+          organization: "技术中心",
+        },
+        {
+          department_id: "dev",
+          department_id_path: "/tech/dev/",
+          department_name: "研发组",
+          parent_id: "tech",
+          organization: "技术中心",
+        },
+      ],
+    };
+    const board = boardOf(1, [
+      viewTile,
+      { ...viewTile, id: "v2", layout: { x: 6, y: 0, w: 6, h: 8 } },
+    ]);
+    const people = { id: "people", title: "员工", level: "department" } as const;
+    board.org_sources = [people, { id: "cost", title: "费用", level: "organization" }];
+    runTile.mockImplementationOnce(async () => ({
+      payload: cardOf("people", {
+        controls: {
+          dimensions: [],
+          org_hierarchy: [],
+          membership_only: false,
+          org_sources: [people],
+        },
+      }),
+    }));
+    const { view } = await openBoard(board);
+    const filters = rtl.within(view.getByRole("group", { name: "筛选" }));
+    await rtl.act(async () => {
+      rtl.fireEvent.click(filters.getByRole("button", { name: "组织" }));
+    });
+    expect(await view.findByText("技术中心")).toBeTruthy();
+    expect(view.getByText(/有视图仅支持按组织筛选/)).toBeTruthy();
+    expect(view.queryByLabelText("核算项目")).toBeNull();
+    expect(view.queryByLabelText("计划项目")).toBeNull();
+    expect(view.queryByRole("button", { name: "展开技术中心" })).toBeNull();
+    expect(runTile.mock.calls).toHaveLength(2);
+
+    rtl.cleanup();
+    const staff = boardOf(2, [viewTile]);
+    staff.org_sources = [people];
+    const { press } = await openBoard(staff);
+    await press("button", "组织");
+    await press("button", "展开技术中心");
+    expect(view.getByText("研发组")).toBeTruthy();
+    expect(view.queryByLabelText("核算项目")).toBeNull();
+  });
+
+  test("切换时点、同比并预览最新数据时，组织筛选直接使用预览版本的能力", async () => {
+    directory = {
+      organizations: ["技术中心", "公共项目", "外部计划"],
+      standalone: [
+        { name: "公共项目", label: "核算项目", sources: ["cost"] },
+        { name: "外部计划", label: "计划项目", sources: ["plan"] },
+      ],
+      departments: [],
+    };
+    const board = boardOf(1, [viewTile]);
+    board.org_sources = [{ id: "plan", title: "计划", level: "organization" }];
+    board.latest_org_sources = [{ id: "cost", title: "费用", level: "organization" }];
+    const { view } = await openBoard(board, undefined, {
+      month: "2026-10",
+      compare: "yoy",
+      latest: true,
+      org: { kind: "scoped", organizations: ["技术中心"] },
+    });
+    const filters = rtl.within(view.getByRole("group", { name: "筛选" }));
+    await rtl.act(async () => {
+      rtl.fireEvent.click(filters.getByRole("button", { name: /组织.*技术中心/ }));
+    });
+    expect(await view.findByLabelText("核算项目")).toBeTruthy();
+    expect(view.queryByLabelText("计划项目")).toBeNull();
+    expect(runTile.mock.calls).toHaveLength(1);
+  });
+
+  test("视图定义无法解析时，仍可清除旧筛选且不会回退到完整目录", async () => {
+    directory = { organizations: ["技术中心", "公共项目"], departments: [] };
+    const board = boardOf(1, [viewTile]);
+    board.org_sources = null;
+    const { view, press } = await openBoard(board, undefined, {
+      ...EMPTY_VIEWPORT,
+      org: { kind: "scoped", organizations: ["技术中心"] },
+    });
+    await press("button", /组织.*技术中心/);
+    expect(view.getByText(/部分视图暂时无法解析/)).toBeTruthy();
+    expect(view.queryByText("公共项目")).toBeNull();
+    expect(view.getByRole("button", { name: "清除组织筛选" })).toBeTruthy();
+  });
 
   test("只有口径变化时提供查看变化，数据滞后时才提供最新数据预览", async () => {
     const tile = { ...viewTile, has_drift: true } as BoardTileView;

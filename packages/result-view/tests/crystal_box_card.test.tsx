@@ -999,7 +999,7 @@ test("增减指标：调序、移除与搜索添加后整组提交为 metrics", 
   expect(patches.length).toBe(1);
 });
 
-test("组织范围：勾选组织与逐级展开的部门后显式应用，清除回到全部可见组织", async () => {
+test("组织范围：勾选组织与逐级展开的部门后显式应用，清除回到全部可见范围", async () => {
   const { patches, host } = recorder({ orgDirectory });
   const { container } = render(<CrystalBoxCard payload={pointCard} host={host} />);
   const menu = await openPill(container, "组织范围", "选择组织范围");

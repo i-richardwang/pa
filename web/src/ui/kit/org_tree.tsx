@@ -1,14 +1,13 @@
-import {
-  type KernelOrgDepartment,
-  type KernelOrgDirectoryView,
-  type OrgSelection,
-  own,
+import type {
+  KernelOrgDepartment,
+  KernelOrgDirectoryView,
+  OrgSelection,
+  OrgScopeSource,
 } from "@pa/kernel/protocol";
 import {
   buildOrgDirectoryModel,
   countVisibleOrgRows,
   hasSelectedAncestor,
-  isLegacyRepresentedDeptSelected,
   isNodeExplicitlySelected,
   LoadingMark,
   ORG_HISTORY_ATTRIBUTION_NOTE,
@@ -34,7 +33,6 @@ export type OrgDepartment = KernelOrgDepartment;
 
 const DEFAULT_PAGE_SIZE = 200;
 
-/** Counts the whole directory, which the scrolling list below shows only in part. */
 function TreeHeading({ count, children }: { count: number; children: string }): React.ReactElement {
   return (
     <h4 className="font-book text-secondary text-2xs">
@@ -49,6 +47,7 @@ type OrgTreeProps = {
   onChange: (value: OrgSelection) => void;
   directory?: OrgDirectory | null;
   departmentLabels?: Readonly<Record<string, string>>;
+  sources?: readonly OrgScopeSource[];
   isLoading?: boolean;
   error?: unknown;
   /** Loads the directory again after it failed. */
@@ -65,6 +64,7 @@ export function OrgTree({
   onChange,
   directory,
   departmentLabels,
+  sources,
   isLoading = false,
   error,
   onRetry,
@@ -83,8 +83,9 @@ export function OrgTree({
   const limit = pageSize + extraLimit;
   const searchLimit = pageSize + searchExtraLimit;
 
-  const model = useMemo(() => buildOrgDirectoryModel(directory), [directory]);
-  const { byId, children, orgSet, standaloneOrgs, hasUnifiedOrgNodes } = model;
+  const model = useMemo(() => buildOrgDirectoryModel(directory, sources), [directory, sources]);
+  const { byId, children, orgSet, standaloneGroups, hasUnifiedOrgNodes, supportsDepartments } =
+    model;
 
   const query = search.trim().toLowerCase();
   const matches = useMemo(
@@ -133,54 +134,61 @@ export function OrgTree({
     });
   }
 
-  const filteredStandaloneOrgs = standaloneOrgs.filter((org) => org.toLowerCase().includes(query));
-  const hasDirectory = Boolean(directory?.organizations.length || byId.size);
+  const hasDirectory = orgSet.size + byId.size > 0;
   const hasSelected = Boolean(value.organizations?.length || value.department_ids?.length);
-  const hasBothSections = standaloneOrgs.length > 0 && byId.size > 0;
+  const hasBothSections = standaloneGroups.length > 0 && byId.size > 0;
   const errMsg = errorText(error);
-
-  const standaloneHeading = hasUnifiedOrgNodes ? "其他组织" : "组织";
+  const scopeLabel = supportsDepartments ? "组织或部门" : "组织";
+  const searchLabel = `搜索${scopeLabel}`;
   const treeHeading = hasUnifiedOrgNodes ? "组织架构" : "部门";
 
-  const standaloneSection =
-    standaloneOrgs.length > 0 ? (
-      <section aria-label={standaloneHeading} className="flex min-w-0 flex-col gap-1.5">
-        <TreeHeading count={standaloneOrgs.length}>{standaloneHeading}</TreeHeading>
-        <ScrollArea className="max-h-48" scrollFade>
-          <div className="flex flex-col gap-0.5 pr-1">
-            {filteredStandaloneOrgs.map((org, idx) => {
-              const inputId = `${baseId}-org-${idx}`;
-              return (
-                <label
-                  className="flex min-h-7 cursor-pointer items-center gap-2 rounded-md pr-1.5 text-primary text-xs transition-colors hover:bg-trans-5"
-                  htmlFor={inputId}
-                  key={org}
-                >
-                  <Checkbox
-                    checked={selectedOrgs.has(org)}
-                    id={inputId}
-                    onCheckedChange={() => toggle("organizations", org)}
-                  />
-                  <span className="min-w-0 truncate">{org}</span>
-                </label>
-              );
-            })}
-            {filteredStandaloneOrgs.length === 0 ? (
-              <Empty className="py-3 md:py-3">
-                <EmptyHeader>
-                  <EmptyDescription>未找到匹配的组织</EmptyDescription>
-                </EmptyHeader>
-              </Empty>
-            ) : null}
-          </div>
-        </ScrollArea>
-      </section>
-    ) : null;
+  const standaloneSection = standaloneGroups.length > 0 && (
+    <div className="flex min-w-0 flex-col gap-3">
+      {standaloneGroups.map(({ label, names }, index) => {
+        const matches = names.filter((name) => name.toLowerCase().includes(query));
+        return (
+          <section key={label} aria-label={label} className="flex min-w-0 flex-col gap-1.5">
+            <TreeHeading count={names.length}>{label}</TreeHeading>
+            <ScrollArea className="max-h-48" scrollFade>
+              <div className="flex flex-col gap-0.5 pr-1">
+                {matches.map((org, idx) => {
+                  const inputId = `${baseId}-org-${index}-${idx}`;
+                  return (
+                    <label
+                      className="flex min-h-7 cursor-pointer items-center gap-2 rounded-md pr-1.5 text-primary text-xs transition-colors hover:bg-trans-5"
+                      htmlFor={inputId}
+                      key={org}
+                    >
+                      <Checkbox
+                        checked={selectedOrgs.has(org)}
+                        id={inputId}
+                        onCheckedChange={() => toggle("organizations", org)}
+                      />
+                      <span className="min-w-0 truncate">{org}</span>
+                    </label>
+                  );
+                })}
+                {matches.length === 0 && (
+                  <Empty className="py-3 md:py-3">
+                    <EmptyHeader>
+                      <EmptyDescription>未找到匹配的{label}</EmptyDescription>
+                    </EmptyHeader>
+                  </Empty>
+                )}
+              </div>
+            </ScrollArea>
+          </section>
+        );
+      })}
+    </div>
+  );
 
   const treeSection =
     byId.size > 0 ? (
       <section aria-label={treeHeading} className="flex min-h-0 min-w-0 flex-col gap-1.5">
-        <TreeHeading count={byId.size}>{treeHeading}</TreeHeading>
+        <TreeHeading count={hasUnifiedOrgNodes ? (children.get(null)?.length ?? 0) : byId.size}>
+          {treeHeading}
+        </TreeHeading>
         {/* Matches are fewer than departments: the list keeps its height, so what surrounds it stays put. */}
         <ScrollArea
           className={cn("max-h-72", maxHeightClassName)}
@@ -253,7 +261,7 @@ export function OrgTree({
             <Empty className="py-4 md:py-4">
               <EmptyHeader>
                 <EmptyDescription>
-                  {hasUnifiedOrgNodes ? "未找到匹配的组织或部门" : "未找到匹配的部门"}
+                  未找到匹配的{hasUnifiedOrgNodes ? scopeLabel : "部门"}
                 </EmptyDescription>
               </EmptyHeader>
             </Empty>
@@ -265,7 +273,7 @@ export function OrgTree({
                 size="xs"
                 variant="secondary"
               >
-                显示更多（还有 {visibleCount - limit} 个部门）
+                显示更多（还有 {visibleCount - limit} 个{supportsDepartments ? "部门" : "组织"}）
               </Button>
             </div>
           ) : null}
@@ -294,25 +302,11 @@ export function OrgTree({
         >
           {(["organizations", "department_ids"] as const).flatMap((field) =>
             (value[field] ?? []).map((id) => {
-              const dept = field === "department_ids" ? byId.get(id) : undefined;
-              const name =
-                field === "organizations"
-                  ? id
-                  : (dept?.department_name ??
-                    (departmentLabels && own(departmentLabels, id)) ??
-                    id);
-              const legacyNote =
-                directory != null
-                  ? field === "organizations"
-                    ? !orgSet.has(id)
-                      ? "不在当前目录"
-                      : undefined
-                    : !dept
-                      ? "历史范围"
-                      : isLegacyRepresentedDeptSelected(dept, selectedDepts, orgSet)
-                        ? "历史部门项"
-                        : undefined
-                  : undefined;
+              const { label: name, note: legacyNote } = model.selectedItem(
+                field,
+                id,
+                departmentLabels,
+              );
               return (
                 <Badge
                   aria-label={`移除${field === "organizations" ? "组织" : "部门"}${name}`}
@@ -364,7 +358,7 @@ export function OrgTree({
         <Empty className="py-6 md:py-8">
           <EmptyHeader>
             <EmptyTitle className="font-normal text-secondary text-xs">
-              暂无可选组织或部门
+              暂无可选{scopeLabel}
             </EmptyTitle>
           </EmptyHeader>
         </Empty>
@@ -372,13 +366,13 @@ export function OrgTree({
 
       {hasDirectory ? (
         <SearchInput
-          aria-label="搜索组织或部门"
+          aria-label={searchLabel}
           onValueChange={(next) => {
             if (!search) setUnsearchedHeight(departmentList.current?.offsetHeight);
             setSearch(next);
             setSearchExtraLimit(0);
           }}
-          placeholder="搜索组织或部门"
+          placeholder={searchLabel}
           value={search}
         />
       ) : null}
@@ -409,7 +403,9 @@ export function OrgTree({
       ) : null}
 
       {hasDirectory ? (
-        <p className="text-2xs text-secondary">{ORG_HISTORY_ATTRIBUTION_NOTE}</p>
+        <p className="text-2xs text-secondary">
+          {supportsDepartments ? ORG_HISTORY_ATTRIBUTION_NOTE : "当前视图仅支持按组织筛选。"}
+        </p>
       ) : null}
     </div>
   );

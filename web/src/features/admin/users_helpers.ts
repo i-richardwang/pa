@@ -80,10 +80,12 @@ export const DEFAULT_USERS_QUERY = buildUsersQueryParams({
 
 export function buildDepartmentNameMap(
   directory: KernelOrgDirectoryView | undefined,
+  departmentLabels?: Readonly<Record<string, string>>,
 ): Map<string, string> {
-  return new Map(
-    (directory?.departments ?? []).map((dept) => [dept.department_id, dept.department_name]),
-  );
+  const names = new Map(Object.entries(departmentLabels ?? {}));
+  for (const dept of directory?.departments ?? [])
+    names.set(dept.department_id, dept.department_name);
+  return names;
 }
 
 /** Assigned access-pack names joined in one line; empty string when no packs are assigned. */

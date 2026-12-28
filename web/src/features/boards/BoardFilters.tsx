@@ -1,4 +1,5 @@
-import { type OrgSelection, periodText } from "@pa/kernel/protocol";
+import { type OrgSelection, orgSupportsDepartments, periodText } from "@pa/kernel/protocol";
+import type { BoardView } from "@pa/server/console-protocol";
 import { useQuery } from "@tanstack/react-query";
 import { ChevronDownIcon, CheckIcon, DiffIcon, HistoryIcon, XIcon } from "lucide-react";
 import { type ReactElement, type RefObject, useRef, useState } from "react";
@@ -97,6 +98,7 @@ function FilterButton({
 
 /** Narrows every view at once: an organization within the caller's grant, a month, a comparison, latest data. */
 export function BoardFilters({
+  board,
   viewport,
   asOf,
   offersLatest,
@@ -104,6 +106,7 @@ export function BoardFilters({
   editing,
   onChange,
 }: {
+  board: BoardView;
   viewport: BoardViewport;
   /** The month with the newest data, shown by default. */
   asOf: string | null;
@@ -117,10 +120,11 @@ export function BoardFilters({
   const filterGroup = useRef<HTMLFieldSetElement>(null);
   const comparisonTrigger = useRef<HTMLButtonElement>(null);
   const [monthOpen, setMonthOpen] = useState(false);
+  const sources = viewport.latest ? board.latest_org_sources : board.org_sources;
   const selection: OrgSelection = viewport.org?.kind === "scoped" ? viewport.org : {};
   const orgs = orgScopeSize(viewport.org);
   const organization =
-    orgs > 0 ? (onlyOrgName(viewport.org, directory.data?.departments) ?? `${orgs} 个组织`) : null;
+    orgs > 0 ? (onlyOrgName(viewport.org, directory.data?.departments) ?? `${orgs} 项范围`) : null;
   const month = viewport.month && periodText(viewport.month);
   const comparison = viewport.compare === "mom" ? "环比" : "同比";
   if (summaryOnly && !editing) {
@@ -154,20 +158,36 @@ export function BoardFilters({
           value={organization}
         >
           <div className="w-72 max-w-full">
-            <OrgTree
-              directory={directory.data}
-              error={errorText(directory.error) ?? undefined}
-              isLoading={directory.isPending}
-              maxHeightClassName="max-h-72"
-              onChange={(next) => {
-                const org = { kind: "scoped" as const, ...next };
-                onChange({ ...viewport, org: orgScopeSize(org) > 0 ? org : null });
-              }}
-              value={{
-                organizations: selection.organizations,
-                department_ids: selection.department_ids,
-              }}
-            />
+            {!sources?.length ? (
+              <p className="text-secondary text-xs">
+                {sources
+                  ? "当前看板没有可按组织筛选的视图"
+                  : "部分视图暂时无法解析，当前无法更改组织范围"}
+              </p>
+            ) : (
+              <>
+                {!orgSupportsDepartments(sources) ? (
+                  <p className="mb-3 text-secondary text-xs">
+                    看板中有视图仅支持按组织筛选，无法按部门筛选。
+                  </p>
+                ) : null}
+                <OrgTree
+                  sources={sources}
+                  directory={directory.data}
+                  error={errorText(directory.error) ?? undefined}
+                  isLoading={directory.isPending}
+                  maxHeightClassName="max-h-72"
+                  onChange={(next) => {
+                    const org = { kind: "scoped" as const, ...next };
+                    onChange({ ...viewport, org: orgScopeSize(org) > 0 ? org : null });
+                  }}
+                  value={{
+                    organizations: selection.organizations,
+                    department_ids: selection.department_ids,
+                  }}
+                />
+              </>
+            )}
           </div>
         </FilterButton>
         <FilterButton

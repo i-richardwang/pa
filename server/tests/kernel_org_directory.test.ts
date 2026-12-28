@@ -93,6 +93,30 @@ test("visible directories never reveal organizations or subtrees outside the gra
     assert.deepEqual(subtree, { organizations: [], departments: [D20, D21] });
   }));
 
+test("organization lookup searches only present fields and scopes candidates to the visible directory", () =>
+  withKernel(async ({ service }) => {
+    const search = async (term: string) =>
+      (await service.catalog.lookupEntities(analystA, { orgs: { search: term } })).found.orgs;
+    assert.deepEqual((await search("d11"))?.departments, [D11]);
+    assert.deepEqual((await search("def"))?.departments, []);
+
+    const candidates = (id: string) => ({
+      column: "department_id",
+      org_scope: [{ kind: "scoped", department_ids: [id] }],
+    });
+    const direct = (id: string) =>
+      service.queries.listDimensionValues(analystA, { ...candidates(id), source_ids: ["staff"] });
+    const lookup = (id: string) =>
+      service.catalog.lookupEntities(analystA, {
+        dimensions: [{ ...candidates(id), sources: ["staff"] }],
+      });
+    const values = (await direct("D11")).values;
+    assert.deepEqual(values, ["D11"]);
+    assert.deepEqual((await lookup("D11")).found.dimensions?.[0]?.values, values);
+    for (const request of [direct, lookup])
+      await assert.rejects(request("D20"), /未知部门 ID「D20」/);
+  }));
+
 test("a view's organization scope conjoins with the grant and is checked only when written", () =>
   withKernel(async ({ service }) => {
     const query = { metrics: ["headcount_by_org"], clock: "2026-10" };
@@ -490,4 +514,123 @@ test("fallback org directory never exposes org, dept id or dept path columns mar
     const dirOrgPii = await service.publications.getOrgDirectory(planViewer);
     assert.deepEqual(dirOrgPii.organizations, []);
     assert.deepEqual(dirOrgPii.departments, []);
+  }));
+
+test("only current organization filters are checked against participating sources, including edits, peers and board viewports", () =>
+  withKernel(async ({ db, service, publish }) => {
+    await publish(VINTAGE_2, {
+      catalog: {
+        sources: {
+          ...CATALOG.sources,
+          hc_plan: {
+            ...CATALOG.sources.hc_plan,
+            org_scope: { org_column: "org_name", context_label: "编制组织" },
+          },
+        },
+      },
+    });
+    const plan = {
+      inline: {
+        title: "组织编制",
+        params: [],
+        steps: [
+          { id: "base", op: "scan", source: "hc_plan", time: "at(clock)" },
+          {
+            id: "plan",
+            op: "aggregate",
+            from: "base",
+            by: ["org_name"],
+            measures: { planned: { op: "sum", column: "planned_headcount", title: "计划编制" } },
+          },
+        ],
+      },
+    };
+    const query = { metrics: [plan], clock: "2026-12" };
+    const org_scope: ScopedOrgScope[] = [{ kind: "scoped", department_ids: ["D11"] }];
+    const closed = await service.queries.runAlgebraicQuery(detailD11, query);
+    assert.deepEqual(rowsOf(closed), []);
+    const open = await service.queries.runAlgebraicQuery(admin, query, { hostContext: true });
+    assert.ok(open.ok, JSON.stringify(open));
+    assert.deepEqual(open.payload.controls?.org_sources, [
+      { id: "hc_plan", title: "编制计划", level: "organization" },
+    ]);
+    assert.deepEqual(open.context?.org_sources, open.payload.controls?.org_sources);
+    assert.equal(open.payload.rows.length, 2);
+    const scoped = await service.queries.runAlgebraicQuery(admin, {
+      ...query,
+      org_scope: [{ kind: "scoped", organizations: ["Org A"] }],
+    });
+    assert.equal(rowsOf(scoped).length, 1);
+    const staff = await service.queries.runAlgebraicQuery(admin, {
+      metrics: ["headcount_by_org"],
+      clock: "2026-11",
+      org_scope,
+    });
+    assert.ok(staff.ok, JSON.stringify(staff));
+
+    const mixed = { metrics: ["headcount_by_org", plan], clock: "2026-11" };
+    const combo = await service.queries.runAlgebraicQuery(admin, mixed);
+    assert.ok(combo.ok, JSON.stringify(combo));
+    assert.deepEqual(
+      combo.payload.controls?.org_sources?.map((s) => s.level),
+      ["department", "organization"],
+    );
+    for (const input of [
+      { ...query, org_scope },
+      { ...query, compare_to: { org_scope } },
+      { ...mixed, org_scope },
+      { from: staff.payload.run_id, metrics: [plan] },
+      { from: open.payload.run_id, org_scope },
+    ]) {
+      const result = await service.queries.runAlgebraicQuery(admin, input);
+      assert.ok(!result.ok, JSON.stringify(input));
+      assert.match(result.diagnostics[0]!.message, /编制计划.*仅支持按组织筛选/);
+      assert.equal(result.diagnostics[0]!.disposition, "ask_user");
+    }
+
+    const rerun = await service.queries.rerunCard(admin, {
+      run_id: open.payload.run_id,
+      org_scope,
+    });
+    assert.ok(!rerun.ok);
+    assert.match(rerun.diagnostics[0]!.message, /编制计划.*仅支持按组织筛选/);
+    await assert.rejects(
+      service.queries.listDimensionValues(admin, {
+        org_scope,
+        source_ids: ["hc_plan"],
+        column: "org_name",
+      }),
+      /编制计划.*仅支持按组织筛选/,
+    );
+    await assert.rejects(
+      service.catalog.lookupEntities(admin, {
+        dimensions: [{ org_scope, sources: ["hc_plan"], column: "org_name" }],
+      }),
+      /编制计划.*仅支持按组织筛选/,
+    );
+
+    const saved = await service.views.saveArtifact(admin, {
+      run_id: open.payload.run_id,
+      visibility: "private",
+    });
+    const viewport = await service.queries.runArtifactCard(
+      admin,
+      { artifact_id: saved.id },
+      { org_scope },
+    );
+    assert.ok(!viewport.ok);
+    assert.match(viewport.diagnostics[0]!.message, /编制计划.*仅支持按组织筛选/);
+    db.prepare("UPDATE kernel_artifact SET view_spec_json = ? WHERE id = ?").run(
+      JSON.stringify({ ...saved.view_spec, org_scope }),
+      saved.id,
+    );
+    const legacy = await service.queries.runArtifactCard(admin, { artifact_id: saved.id });
+    assert.deepEqual(rowsOf(legacy), []);
+    assert.ok(legacy.ok);
+    assert.deepEqual(legacy.payload.view_spec.org_scope, org_scope);
+    const legacyValues = await service.queries.listCardDimensionValues(admin, {
+      run_id: legacy.payload.run_id,
+      column: "org_name",
+    });
+    assert.deepEqual(legacyValues.values, []);
   }));

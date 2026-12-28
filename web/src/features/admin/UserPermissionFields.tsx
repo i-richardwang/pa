@@ -9,6 +9,7 @@ import { InfoIcon } from "lucide-react";
 import { type ReactElement, useId, useMemo, useState } from "react";
 import { FieldGrants } from "#/shared/FieldGrants";
 import { matches } from "#/shared/catalog";
+import { summarizeUserOrgScope } from "#/shared/labels";
 import { LoadFailure } from "#/shared/LoadFailure";
 import {
   Alert,
@@ -23,7 +24,7 @@ import {
   SheetSection,
 } from "#/ui/index";
 import { summarizeAccessPack } from "./access_packs_helpers";
-import { summarizeUserOrgScope, USER_ROLE_OPTIONS, type UserRole } from "./users_guard";
+import { USER_ROLE_OPTIONS, type UserRole } from "./users_guard";
 import {
   buildDepartmentNameMap,
   findUnknownPackIds,
@@ -36,6 +37,7 @@ import {
 /** The organizations to choose from, which load apart from the member being edited. */
 export type OrgDirectoryState = {
   data: KernelOrgDirectoryView | undefined;
+  departmentLabels?: Readonly<Record<string, string>>;
   isLoading: boolean;
   error: unknown;
   retry: () => void;
@@ -115,9 +117,19 @@ export function AccessFields({
   const visible = options.filter(({ pack, summary }) =>
     matches(search, pack.name, pack.description, ...(catalogSources ? summary.sourceTitles : [])),
   );
-  const departmentNames = useMemo(() => buildDepartmentNameMap(directory.data), [directory.data]);
+  const departmentNames = useMemo(
+    () => buildDepartmentNameMap(directory.data, directory.departmentLabels),
+    [directory.data, directory.departmentLabels],
+  );
   const scope = summarizeUserOrgScope(orgScope, departmentNames);
   const nothingChosen = scope.kind === "empty";
+  const unsupportedSources =
+    orgScope.kind === "scoped" && orgScope.department_ids?.length && !orgScope.organizations?.length
+      ? catalogSources?.filter(
+          (source) =>
+            source.org_scope_level === "organization" && grants?.some((g) => g.id === source.id),
+        )
+      : undefined;
   const unknownPackIds = packsLoaded
     ? findUnknownPackIds([...(initialPackIds ?? []), ...packIds], packs)
     : [];
@@ -144,6 +156,7 @@ export function AccessFields({
         {orgScope.kind === "scoped" ? (
           <>
             <OrgTree
+              departmentLabels={directory.departmentLabels}
               directory={directory.data}
               error={directory.error}
               isLoading={directory.isLoading}
@@ -293,6 +306,15 @@ export function AccessFields({
               <Hint className="wrap-anywhere">
                 适用范围为{scope.text}。{packIds.length > 1 && "同一字段取各权限包中最高的权限。"}
               </Hint>
+              {unsupportedSources?.length ? (
+                <Alert variant="warning">
+                  <AlertTitle>部分数据表仅支持按组织授权</AlertTitle>
+                  <AlertDescription>
+                    当前仅选择了部门，该成员无法查看「
+                    {unsupportedSources.map((source) => source.title).join("」、「")}」的数据。
+                  </AlertDescription>
+                </Alert>
+              ) : null}
               <FieldGrants grants={grants} />
             </>
           )}

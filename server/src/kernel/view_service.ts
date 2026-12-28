@@ -7,6 +7,7 @@ import {
   type ClockSpec,
   type ComposedView,
   executeUnit,
+  graphOrgSources,
   isReservedMetricId,
   KernelError,
   narrowViewOrg,
@@ -25,6 +26,7 @@ import {
   type ViewMetricRef,
   type ViewSpec,
 } from "@pa/kernel";
+import type { OrgScopeSource } from "@pa/kernel/protocol";
 import type { z } from "zod";
 import { ValidationError } from "../platform/errors.ts";
 import { validateOrgSelection } from "../platform/governance.ts";
@@ -1213,6 +1215,20 @@ export class ViewService {
     }
     const ctx = await this.contexts.live(principal);
     const artifact = this.store.getArtifact(principal, input.artifact_id);
+    return this.resolveArtifactIn(principal, ctx, artifact, input, narrowing, trialClock);
+  }
+
+  private async resolveArtifactIn(
+    principal: Principal,
+    ctx: RequestContext,
+    artifact: KernelArtifactRecord,
+    input: Pick<
+      z.output<typeof artifactRunInput>,
+      "pin_mode" | "logic_override" | "vintage_override" | "clock_override"
+    >,
+    narrowing: ViewSpec["org_scope"] = [],
+    trialClock?: ClockSpec,
+  ) {
     const view = narrowing.reduce(narrowViewOrg, artifact.view_spec);
     const { logic_pin: logic, vintage_pin: vintage, clock_pin: clockPin } = artifact;
     const latestLogic = input.logic_override
@@ -1224,9 +1240,10 @@ export class ViewService {
     const relativeClock = input.clock_override
       ? input.clock_override === "relative"
       : clockPin.mode === "relative";
-    const pkg = latestVintage
-      ? ctx.pkg
-      : await this.publications.snapshotForVintage(vintage.publication_version);
+    const pkg =
+      latestVintage || vintage.publication_version === ctx.pkg.manifest.vintage
+        ? ctx.pkg
+        : await this.publications.snapshotForVintage(vintage.publication_version);
     const runCtx = this.contexts.on(principal, pkg, ctx.pkg, { artifact, latestLogic });
     const { registry } = runCtx;
     const pin: ClockBinding = trialClock
@@ -1273,6 +1290,15 @@ export class ViewService {
     }
   }
 
+  private *readableArtifacts(principal: Principal, ids: readonly string[], ctx: RequestContext) {
+    for (const id of new Set(ids)) {
+      const record = this.store.findArtifact(principal, id);
+      if (!record || record.archived_at) continue;
+      const view = this.readableArtifact(principal, record, ctx);
+      if (view) yield { record, view };
+    }
+  }
+
   /** Views (pins and live drift) of the artifacts the caller may read; the rest are omitted. */
   async describeArtifacts(
     principal: Principal,
@@ -1280,11 +1306,56 @@ export class ViewService {
   ): Promise<Map<string, ArtifactView>> {
     const ctx = await this.contexts.live(principal);
     const views = new Map<string, ArtifactView>();
-    for (const id of new Set(ids)) {
-      const record = this.store.findArtifact(principal, id);
-      const view = record && !record.archived_at && this.readableArtifact(principal, record, ctx);
-      if (view) views.set(id, view);
-    }
+    for (const { view } of this.readableArtifacts(principal, ids, ctx)) views.set(view.id, view);
     return views;
   }
+
+  /** Resolve the same analyses as runTile before a viewport is chosen, without running them. */
+  async describeBoardArtifacts(principal: Principal, ids: readonly string[]) {
+    const ctx = await this.contexts.live(principal);
+    const artifacts = new Map<string, ArtifactView>();
+    const sources = async (artifact: KernelArtifactRecord, vintage_override?: "latest") => {
+      try {
+        const { composed } = await this.resolveArtifactIn(principal, ctx, artifact, {
+          pin_mode: "pinned",
+          vintage_override,
+        });
+        return composed ? graphOrgSources(composed.parts.map((p) => p.checked)) : null;
+      } catch (error) {
+        if (error instanceof KernelRequestError) return null;
+        throw error;
+      }
+    };
+    const pinned = [];
+    const latest = [];
+    const visible = [...this.readableArtifacts(principal, ids, ctx)];
+    for (const { record, view } of visible) {
+      artifacts.set(view.id, view);
+      const current = await sources(record);
+      pinned.push(current);
+      latest.push(
+        record.vintage_pin.mode === "pinned" &&
+          record.vintage_pin.publication_version !== ctx.pkg.manifest.vintage
+          ? await sources(record, "latest")
+          : current,
+      );
+    }
+    return {
+      artifacts,
+      org_sources: boardSources(pinned),
+      latest_org_sources: boardSources(latest),
+    };
+  }
+}
+
+function boardSources(groups: (OrgScopeSource[] | null)[]): OrgScopeSource[] | null {
+  const sources = new Map<string, OrgScopeSource>();
+  for (const group of groups) {
+    if (!group) return null;
+    for (const source of group) {
+      // The same source can have a coarser grain in a pinned vintage.
+      if (sources.get(source.id)?.level !== "organization") sources.set(source.id, source);
+    }
+  }
+  return [...sources.values()];
 }

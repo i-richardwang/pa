@@ -1,4 +1,12 @@
-import type { KernelOrgDepartment, KernelOrgDirectoryView } from "@pa/kernel/protocol";
+import {
+  type KernelOrgDepartment,
+  type KernelOrgDirectoryView,
+  type OrgScopeSource,
+  type OrgSelection,
+  own,
+  orgSupportsDepartments,
+  orgSupportsStandalone,
+} from "@pa/kernel/protocol";
 
 export type OrgDepartmentChildren = Map<string | null, KernelOrgDepartment[]>;
 
@@ -9,23 +17,40 @@ export interface OrgDirectoryModel {
   byId: Map<string, KernelOrgDepartment>;
   children: OrgDepartmentChildren;
   orgSet: Set<string>;
-  representedOrgs: Set<string>;
-  standaloneOrgs: string[];
+  standaloneGroups: { label: string; names: string[] }[];
+  supportsDepartments: boolean;
+  selectedItem: (
+    field: keyof OrgSelection,
+    id: string,
+    labels?: Readonly<Record<string, string>>,
+  ) => { label: string; note?: string };
   hasUnifiedOrgNodes: boolean;
 }
 
 /** Builds a unified tree index: orgs represented by tree nodes live in the tree; others remain standalone. */
 export function buildOrgDirectoryModel(
   directory: KernelOrgDirectoryView | null | undefined,
+  sources: readonly OrgScopeSource[] = [],
 ): OrgDirectoryModel {
   const organizations = directory?.organizations ?? [];
-  const departments = directory?.departments ?? [];
+  const metadata = new Map(directory?.standalone?.map((item) => [item.name, item]));
   const orgSet = new Set(organizations);
-  const byId = new Map(departments.map((dept) => [dept.department_id, dept]));
+  const supportsDepartments = orgSupportsDepartments(sources);
+  for (const item of metadata.values()) {
+    if (!orgSupportsStandalone(item, sources)) orgSet.delete(item.name);
+  }
+  const all = directory?.departments ?? [];
+  const byId = new Map<string, KernelOrgDepartment>();
+  const unavailable = new Map<string, string>();
+  for (const dept of all) {
+    if (supportsDepartments || representedOrgOf(dept, orgSet) !== undefined)
+      byId.set(dept.department_id, dept);
+    else unavailable.set(dept.department_id, dept.department_name);
+  }
   const children: OrgDepartmentChildren = new Map();
   const representedOrgs = new Set<string>();
 
-  for (const dept of departments) {
+  for (const dept of byId.values()) {
     if (dept.represents_org && orgSet.has(dept.represents_org)) {
       representedOrgs.add(dept.represents_org);
     }
@@ -35,14 +60,35 @@ export function buildOrgDirectoryModel(
     else children.set(parentId, [dept]);
   }
 
-  const standaloneOrgs = organizations.filter((org) => !representedOrgs.has(org));
+  const groups = new Map<string, string[]>();
+  const fallback = representedOrgs.size > 0 ? "其他组织" : "组织";
+  for (const org of orgSet) {
+    if (representedOrgs.has(org)) continue;
+    const label = metadata.get(org)?.label ?? fallback;
+    const names = groups.get(label);
+    if (names) names.push(org);
+    else groups.set(label, [org]);
+  }
   return {
     byId,
     children,
     orgSet,
-    representedOrgs,
-    standaloneOrgs,
+    standaloneGroups: Array.from(groups, ([label, names]) => ({ label, names })),
+    supportsDepartments,
     hasUnifiedOrgNodes: representedOrgs.size > 0,
+    selectedItem(field, id, labels) {
+      if (!directory)
+        return { label: field === "department_ids" ? ((labels && own(labels, id)) ?? id) : id };
+      if (field === "organizations") {
+        if (orgSet.has(id)) return { label: id };
+        return { label: id, note: metadata.has(id) ? "当前范围不适用" : "不在当前目录" };
+      }
+      const dept = byId.get(id);
+      const label =
+        (labels && own(labels, id)) ?? dept?.department_name ?? unavailable.get(id) ?? id;
+      if (!dept) return { label, note: unavailable.has(id) ? "当前范围不适用" : "历史范围" };
+      return representedOrgOf(dept, orgSet) ? { label, note: "历史部门项" } : { label };
+    },
   };
 }
 
@@ -63,15 +109,6 @@ export function isNodeExplicitlySelected(
 ): boolean {
   const rep = representedOrgOf(dept, orgSet);
   return rep !== undefined ? selectedOrgs.has(rep) : selectedDepts.has(dept.department_id);
-}
-
-/** Whether a node representing an org is still held in legacy `department_ids`. */
-export function isLegacyRepresentedDeptSelected(
-  dept: KernelOrgDepartment,
-  selectedDepts: ReadonlySet<string>,
-  orgSet: ReadonlySet<string>,
-): boolean {
-  return representedOrgOf(dept, orgSet) !== undefined && selectedDepts.has(dept.department_id);
 }
 
 /** Whether any visible ancestor along `parent_id` is canonically selected. */

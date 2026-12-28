@@ -158,11 +158,6 @@ test("catalog search expands term references, inspect is selective and lookup re
         { column: "employee_name" },
         { column: "perf_rating" },
         { column: "dept_path", sources: ["pulse"] },
-        {
-          column: "department_id",
-          sources: ["staff"],
-          org_scope: [{ kind: "scoped", organizations: ["Org B"] }],
-        },
       ],
     });
     assert.deepEqual(lookup.orgs?.organizations, ["Org A"]);
@@ -171,6 +166,18 @@ test("catalog search expands term references, inspect is selective and lookup re
     assert.deepEqual(values[1]?.values, ["Org A"]);
     assert.match(values[2]?.note ?? "", /catalog/);
     assert.ok(values.slice(2).every((d) => !d.values.length));
+    await assert.rejects(
+      service.catalog.lookupEntities(analystA, {
+        dimensions: [
+          {
+            column: "department_id",
+            sources: ["staff"],
+            org_scope: [{ kind: "scoped", organizations: ["Org B"] }],
+          },
+        ],
+      }),
+      /未知组织「Org B」/,
+    );
     const { found: d } = await service.catalog.lookupEntities(admin, {
       dimensions: [{ column: "department_id", sources: ["staff"] }],
     });

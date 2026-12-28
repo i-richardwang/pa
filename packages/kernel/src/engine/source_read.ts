@@ -10,6 +10,7 @@ import {
   implicitSourceGrain,
   isPersonIdentity,
   orgColumns,
+  orgScopeLevel,
   structuralColumns,
   type SourceSpec,
 } from "./catalog.ts";
@@ -171,7 +172,7 @@ const deptScoped = (clause: OrgClause) => clause.dept_ids.length > 0;
 export function rlsFor(viewer: ViewerContext, source: SourceSpec): RlsPlan {
   if (!source.org_scope) return { kind: "none" };
   if (!viewer.org_clauses.length) return { kind: "all" };
-  const byDept = !!source.org_scope.dept_path_column;
+  const byDept = orgScopeLevel(source) === "department";
   return {
     kind: "scoped",
     clauses: viewer.org_clauses.map((c) => ({ orgs: c.orgs, dept_ids: byDept ? c.dept_ids : [] })),

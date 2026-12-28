@@ -1,5 +1,5 @@
 import type { CardHierarchy } from "../protocol/card.ts";
-import type { OrgScope } from "../protocol/org.ts";
+import type { OrgScope, OrgScopeLevel } from "../protocol/org.ts";
 import { isCategorical, type ValueUnit } from "../protocol/schema_primitives.ts";
 import {
   own,
@@ -9,7 +9,7 @@ import {
   type SourceRole,
   type TimeGrain,
 } from "../protocol/types.ts";
-import { structuralColumns, type Catalog } from "./catalog.ts";
+import { orgScopeLevel, structuralColumns, type Catalog } from "./catalog.ts";
 import { projectHierarchies, projectHierarchyLevels } from "./controls.ts";
 import { formatExpr } from "./expr_parser.ts";
 import { safeSliceDimensions } from "./instructions.ts";
@@ -42,6 +42,7 @@ export interface VisibleSourceProjection {
   time_grain: TimeGrain;
   default_predicate?: string;
   org_context?: string;
+  org_scope_level?: OrgScopeLevel;
   org_hierarchy?: string[];
   hierarchies?: CardHierarchy[];
   k_anonymity?: number;
@@ -144,7 +145,10 @@ export function projectCatalogForViewer(
       ...(source.default_predicate && {
         default_predicate: formatExpr(source.default_predicate),
       }),
-      ...(source.org_scope && { org_context: source.org_scope.context_label }),
+      ...(source.org_scope && {
+        org_context: source.org_scope.context_label,
+        org_scope_level: orgScopeLevel(source),
+      }),
       ...(orgHierarchy !== undefined && { org_hierarchy: orgHierarchy }),
       ...(sourceHierarchies.length > 0 && { hierarchies: sourceHierarchies }),
       ...(p.k_anonymity > 0 && { k_anonymity: p.k_anonymity }),

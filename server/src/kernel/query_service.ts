@@ -20,6 +20,8 @@ import {
   type ExecutionMeta,
   executeUnit,
   filterSourceIds,
+  graphOrgSources,
+  orgScopeSources,
   isSyntheticViewId,
   type KernelDiagnostic,
   KernelError,
@@ -41,6 +43,8 @@ import {
   escapeCsvFormula,
   MAX_DIMENSION_CANDIDATES,
   normalizePresentation,
+  orgScopeIssue,
+  type OrgScopeSource,
   own,
   resolvePresentation,
   samePresentation,
@@ -126,6 +130,25 @@ function paramsFrom(raw: unknown): Record<string, unknown> | undefined {
   return value as Record<string, unknown>;
 }
 
+function scopeDiagnostic(
+  ctx: RequestContext,
+  clauses: NonNullable<ViewSpec["org_scope"]>,
+  sources: readonly OrgScopeSource[],
+) {
+  const directory = ctx.orgDirectory();
+  for (const clause of clauses) {
+    const issue = orgScopeIssue(clause, sources, directory);
+    if (issue)
+      return diagnostic(
+        "PARAM_INVALID",
+        "org_scope",
+        issue,
+        "请选择适用于所有指标的组织范围，或分别查询",
+        "ask_user",
+      );
+  }
+}
+
 function accessedSourcesOf(checked: CheckedGraph): string[] {
   return Object.keys(checked.accessed_sources).sort();
 }
@@ -169,6 +192,9 @@ interface ArtifactRunOptions {
   org_scope?: ViewSpec["org_scope"];
   compare_to?: "yoy" | "mom";
 }
+
+/** A card probe repeats the run's recorded scope, including selections no longer offered. */
+type CandidateScope = ViewScope & { replay?: true };
 
 type ParsedQuery = z.output<typeof queryInput>;
 
@@ -408,13 +434,10 @@ export class QueryExecutionService {
     };
     // Held to the directory once the asked view is on record, so a refusal is audited as asked.
     const authoring = () => {
-      this.authored(ctx, effectiveInput.org_scope);
-      if (
-        effectiveInput.compare_to &&
-        typeof effectiveInput.compare_to === "object" &&
-        "org_scope" in effectiveInput.compare_to
-      )
-        this.authored(ctx, effectiveInput.compare_to.org_scope);
+      const { org_scope, compare_to } = intent.input;
+      this.authored(ctx, org_scope);
+      if (compare_to && typeof compare_to === "object" && "org_scope" in compare_to)
+        this.authored(ctx, compare_to.org_scope);
     };
     const { runtime, served, refused } = this.runtime(principal, envelope, resolve, authoring);
     try {
@@ -504,8 +527,10 @@ export class QueryExecutionService {
         this.audit.probing(envelope, { kind: "view", view: askedRequest(ctx, view) });
         authoring?.();
       },
-      execute: async (ctx, composed) => {
-        const { value, audit } = await this.executeCard(principal, ctx, composed, envelope);
+      execute: async (ctx, composed, activeScope) => {
+        const { value, audit } = await this.executeCard(principal, ctx, composed, envelope, {
+          activeScope,
+        });
         if (value.ok) audits.set(value.payload.run_id, audit);
         else refused = audit;
         return value;
@@ -683,7 +708,7 @@ export class QueryExecutionService {
     ctx: RequestContext,
     composed: ComposedView,
     envelope: ExecutionEnvelope,
-    options?: { internalAttribution?: boolean },
+    options?: { internalAttribution?: boolean; activeScope?: ViewSpec["org_scope"] },
   ): Promise<Audited<CardResult>> {
     const { catalog, manifest } = ctx.pkg;
     const { unit, view_spec } = composed;
@@ -714,6 +739,10 @@ export class QueryExecutionService {
     const check = typeCheckAnalysis(frame);
     if (!check.ok) return rejected(check.diagnostics, unitAudit);
     const { checked } = check;
+    if (options?.activeScope?.length) {
+      const issue = scopeDiagnostic(ctx, options.activeScope, graphOrgSources([checked]));
+      if (issue) return rejected([issue], unitAudit);
+    }
     const sources = accessedSourcesOf(checked);
     const served = (payload: CrystalBoxPayload): Audited<CardResult> => {
       this.audit.recordAccessedSources(envelope, sources);
@@ -913,7 +942,9 @@ export class QueryExecutionService {
         const ref = view.metrics[0]!;
         const parent =
           view.metrics.length === 1 ? requireMetric(ctx, ref.unit_id, ref.version) : composed.unit;
-        const executed = await this.executeCard(principal, ctx, composed, envelope);
+        const executed = await this.executeCard(principal, ctx, composed, envelope, {
+          activeScope: view.org_scope,
+        });
         if (!executed.value.ok)
           throw kernelErrors.diagnostics(
             "按你的权限，官方指标在这个范围里算不出结果",
@@ -1104,7 +1135,7 @@ export class QueryExecutionService {
     );
     if (!composed) this.audit.probing(envelope, { kind: "view", view: askedRequest(runCtx, view) });
     const card = composed
-      ? await this.replayedCard(principal, runCtx, composed, options.compare_to, envelope)
+      ? await this.replayedCard(principal, runCtx, composed, options, envelope)
       : rejected(diagnostics);
     return { ...card, value: { ...card.value, resolved_pins } };
   }
@@ -1113,10 +1144,11 @@ export class QueryExecutionService {
     principal: Principal,
     ctx: RequestContext,
     composed: ComposedView,
-    compareTo: ArtifactRunOptions["compare_to"],
+    { compare_to: compareTo, org_scope: activeScope }: ArtifactRunOptions,
     envelope: ExecutionEnvelope,
   ): Promise<Audited<CardResult>> {
-    const execute = (view: ComposedView) => this.executeCard(principal, ctx, view, envelope);
+    const execute = (view: ComposedView) =>
+      this.executeCard(principal, ctx, view, envelope, { activeScope });
     const business = composed.view_spec.compare_to ?? compareTo;
     if (compareTo && !composed.view_spec.compare_to)
       composed = { ...composed, view_spec: { ...composed.view_spec, compare_to: compareTo } };
@@ -1322,18 +1354,25 @@ export class QueryExecutionService {
         composed.columns,
         column,
       );
-      return this.probed(live, run.view_spec, sources, column, envelope);
+      return this.probed(
+        live,
+        { org_scope: run.view_spec.org_scope, replay: true },
+        sources,
+        column,
+        envelope,
+      );
     });
   }
 
   /** `dimensionValues` as an action of its own, recorded with the column it probed. */
   private async probed(
     ctx: RequestContext,
-    { org_scope }: ViewScope,
+    scope: CandidateScope,
     sources: readonly string[],
     column: string,
     envelope: ExecutionEnvelope,
   ): Promise<Audited<DimensionValues>> {
+    const { org_scope } = scope;
     const request: AuditRequest = {
       kind: "dimension_values",
       column,
@@ -1342,7 +1381,7 @@ export class QueryExecutionService {
     };
     this.audit.probing(envelope, request);
     const accessed = new Set<string>();
-    const all = await this.dimensionValues(ctx, { org_scope }, sources, column, envelope, accessed);
+    const all = await this.dimensionValues(ctx, scope, sources, column, envelope, accessed);
     const values = all.slice(0, MAX_DIMENSION_CANDIDATES);
     return {
       value: { column, values, truncated: all.length > values.length },
@@ -1356,12 +1395,13 @@ export class QueryExecutionService {
    */
   async dimensionValues(
     ctx: RequestContext,
-    scope: ViewScope,
+    scope: CandidateScope,
     sourceIds: readonly string[],
     column: string,
     envelope: ExecutionEnvelope,
     accessed?: Set<string>,
   ): Promise<Scalar[]> {
+    if (!scope.replay) this.authored(ctx, scope.org_scope);
     const viewer = ctx.analysisFor(scope);
     const { catalog, manifest } = ctx.pkg;
     const projected = new Map(ctx.projectCatalog().sources.map((s) => [s.id, s]));
@@ -1374,6 +1414,14 @@ export class QueryExecutionService {
       return [{ spec, vis, col }];
     });
     if (!eligible.length) return [];
+    if (!scope.replay && scope.org_scope?.length) {
+      const issue = scopeDiagnostic(
+        ctx,
+        scope.org_scope,
+        orgScopeSources(eligible.map(({ spec }) => spec)),
+      );
+      if (issue) throw new KernelError([issue]);
+    }
     const closedDomain = commonClosedDomain(eligible.map(({ col }) => col.ordered_values));
     if (closedDomain && !closedDomain.length) return [];
     if (

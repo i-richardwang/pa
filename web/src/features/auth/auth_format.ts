@@ -1,4 +1,3 @@
-import type { KernelOrgDirectoryView, OrgScope } from "@pa/kernel/protocol";
 import { authErrorMessage, authStatusMessage } from "@pa/server/console-protocol";
 import { parseAppErrorPayload } from "#/lib/errors";
 
@@ -79,31 +78,6 @@ export function parseOAuthConsentParams(searchStr: string): ParsedOAuthConsentPa
     userInfoClaims,
     isSigned: Boolean(oauthQuery && clientId && sig),
   };
-}
-
-type OrgScopeSummary =
-  | { kind: "all"; label: string }
-  | { kind: "empty"; label: string }
-  | { kind: "scoped"; organizations: string[]; departments: string[] };
-
-export function summarizeOrgScope(
-  scope: OrgScope,
-  directory?: KernelOrgDirectoryView,
-): OrgScopeSummary {
-  if (scope.kind === "all") {
-    return { kind: "all", label: "全部组织" };
-  }
-  const organizations = scope.organizations ?? [];
-  const departmentNameById = new Map(
-    (directory?.departments ?? []).map((dept) => [dept.department_id, dept.department_name]),
-  );
-  const departments = (scope.department_ids ?? []).map(
-    (deptId) => departmentNameById.get(deptId) ?? deptId,
-  );
-  if (organizations.length === 0 && departments.length === 0) {
-    return { kind: "empty", label: "未开通，请联系管理员" };
-  }
-  return { kind: "scoped", organizations, departments };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

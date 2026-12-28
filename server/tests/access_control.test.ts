@@ -509,11 +509,14 @@ test("1. zero-pack admin can administer accounts, packs, terms and audits, but s
       email: "member@pa.test",
       password: randomBytes(18).toString("base64url"),
       role: "user",
-      orgScope: { kind: "scoped", organizations: ["研发部"] },
+      orgScope: { kind: "scoped", organizations: ["研发部"], department_ids: ["D11"] },
       packIds: [pack.id],
     });
     assert.deepEqual(createdUser.packIds, [pack.id]);
-    assert.equal((await services.users.list(zeroAdmin)).total, 1);
+    const page = await services.users.list(zeroAdmin);
+    assert.equal(page.total, 1);
+    assert.deepEqual(page.departmentLabels, { D11: "数据组" });
+    assert.equal((await services.users.list(zeroAdmin, { page: 2 })).departmentLabels, undefined);
     const term = services.terms.create(zeroAdmin, {
       name: "在职人数",
       definition: "月末在职人数",

@@ -626,7 +626,8 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
     defineTool({
       name: "lookup",
       title: "查找组织与筛选值",
-      description: "在账号授权范围内查找组织、部门和合法筛选值，可用 search 过滤。",
+      description:
+        "在账号授权范围内查找组织、部门和合法筛选值。orgs.sources 限定共同适用的数据源，parent 只查直属下级。standalone 列出 organizations 中有分类或适用范围说明的独立项。",
       visibility: "model",
       inputSchema: lookupInput,
       outputSchema: z.looseObject({}),

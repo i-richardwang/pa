@@ -1,3 +1,4 @@
+import type { OrgScope } from "@pa/kernel/protocol";
 import type { BoardLayout, Role, WorkspaceSource } from "@pa/server/console-protocol";
 
 export const ROLE_LABELS: Record<Role, string> = {
@@ -27,3 +28,20 @@ export const PRIVACY_TIER_LABELS: Record<WorkspaceSource["privacy_tier"], string
   governed_business: "标准",
   strict_anonymous: "强匿名",
 };
+
+export function summarizeUserOrgScope(
+  scope: OrgScope,
+  departmentNameById: ReadonlyMap<string, string>,
+): { kind: "all" | "scoped" | "empty"; text: string } {
+  if (scope.kind === "all") {
+    return { kind: "all", text: "全部组织" };
+  }
+  const labels = [
+    ...(scope.organizations ?? []),
+    ...(scope.department_ids ?? []).map((id) => departmentNameById.get(id) ?? id),
+  ];
+  if (labels.length === 0) {
+    return { kind: "empty", text: "未授权" };
+  }
+  return { kind: "scoped", text: labels.join("、") };
+}
