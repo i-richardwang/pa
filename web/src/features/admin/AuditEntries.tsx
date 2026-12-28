@@ -66,7 +66,7 @@ export function AuditEntries({
     return <EmptyPanel text={filtered ? "没有符合条件的记录" : "这段时间没有记录"} />;
   return (
     <>
-      <ListTable className="table-fixed">
+      <ListTable stack="record" className="table-fixed">
         <TableHeader>
           <TableRow>
             <TableHead className="w-24 @xl/admin:w-32">时间</TableHead>
@@ -148,7 +148,7 @@ function EntryRow({
     <OpenRow className={nested ? "bg-trough hover:bg-hover" : undefined} onOpen={onOpen}>
       <TableCell
         className={cn(
-          "text-secondary text-caption tabular-nums whitespace-normal",
+          "text-secondary text-caption tabular-nums whitespace-normal @max-md/admin:text-xs",
           nested && "bg-selected/30 @xl/admin:pl-5",
         )}
       >
@@ -156,7 +156,7 @@ function EntryRow({
           formatClockSeconds(entry.created_at)
         ) : (
           <>
-            <TimeText className="text-pretty" value={entry.created_at} />
+            <TimeText className="shrink-0 text-pretty" value={entry.created_at} />
             <span className="block truncate text-xs @3xl/admin:hidden">
               {auditMemberLabel(entry)}
             </span>
@@ -196,7 +196,7 @@ function EntryRow({
         {subject ? (
           <span
             className={cn(
-              "block truncate text-secondary text-xs @3xl/admin:hidden",
+              "block wrap-anywhere whitespace-normal text-secondary text-caption @3xl/admin:hidden",
               nested && "pl-3",
             )}
           >

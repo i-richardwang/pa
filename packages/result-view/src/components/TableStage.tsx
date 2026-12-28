@@ -183,8 +183,8 @@ export function TableStage({
         aria-label="结果表格"
         className={`@container pa-focus ${scrollPane(fill)}`}
       >
-        <div className="w-max min-w-full">
-          <table className="w-full border-separate border-spacing-0 text-xs leading-5 tabular-nums">
+        <div className="grid w-max min-w-full">
+          <table className="col-start-1 row-start-1 w-full border-separate border-spacing-0 text-xs leading-5 tabular-nums">
             <thead className="sticky top-0 z-20 bg-surface-primary">
               {compared && (
                 <tr>

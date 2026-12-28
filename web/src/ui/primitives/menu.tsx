@@ -1,11 +1,18 @@
 import { Menu as MenuPrimitive } from "@base-ui/react/menu";
+import { useMediaQuery } from "@base-ui/react/unstable-use-media-query";
 import { CheckIcon } from "lucide-react";
 import type * as React from "react";
 import { cn } from "#/lib/cn";
-import { MenuRows } from "./magpie/components/ui/index";
+import { MenuItem, MenuRows, Tooltip } from "./magpie/components/ui/index";
 import { POPUP_WIDTH, type PopupWidth } from "./surface";
 
-export { MenuItem } from "./magpie/components/ui/index";
+export { MenuItem };
+
+/** A menu fallback for actions hidden by pointer-coarse. Do not leave a hidden item in the focus order. */
+export function TouchMenuItem(props: React.ComponentProps<typeof MenuItem>) {
+  const touch = useMediaQuery("(pointer: coarse)", { noSsr: true });
+  return touch ? <MenuItem {...props} /> : null;
+}
 
 export const Menu: typeof MenuPrimitive.Root = MenuPrimitive.Root;
 
@@ -82,5 +89,62 @@ export function MenuChoice({
         <CheckIcon aria-hidden className="size-4" />
       </MenuPrimitive.RadioItemIndicator>
     </MenuPrimitive.RadioItem>
+  );
+}
+
+/** One row of mutually exclusive menu items. Keep them in the menu's focus and Escape handling. */
+export function MenuIconChoices<T extends string>({
+  label,
+  value,
+  options,
+  onValueChange,
+}: {
+  label: string;
+  value: T;
+  options: readonly { value: T; label: string; icon: React.ReactElement }[];
+  onValueChange: (value: T) => void;
+}) {
+  return (
+    <div className="flex min-h-10 items-center justify-between gap-5 pl-3 pr-2 text-caption pointer-coarse:min-h-12">
+      <span aria-hidden>{label}</span>
+      <div className="cromma-track cromma-track-md self-center">
+        <MenuPrimitive.RadioGroup
+          aria-label={label}
+          className="cromma-track-row"
+          onKeyDown={(event) => {
+            if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+            const items = Array.from(
+              event.currentTarget.querySelectorAll<HTMLElement>('[role="menuitemradio"]'),
+            );
+            if (!(event.target instanceof HTMLElement)) return;
+            const index = items.indexOf(event.target);
+            if (index < 0) return;
+            event.preventDefault();
+            event.stopPropagation();
+            const step = event.key === "ArrowRight" ? 1 : -1;
+            items[(index + step + items.length) % items.length]?.focus();
+          }}
+          value={value}
+          onValueChange={(next) => {
+            const option = options.find((item) => item.value === next);
+            if (option) onValueChange(option.value);
+          }}
+        >
+          {options.map((option) => (
+            <Tooltip key={option.value} content={option.label}>
+              <MenuPrimitive.RadioItem
+                aria-label={option.label}
+                label={option.label}
+                value={option.value}
+                closeOnClick={false}
+                className="cromma-track-item h-7 w-9 shrink-0 px-0 text-ink-2 data-checked:text-ink data-highlighted:text-ink focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-focus pointer-coarse:h-9 pointer-coarse:w-10 [&_svg]:size-4"
+              >
+                {option.icon}
+              </MenuPrimitive.RadioItem>
+            </Tooltip>
+          ))}
+        </MenuPrimitive.RadioGroup>
+      </div>
+    </div>
   );
 }

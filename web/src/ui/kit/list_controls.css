@@ -46,7 +46,6 @@
 
 [data-slot="catalog-tools"] {
   [data-slot="list-search"] { flex: 1; min-width: 0; }
-  .cromma-search { border-radius: 999px; corner-shape: round; }
   .cromma-icon-button-md { --cromma-button-square: 36px; }
 }
 
@@ -105,4 +104,25 @@
 }
 @media (pointer: coarse) {
   [data-slot="list-tool-group"] :is(.cromma-trigger-control, .cromma-button) { min-height: 36px; }
+}
+
+/* Keep short panel tabs visible together before falling back to a scrolling track. */
+[data-tabs="panel"] { container: panel-tabs / inline-size; }
+
+@container panel-tabs (width < 21rem) {
+  [data-tabs="panel"] .cromma-track-views {
+    --cromma-track-item-pad: clamp(3px, 12.5cqi - 28px, 10px);
+    font-size: var(--text-caption);
+  }
+}
+
+@media (pointer: coarse) {
+  [data-tabs="panel"] .cromma-track-views { --cromma-track-item-height: 32px; }
+}
+
+[data-frame="rows"] .cromma-row-target:is(:disabled, [aria-disabled="true"]) {
+  pointer-events: none;
+}
+[data-frame="rows"] .cromma-row:has([aria-busy="true"]) {
+  background: var(--color-trough);
 }

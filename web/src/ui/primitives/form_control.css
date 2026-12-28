@@ -1,0 +1,48 @@
+/* Form entries share one edge and inset. Search, pagination and unframed editors keep their own geometry. */
+.pa-form-entry,
+.cromma-field .cromma-trigger-md > .cromma-trigger-control {
+  border-radius: var(--radius-xl);
+  corner-shape: squircle;
+  &:where(:not([data-disabled])) {
+    border-color: var(--color-hairline);
+    color: var(--color-ink);
+    background: var(--color-field);
+    box-shadow: none;
+  }
+}
+
+.pa-form-entry {
+  padding-inline: 12px;
+  &:not(.cromma-textarea) { height: 36px; }
+  &.cromma-textarea { padding-block: 8px; }
+  &.cromma-password-input { padding-inline-end: 4px; }
+  & .cromma-password-input-toggle {
+    width: 28px;
+    height: 28px;
+    & > svg { width: 16px; height: 16px; }
+    @media (pointer: coarse) { &::before { inset: -7px -4px; } }
+  }
+}
+
+.pa-form-entry:is(:focus, :has(.cromma-input-control:focus)),
+.cromma-field .cromma-trigger-md > .cromma-trigger-control:is(:focus-visible, [data-popup-open]) {
+  border-color: var(--pa-field-error, var(--color-focus));
+  box-shadow: 0 0 0 2px var(--color-hairline);
+}
+
+.cromma-field .cromma-trigger-md > .cromma-trigger-control:hover:not([data-disabled]) {
+  border-color: var(--pa-field-error, var(--color-focus));
+}
+
+.pa-form-entry:is([data-invalid], [aria-invalid="true"], :has([data-invalid], [aria-invalid="true"])),
+.cromma-field .cromma-trigger-md > .cromma-trigger-control[data-invalid] {
+  --pa-field-error: var(--color-danger);
+  border-color: var(--pa-field-error);
+  &:focus-within { box-shadow: 0 0 0 2px var(--ruby-surface); }
+}
+
+@media (pointer: coarse) {
+  .pa-form-entry:not(.cromma-textarea) { height: 40px; }
+  .pa-form-entry { font-size: 16px; }
+  .cromma-field .cromma-trigger-md { --cromma-trigger-md: 40px; }
+}

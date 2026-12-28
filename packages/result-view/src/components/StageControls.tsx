@@ -199,7 +199,7 @@ export function StageSwitches({
           <span
             data-mode={mode}
             data-form={visual.form}
-            className={compact ? "" : "@max-xs:hidden"}
+            className={compact ? "" : "inline-flex @max-xs:hidden"}
           >
             <Current />
           </span>

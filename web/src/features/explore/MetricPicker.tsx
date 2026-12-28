@@ -3,6 +3,7 @@ import { XIcon } from "lucide-react";
 import { type ReactElement, type ReactNode, useMemo } from "react";
 import { certifiedUnitsQueryOptions, personalMetricsQueryOptions } from "#/queries";
 import { filterMetrics, groupByDomain } from "#/shared/catalog";
+import { CatalogChoice } from "#/shared/CatalogChoice";
 import { ALL_DOMAINS, useDomainPicker } from "#/shared/domain_picker";
 import { LoadFailure } from "#/shared/LoadFailure";
 import {
@@ -38,35 +39,6 @@ interface CatalogProps {
   state: CatalogState;
   onState: (state: CatalogState) => void;
   onOpen: (target: ExploreTarget) => void;
-}
-
-function Entry({
-  title,
-  description,
-  control,
-  onOpen,
-}: {
-  title: string;
-  description?: string;
-  control?: ReactNode;
-  onOpen: () => void;
-}): ReactElement {
-  return (
-    <Magpie.Row control={control} inline>
-      <div className="flex min-w-0 items-center gap-3">
-        <div className="min-w-0 flex-1">
-          <Magpie.RowButton onClick={onOpen} title={description}>
-            <span className="font-medium">{title}</span>
-          </Magpie.RowButton>
-          {description && description !== title ? (
-            <p className="mt-0.5 line-clamp-2 text-caption text-ink-2 pointer-coarse:line-clamp-none">
-              {description}
-            </p>
-          ) : null}
-        </div>
-      </div>
-    </Magpie.Row>
-  );
 }
 
 function EntryList({ children }: { children: ReactNode }): ReactElement {
@@ -181,22 +153,27 @@ function Catalog({ state, onState, onOpen }: CatalogProps): ReactElement {
                   </h3>
                 )}
                 <EntryList>
-                  {group.items.map(({ id, title, description }) => (
-                    <Entry
-                      description={description}
-                      key={id}
-                      control={
-                        <Checkbox
-                          aria-label={`勾选组合指标 ${title}`}
-                          checked={selected.includes(id)}
-                          disabled={selected.length >= MAX_METRICS && !selected.includes(id)}
-                          onCheckedChange={() => toggle(id)}
-                        />
-                      }
-                      onOpen={() => (selected.length ? toggle(id) : onOpen({ kind: "unit", id }))}
-                      title={title}
-                    />
-                  ))}
+                  {group.items.map(({ id, title, description }) => {
+                    const checked = selected.includes(id);
+                    const disabled = selected.length >= MAX_METRICS && !checked;
+                    return (
+                      <CatalogChoice
+                        disabled={disabled}
+                        description={description}
+                        key={id}
+                        control={
+                          <Checkbox
+                            aria-label={`勾选组合指标 ${title}`}
+                            checked={checked}
+                            disabled={disabled}
+                            onCheckedChange={() => toggle(id)}
+                          />
+                        }
+                        onPick={() => (selected.length ? toggle(id) : onOpen({ kind: "unit", id }))}
+                        title={title}
+                      />
+                    );
+                  })}
                 </EntryList>
               </section>
             ))}
@@ -230,7 +207,7 @@ function Catalog({ state, onState, onOpen }: CatalogProps): ReactElement {
               </li>
             ))}
           </ul>
-          <div className="flex flex-wrap items-center justify-end gap-1">
+          <div className="flex items-center justify-end gap-1">
             {selected.length === MAX_METRICS ? (
               <span className="mr-auto text-micro text-ink-2" role="status">
                 已达上限

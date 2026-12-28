@@ -74,6 +74,11 @@ export function ViewsTab({
                   key={view.id}
                   onOpen={() => open(view.id)}
                   title={view.title}
+                  mark={
+                    <span className="ml-auto shrink-0 text-secondary text-xs tabular-nums @3xl/catalog:hidden">
+                      {view.metrics.length} 项指标
+                    </span>
+                  }
                 >
                   <TextCell className={WIDE_ONLY}>{view.metrics.length} 项</TextCell>
                   <DomainCell domain={view.domain} />

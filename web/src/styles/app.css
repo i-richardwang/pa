@@ -4,6 +4,7 @@
 @import "../ui/primitives/magpie/styles/contract/roles.css";
 @import "../ui/primitives/magpie/styles/cromma/index.css";
 @import "@pa/result-view/tokens.css";
+@import "../ui/primitives/form_control.css" layer(components);
 @import "../ui/primitives/table.css";
 @import "../ui/primitives/radio.css";
 @import "../ui/kit/search_input.css";
@@ -72,18 +73,6 @@
   scrollbar-width: none;
   &::-webkit-scrollbar {
     display: none;
-  }
-}
-
-/* 未通过校验的输入控件：红框压过悬停与聚焦的边框，聚焦时光晕同为红色 */
-@utility pa-invalid-within {
-  &:has([aria-invalid="true"], [aria-invalid="true"]:focus-visible) {
-    border-color: var(--ruby-base) !important;
-  }
-  &:has([aria-invalid="true"]:focus-visible) {
-    box-shadow:
-      0 0 0 0.5px var(--ruby-base),
-      0 0 0 3px var(--ruby-surface);
   }
 }
 

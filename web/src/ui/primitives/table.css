@@ -72,6 +72,27 @@
       padding-inline: 0 12px;
     }
     & td span.truncate { white-space: normal; overflow-wrap: anywhere; }
+
+    /* Records put the outcome beside the action and the timestamp below both. */
+    &[data-stack="record"] {
+      & tbody tr {
+        grid-template-columns: minmax(0, 1fr) fit-content(35%);
+        align-items: baseline;
+        row-gap: 2px;
+      }
+      & tbody tr td:first-child {
+        grid-row: 2;
+        grid-column: 1 / -1;
+        display: flex;
+        gap: 8px;
+        padding-inline-end: 12px;
+      }
+      & tbody tr td:last-child {
+        grid-row: 1;
+        text-align: right;
+        overflow-wrap: anywhere;
+      }
+    }
   }
 }
 
