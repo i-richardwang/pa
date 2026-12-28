@@ -2,6 +2,8 @@ import { createHash, randomUUID } from "node:crypto";
 import {
   type AnalysisUnit,
   ATTRIBUTION_ID_PREFIX,
+  type AttributionFindings,
+  AttributionFindingsSchema,
   diagnostic,
   KernelError,
   isAttributionId,
@@ -28,7 +30,6 @@ import type {
 import { type SqliteDatabase, transaction } from "../storage/sqlite.ts";
 import { kernelErrors } from "./errors.ts";
 import type {
-  AttributionFindings,
   AttributionMember,
   AttributionRecord,
   KernelArtifactRecord,
@@ -186,13 +187,10 @@ const ValuesShape = z
     drillable_dimensions: z.array(z.string()).optional(),
   } satisfies Record<keyof RunValues | "drillable_dimensions", z.ZodType>)
   .transform(({ drillable_dimensions: _legacy, ...values }) => values);
-/** As much of stored findings as opening them takes; the rest is checked with the whole payload. */
-const FindingsShape = z.looseObject({
-  base_run_id: z.string().min(1),
-  measure: z.looseObject({ key: z.string().min(1) }),
-  measures: z.array(z.looseObject({ key: z.string().min(1) })),
-  dimensions: z.array(z.looseObject({ key: z.string().min(1) })),
-  unexplored: z.array(z.looseObject({ key: z.string().min(1) })),
+const ATTRIBUTION_FORMAT_VERSION = 2;
+const FindingsShape = z.strictObject({
+  format_version: z.literal(ATTRIBUTION_FORMAT_VERSION),
+  findings: AttributionFindingsSchema,
 });
 
 /** Decodes stored run-local unit definitions; returns undefined when absent or empty. */
@@ -521,7 +519,12 @@ export class KernelStore {
     findings: AttributionFindings,
     members: readonly AttributionMember[],
   ): string {
-    const json = canonical(findings);
+    const json = canonical({ format_version: ATTRIBUTION_FORMAT_VERSION, findings });
+    const compare = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+    const unique = new Map(members.map((m) => [JSON.stringify([m.dimension, m.run_id]), m]));
+    const ordered = [...unique.values()].sort(
+      (a, b) => compare(a.dimension ?? "", b.dimension ?? "") || compare(a.run_id, b.run_id),
+    );
     return transaction(this.db, () => {
       const row = this.db
         .prepare(
@@ -535,7 +538,7 @@ export class KernelStore {
           findings.measure.key,
           json,
           createHash("sha256")
-            .update(canonical([findings, members]))
+            .update(canonical([json, ordered]))
             .digest("hex"),
           this.now().toISOString(),
         ) as Row;
@@ -543,7 +546,7 @@ export class KernelStore {
       const member = this.db.prepare(
         "INSERT OR IGNORE INTO kernel_attribution_run(attribution_id, dimension, run_id) VALUES (?, ?, ?)",
       );
-      for (const { dimension, run_id } of members) member.run(id, dimension, run_id);
+      for (const { dimension, run_id } of ordered) member.run(id, dimension, run_id);
       return id;
     });
   }
@@ -556,12 +559,13 @@ export class KernelStore {
       )
       .get(id, principal.userId, this.now().toISOString()) as Row | undefined | null;
     if (!row) throw kernelErrors.notFound("归因结果不存在或已过期，请重新拆解");
-    const findings = stored(FindingsShape, row.attribution_json, `attribution ${id}`);
+    const parsed = FindingsShape.safeParse(JSON.parse(String(row.attribution_json)));
+    if (!parsed.success) throw kernelErrors.notFound("归因结果已过期，请重新拆解");
     const members = this.db
       .prepare("SELECT dimension, run_id FROM kernel_attribution_run WHERE attribution_id = ?")
       .all(id) as Row[];
     return {
-      findings: findings as unknown as AttributionFindings,
+      findings: parsed.data.findings,
       members: members.map((m) => ({
         dimension: text(m.dimension) ?? null,
         run_id: String(m.run_id),

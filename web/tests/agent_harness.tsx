@@ -125,14 +125,17 @@ export function comparedCardOf(run_id: string): CrystalBoxPayload {
 export const attributionOf = (run_id: string, base_run_id: string): AttributionPayload => ({
   run_id,
   base_run_id,
+  calculation: "各组贡献之和为整体差值。",
   mode: "change",
+  scanned: true,
+  comparison_kind: "time",
   title: `卡片 ${base_run_id} · 归因拆解`,
   trust_badge: "certified",
   publication_version: "v1",
-  measure: { key: "headcount", title: "在职人数", quantity: "stock" },
+  measure: { default_dimension: "org", key: "headcount", title: "在职人数", quantity: "stock" },
   measures: [
-    { key: "headcount", title: "在职人数" },
-    { key: "leave_rate", title: "离职率" },
+    { default_dimension: "org", key: "headcount", title: "在职人数" },
+    { default_dimension: "org", key: "leave_rate", title: "离职率" },
   ],
   current_label: "2026-11",
   reference_label: "2026-10",
@@ -144,25 +147,27 @@ export const attributionOf = (run_id: string, base_run_id: string): AttributionP
       key: "org",
       title: "组织",
       status: "explained",
-      conservation: "additive",
-      signal: { kind: "divergence", value: 8.1 },
+      kind: "additive_change",
+      positive_total: 20,
+      negative_total: 0,
       slices: [
         {
           key: "Org A",
           status: "active",
           current: 1200,
           reference: 1180,
-          delta: 20,
+
           contribution: 20,
           share: 1,
         },
       ],
-      total_slices: 4,
-      truncated: true,
     },
     { key: "job_level", title: "职级", status: "protected", reason: PROTECTED_REASON },
   ],
-  unexplored: [],
+  available_dimensions: [
+    { key: "org", title: "组织" },
+    { key: "job_level", title: "职级" },
+  ],
 });
 
 export const asked = (id: number, content: string): AgentTurnView => ({

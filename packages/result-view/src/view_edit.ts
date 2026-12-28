@@ -538,6 +538,10 @@ export function pruneDrillHistory(
   for (let i = history.length - 1; i >= 0; i--) {
     const entry = history[i]!;
     if (!filters.some((f) => sameViewFilter(f, entry.appliedFilter))) continue;
+    if (entry.kind === "filter") {
+      keptReversed.push(entry);
+      continue;
+    }
     let expected = expectedByHierarchy.get(entry.hierarchyId);
     if (!expected) {
       expected = new Set(groupBy);
@@ -596,6 +600,18 @@ export function drillBackFromHistory(
   const { required, axes } = cardGrouping(payload);
   const groupBy = activeGroupBy(payload);
   const filters = payload.view_spec.filters ?? [];
+  if (entry.kind === "filter") {
+    if (!filters.some((f) => sameViewFilter(f, entry.appliedFilter))) return;
+    return {
+      parent: "原范围",
+      level: columnTitle(entry.appliedFilter.column, dims, payload.columns),
+      value: entry.valueLabel,
+      patch: {
+        require_same_org_scope: true,
+        filters: filters.filter((f) => !sameViewFilter(f, entry.appliedFilter)),
+      },
+    };
+  }
   if (!groupBy.includes(entry.toColumn) || required.includes(entry.toColumn)) return undefined;
   if (axes.includes(entry.fromColumn)) return undefined;
   if (dims && !dims.some((d) => d.key === entry.fromColumn && d.groupable)) return undefined;
@@ -628,14 +644,18 @@ export function allDrillBacks(
   host: Pick<CardHost, "edit" | "hierarchies" | "orgHierarchy" | "dimensions">,
   drillHistory?: readonly DrillHistoryEntry[],
 ): DrillBack[] {
+  if (!host.edit) return [];
+  const history = drillHistory?.length ? pruneDrillHistory(drillHistory, payload) : [];
+  const filter = history.findLast((e) => e.kind === "filter");
+  const back = filter && drillBackFromHistory(payload, host, filter);
+  const backs: DrillBack[] = back ? [back] : [];
+  if (!regroupable(payload)) return backs;
   const hierarchies = effectiveHierarchies(payload, host);
   const dims = host.dimensions ?? payload.controls?.dimensions;
-  if (!host.edit || !hierarchies.length || !regroupable(payload)) return [];
   const { required, axes } = cardGrouping(payload);
   const groupBy = activeGroupBy(payload);
   const filters = payload.view_spec.filters ?? [];
-  const activeHistory = drillHistory?.length ? pruneDrillHistory(drillHistory, payload) : [];
-  const backs: DrillBack[] = [];
+  const activeHistory = history.filter((e) => e.kind !== "filter");
   const usedLevels = new Set<string>();
   for (const { id, levels } of hierarchies) {
     const historyEntry =

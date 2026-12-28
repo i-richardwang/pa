@@ -258,10 +258,9 @@ describe("回答中的卡片", () => {
     expect(shown.getAttribute("aria-label")).toBe("卡片 · 卡片 run_a · 归因拆解");
     expect(shown.textContent).toContain("1,980 → 2,000");
     expect(shown.querySelector('[data-slice="Org A"]')?.textContent).toContain("+20");
-    expect(shown.textContent).toContain("职级：受隐私保护，不可分解");
+    expect(shown.textContent).toContain("职级 · 受保护");
     expect(shown.textContent).toContain("数据已更新");
-    // Shown as it was: neither its measure nor its data can be changed here.
-    expect(shown.querySelector('[aria-label="归因指标"]')).toBeNull();
+    expect(shown.querySelector('[aria-label^="切换拆解维度"]')).not.toBeNull();
     expect(shown.textContent).not.toContain("查看最新结果");
     await press("打开原卡片");
     expect(opened).toEqual(["run_a"]);

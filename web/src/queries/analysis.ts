@@ -290,7 +290,7 @@ export function fetchBaseline(runId: string, signal?: AbortSignal): Promise<Base
 
 /** The attribution of a card's total or of the change it shows, by the caller's own dimensions. */
 export function fetchAttribution(
-  input: { run_id: string; measure?: string },
+  input: { run_id: string; measure?: string; dimensions?: string[] },
   signal?: AbortSignal,
 ): Promise<AttributionPayload> {
   return explainCardFn({ data: input, signal });

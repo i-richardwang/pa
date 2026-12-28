@@ -28,7 +28,7 @@ import {
 } from "lucide-react";
 import { type ReactElement, type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { errorText } from "#/lib/errors";
-import { shownCardQueryOptions, useRerunCardMutation } from "#/queries";
+import { fetchAttribution, shownCardQueryOptions, useRerunCardMutation } from "#/queries";
 import { definitionHost } from "#/shared/definition_host";
 import { ReadingLiveCard, useReadingExport } from "#/shared/ReadingLiveCard";
 import { drillContextLabel, RecordsView } from "#/shared/RecordsSheet";
@@ -348,7 +348,12 @@ function AttributionExhibit({
       footer={stale ? "数据已更新，这里仍是当时的拆解。" : null}
     >
       <div className="px-4 pt-1 pb-3">
-        <AttributionPanel attribution={payload} />
+        <AttributionPanel
+          attribution={payload}
+          explain={(input, signal) =>
+            fetchAttribution({ run_id: payload.base_run_id, ...input }, signal)
+          }
+        />
       </div>
     </ExhibitFrame>
   );

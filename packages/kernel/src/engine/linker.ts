@@ -38,6 +38,7 @@ export interface CallOrigin {
   callee: CalledUnit;
   call_path: string[];
   authored_step: string;
+  authored_unit: AnalysisUnit;
   forwards_group_by?: true;
 }
 
@@ -146,6 +147,7 @@ export function linkCalls(
               callee: called,
               call_path,
               authored_step: n.id,
+              authored_unit: callee,
               ...(n.op === "call" &&
                 n.group_by === "group_by" && { forwards_group_by: true as const }),
             },

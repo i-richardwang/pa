@@ -1562,6 +1562,7 @@ test("不同路径到达同一去重 run_id 时，各自 CardVisit 保持独立�
   const visitB = cardVisit(dedupPayload, pruneDrillHistory(histB, dedupPayload));
   const visitC = cardVisit(dedupPayload);
 
+  assert.ok(visitA.drillPath[0]?.kind !== "filter" && visitB.drillPath[0]?.kind !== "filter");
   assert.deepEqual(visitA.drillPath[0]?.previousColumnFilters, eqFilter);
   assert.deepEqual(visitB.drillPath[0]?.previousColumnFilters, inFilter);
   assert.deepEqual(visitC.drillPath, []);

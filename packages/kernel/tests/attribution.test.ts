@@ -3,12 +3,10 @@ import { after, test } from "node:test";
 import { DuckDBInstance } from "@duckdb/node-api";
 import {
   attributeDimension,
-  type AttributionRun,
   type AttributionSide,
   attributionTotal,
   decompose,
-  extractRatioSpec,
-  rankDimensions,
+  attributionPlan,
   RATIO_PARTS,
   withRatioParts,
 } from "../src/engine/attribution.ts";
@@ -16,16 +14,20 @@ import { defineCatalog, type SourceSpec } from "../src/engine/catalog.ts";
 import { executeUnit } from "../src/engine/executor.ts";
 import { compileHybridUnit } from "../src/engine/hybrid.ts";
 import type { AnalysisUnit } from "../src/engine/ir.ts";
-import { UnitRegistry, unfold } from "../src/engine/lifecycle.ts";
+import { UnitRegistry } from "../src/engine/lifecycle.ts";
 import {
   type AttributionDimension,
+  type AttributionPayload,
   AttributionPayloadSchema,
-  explainable,
+  AttributionFindingsSchema,
+  canExploreAttribution,
   explainableMeasures,
-  intrinsicDimensions,
+  isSameSign,
   PROTECTED_REASON,
+  pinnedDimensions,
 } from "../src/protocol/attribution.ts";
-import type { CrystalBoxPayload, CrystalDimensionOption } from "../src/protocol/card.ts";
+import { attributionInsight } from "../src/protocol/attribution_table.ts";
+import type { CrystalBoxPayload } from "../src/protocol/card.ts";
 import type { Scalar } from "../src/protocol/types.ts";
 import { plain, VIEWERS } from "./fixture.ts";
 
@@ -38,7 +40,7 @@ try {
     CREATE TABLE staff AS SELECT 'p' || i AS person, 'O' || (i % 2) AS org,
         CASE WHEN i < 10 THEN 'north' WHEN i < 16 THEN 'south' ELSE NULL END AS region,
         CASE WHEN i < 2 THEN 'tiny' WHEN i < 12 THEN 'mid' ELSE 'big' END AS band,
-        (i % 3 = 0)::INTEGER AS engaged, 1.0 AS fte, dt
+        (i % 3 = 0)::INTEGER AS engaged, 1.0 AS fte, CASE WHEN i%3<>0 THEN 20+i END AS age, dt
       FROM range(20) r(i) CROSS JOIN (VALUES (DATE '2025-11-01'), (DATE '2026-11-01')) t(dt);
     CREATE TABLE exits AS SELECT 'p' || i AS person, 'O' || (i % 2) AS org,
         CASE WHEN i < 10 THEN 'north' WHEN i < 16 THEN 'south' ELSE NULL END AS region, dt
@@ -72,6 +74,7 @@ const source = (id: string, role: SourceSpec["role"], extra: Partial<SourceSpec>
 });
 const staffColumns = {
   band: text("职级"),
+  age: { scalar: "number" as const, title: "年龄", quantity: "attribute" as const },
   engaged: { scalar: "number" as const, title: "敬业", quantity: "attribute" as const },
   fte: { scalar: "number" as const, title: "FTE", quantity: "stock" as const },
 };
@@ -158,7 +161,7 @@ async function run(
   unit: AnalysisUnit,
   group_by: string[] | undefined,
   { at = "2026-11", using = catalog } = {},
-): Promise<AttributionRun> {
+) {
   const executed = await executeUnit({
     unit,
     catalog: using,
@@ -180,6 +183,7 @@ async function run(
     rows,
     suppressed_cell_count: meta.suppressed_cell_count,
     suppression: checked.suppression,
+    checked,
   };
 }
 
@@ -189,8 +193,10 @@ async function explained(
   key: string,
   { using = catalog, against }: { using?: typeof catalog; against?: string } = {},
 ): Promise<AttributionDimension> {
-  const ratio = extractRatioSpec(unfold(unit, new UnitRegistry()), measure);
-  const target = ratio ? withRatioParts(unit, ratio) : unit;
+  const family = attributionPlan((await run(unit, [], { using })).checked, measure);
+  assert.ok(family.kind !== "unsupported");
+  const ratio = family.kind === "weighted_ratio" ? family : undefined;
+  const target = ratio ? withRatioParts(ratio, (x) => x) : unit;
   const columns = { measure, ...(ratio && RATIO_PARTS) };
   const side = async (at: string) => {
     const total = attributionTotal(await run(target, [], { at, using }), columns);
@@ -199,12 +205,13 @@ async function explained(
   };
   return attributeDimension({
     dimension: { key, title: key },
+    family,
     current: await side("2026-11"),
     ...(against && { reference: await side(against) }),
   });
 }
 
-const contributions = (d: Pick<Extract<AttributionDimension, { status: "explained" }>, "slices">) =>
+const contributions = (d: { slices: { contribution: number }[] }) =>
   d.slices.reduce((total, s) => total + s.contribution!, 0);
 const close = (actual: number, expected: number, slack = 1e-10) =>
   assert.ok(Math.abs(actual - expected) < slack, `${actual} ≉ ${expected}`);
@@ -216,7 +223,7 @@ test("a join of two groupings keeps the group of rows without a value on both si
     assert.equal(rates.get(null), 3 / 4, op);
     assert.equal(rates.get("north"), 1 / 10, op);
     const parts = await explained(turnover(op), "turnover", "region");
-    assert.equal(parts.status === "explained" && parts.conservation, "ratio_bennet", op);
+    assert.equal(parts.status === "explained" && parts.kind, "weighted_deviation", op);
   }
 });
 
@@ -257,7 +264,7 @@ test("a join of records never matches two that both lack the key", async () => {
   assert.equal(hits.get(null), 0);
 });
 
-test("a ratio is found through projections, defaults, guards and factors, and only then", () => {
+test("a ratio is found through projections, defaults, guards and factors, and complements", async () => {
   const unit = (expr: string) =>
     recipe(
       "shaped",
@@ -270,20 +277,46 @@ test("a ratio is found through projections, defaults, guards and factors, and on
     );
   for (const expr of [
     "headcount / 4",
+
     "safe_div(headcount, 4)",
     "coalesce(headcount / 4, 0)",
     "CASE WHEN headcount = 0 THEN NULL ELSE headcount / 4 END",
     "headcount / 4 * 100",
     "100 * headcount / 4",
   ]) {
-    const spec = extractRatioSpec(unit(expr), "y");
-    assert.equal(spec?.node_id, "calc", expr);
-    assert.deepEqual(spec.selects, ["out"], expr);
+    const spec = attributionPlan((await run(unit(expr), [])).checked, "y");
+    assert.equal(spec.kind, "additive", expr);
   }
-  for (const expr of ["headcount - 4", "1 - headcount / 4", "coalesce(headcount, 0)"])
-    assert.equal(extractRatioSpec(unit(expr), "y"), undefined, expr);
-  assert.equal(extractRatioSpec(unit("headcount / 4"), "missing"), undefined);
-  assert.equal(extractRatioSpec(engagement, "engaged_rate")?.level, "aggregate");
+  const scaled = attributionPlan(
+    (await run(unit("1 - headcount / (headcount * 2)"), [])).checked,
+    "y",
+  );
+  assert.equal(scaled.kind, "weighted_ratio");
+  for (const expr of [
+    "headcount / headcount",
+    "CASE WHEN headcount = 0 THEN NULL ELSE headcount / headcount END",
+    "CASE WHEN headcount > 0 THEN headcount / headcount ELSE 0 END",
+    "(headcount - headcount) / 4",
+    "safe_div(headcount - headcount, 4)",
+    "coalesce(headcount / headcount, 0)",
+    "100 * (headcount / headcount)",
+    "1 - headcount / headcount",
+  ]) {
+    assert.equal(
+      attributionPlan((await run(unit(expr), [])).checked, "y").kind,
+      "unsupported",
+      expr,
+    );
+  }
+  for (const expr of ["headcount - 4", "headcount * headcount", "coalesce(headcount, 0)"])
+    assert.notEqual(
+      attributionPlan((await run(unit(expr), [])).checked, "y").kind,
+      "weighted_ratio",
+    );
+  assert.equal(
+    attributionPlan((await run(engagement, [])).checked, "engaged_rate").kind,
+    "weighted_ratio",
+  );
 });
 
 test("a scaled ratio still conserves, since its factor moves into the numerator", async () => {
@@ -310,8 +343,11 @@ test("a scaled ratio still conserves, since its factor moves into the numerator"
     "rated",
   );
   const parts = await explained(scaled, "pct", "region");
-  assert.ok(parts.status === "explained" && parts.conservation === "ratio_bennet");
-  close(contributions(parts), 30);
+  assert.ok(parts.status === "explained" && parts.kind === "weighted_deviation");
+  close(
+    parts.slices.reduce((n, s) => n + s.deviation, 0),
+    0,
+  );
 });
 
 const side = (
@@ -336,76 +372,207 @@ const rated = (rows: [Scalar, number, number][]): AttributionSide => {
   );
 };
 
-test("an additive change is exactly the sum of its slices, whichever side they are on", () => {
-  const split = decompose(
+const dimension = { key: "org", title: "组织" };
+const ratio = { kind: "weighted_ratio", denominator_title: "人数" } as const;
+const additive = { kind: "additive" } as const;
+
+test("a pure mix shift raises the overall rate by four points", () => {
+  const d = decompose(
+    dimension,
+    ratio,
+    rated([
+      ["A", 2, 40],
+      ["B", 15, 60],
+    ]),
+    rated([
+      ["A", 3, 60],
+      ["B", 10, 40],
+    ]),
+  );
+  assert.ok(d.status === "explained" && d.kind === "weighted_change");
+  close(d.rate_effect_total, 0);
+  close(d.mix_effect_total, 0.04);
+  close(d.midpoint, 0.15);
+  assert.ok(isSameSign(d));
+  close(
+    d.slices.reduce((t, s) => t + s.share!, 0),
+    1,
+  );
+});
+
+test("small net changes survive cancellation of large opposing rate and mix effects", () => {
+  const current = rated([
+    ["A", 10, 10],
+    ["B", 0, 19990],
+  ]);
+  for (const previous of [0, 10]) {
+    const before = rated([
+      ["A", 0, 19990],
+      ["B", previous, 10],
+    ]);
+    const d = decompose(dimension, ratio, current, before);
+    assert.ok(d.status === "explained" && d.kind === "weighted_change");
+    const delta = (10 - previous) / 20000;
+    assert.equal(
+      d.slices.reduce((n, s) => n + s.contribution, 0),
+      delta,
+    );
+    assert.ok(d.slices.some((s) => Math.abs(s.mix_effect) > 0.49));
+    assert.ok(d.slices.every((s) => s.share === null));
+  }
+});
+
+test("integer slices, differences, signed subtotals and net changes must be safe", () => {
+  const max = Number.MAX_SAFE_INTEGER;
+  const balanced = (...values: number[]) =>
+    side(
+      0,
+      values.map((n, i) => [i, n]),
+    );
+  const limits = balanced(max, -max);
+  const subtotal = balanced(max, 1, -max, -1);
+  for (const [now, before] of [
+    [limits, balanced(-2, 2)],
+    [subtotal],
+    [subtotal, balanced(0, 0, 0, 0)],
+    [side(max, [["a", max]]), side(-1, [["b", -1]])],
+  ] as const) {
+    assert.equal(decompose(dimension, additive, now, before).status, "unconserved");
+  }
+  assert.equal(decompose(dimension, additive, limits).status, "explained");
+});
+
+test("missing groups differ from null values, and cancelling changes have no shares", () => {
+  const d = decompose(
+    dimension,
+    additive,
     side(30, [
       ["a", 18],
       ["b", 2],
       ["c", 10],
     ]),
     side(25, [
-      ["a", 10],
-      ["b", 9],
-      ["d", 6],
+      ["a", 20],
+      ["d", 5],
     ]),
   );
-  assert.equal(split.conservation, "additive");
-  assert.equal(contributions(split), 5);
-  assert.deepEqual(
-    split.slices.map((s) => [s.key, s.status, s.contribution, s.share]),
-    [
-      ["c", "new", 10, 2],
-      ["a", "active", 8, 1.6],
-      ["b", "active", -7, -1.4],
-      ["d", "vanished", -6, -1.2],
-    ],
+  assert.ok(d.status === "explained" && d.kind === "additive_change");
+  assert.deepEqual([d.positive_total, d.negative_total, isSameSign(d)], [12, -7, false]);
+  assert.ok(d.slices.every((s) => s.share === null));
+  assert.equal(d.slices.find((s) => s.key === "d")!.current, null);
+  assert.equal(
+    decompose(
+      dimension,
+      additive,
+      side(1, [
+        ["a", 1],
+        ["b", null],
+      ]),
+    ).status,
+    "unconserved",
   );
-  // Of the five gained, a slice of size 28 out of 55 would gain 28/11, and so on.
-  const excess = [8 - 28 / 11, -7 - 1, 10 - 10 / 11, -6 - 6 / 11];
-  assert.equal(split.signal?.kind, "divergence");
-  close(split.signal.value, excess.reduce((t, v) => t + Math.abs(v), 0) / 2);
+  const zero = decompose(
+    dimension,
+    additive,
+    side(0, [
+      ["a", 1],
+      ["b", -1],
+    ]),
+  );
+  assert.ok(
+    zero.status === "explained" &&
+      zero.kind === "additive_structure" &&
+      zero.slices.every((s) => s.share === null),
+  );
 });
 
-test("shares are withheld where the total vanishes or parts of it have both signs", () => {
-  const still = decompose(
-    side(5, [
-      ["a", 3],
-      ["b", 2],
-    ]),
-    side(5, [
-      ["a", 2],
-      ["b", 3],
-    ]),
+test("integer and ratio checks reject even a one-person error and cannot change family", () => {
+  assert.equal(
+    decompose(dimension, additive, side(1_000_000, [["a", 999_999]])).status,
+    "unconserved",
   );
-  assert.deepEqual(
-    still.slices.map((s) => s.share),
-    [null, null],
-  );
-  const whole = decompose(
-    side(10, [
-      ["a", 6],
-      ["b", 4],
-    ]),
-  );
-  assert.deepEqual(
-    whole.slices.map((s) => s.share),
-    [0.6, 0.4],
-  );
-  const net = decompose(
-    side(2, [
-      ["a", 6],
-      ["b", -4],
-    ]),
-  );
-  assert.deepEqual(
-    net.slices.map((s) => [s.contribution, s.share]),
+  for (const s of [
+    side(1, [["a", 1, 1, 1]], [2, 2]),
+    side(1, [["a", null, 1, 1]], [1, 1]),
+    side(0, [["a", 0, 0, 1]], [0, 1_000_000]),
+    side(0, [["a", 0, 0, 999_999]], [0, 1_000_000]),
+  ])
+    assert.equal(decompose(dimension, ratio, s).status, "unconserved");
+  assert.ok(pinnedDimensions({ filters: [{ column: "org", op: "is_null" }] }).has("org"));
+});
+
+test("an entity average weights only non-null values under the metric predicate", async () => {
+  const unit = recipe(
+    "avg_age",
     [
-      [6, null],
-      [-4, null],
+      headcount[0]!,
+      {
+        id: "age",
+        op: "aggregate",
+        from: "people",
+        by: ["group_by"],
+        measures: { avg_age: { op: "avg", column: "age", where: "fte > 0", title: "平均年龄" } },
+      },
     ],
+    "age",
   );
-  const nothing = decompose(side(4, [["a", 4]]), side(4, [["a", 4]]));
-  assert.deepEqual(nothing.signal, { kind: "divergence", value: 0 });
+  const plan = attributionPlan((await run(unit, [])).checked, "avg_age");
+  assert.ok(plan.kind === "weighted_ratio" && plan.level === "aggregate");
+  assert.equal(plan.denominator_title, "有年龄记录数");
+  assert.deepEqual(plan.denominator, {
+    op: "count",
+    column: "age",
+    where: plan.numerator.op !== "safe_ratio" && plan.numerator.where,
+    title: "有年龄记录数",
+  });
+  const parts = await explained(unit, "avg_age", "region");
+  assert.ok(parts.status === "explained" && parts.kind === "weighted_deviation");
+  close(parts.slices.find((s) => s.key === "north")!.weight, 6 / 13);
+  assert.ok(parts.slices.every((s) => !("share" in s)));
+});
+
+test("cohort averages inherit additivity and order statistics never do", async () => {
+  const unit = recipe(
+    "periods",
+    [
+      headcount[0]!,
+      { ...headcount[1], by: ["group_by", "region"] },
+      {
+        id: "overall",
+        op: "aggregate",
+        from: "hc",
+        by: ["group_by"],
+        measures: { avg_headcount: { op: "avg", column: "headcount", title: "月均人数" } },
+      },
+    ],
+    "overall",
+  );
+  assert.equal(attributionPlan((await run(unit, [])).checked, "avg_headcount").kind, "additive");
+  for (const op of ["min", "max", "quantile", "corr"]) {
+    const metric = recipe(
+      "unsupported",
+      [
+        headcount[0]!,
+        {
+          id: "agg",
+          op: "aggregate",
+          from: "people",
+          by: ["group_by"],
+          measures: {
+            x: {
+              op,
+              column: "age",
+              ...(op === "quantile" && { quantile: 0.5 }),
+              ...(op === "corr" && { column_b: "engaged" }),
+              title: "统计量",
+            },
+          },
+        },
+      ],
+      "agg",
+    );
+    assert.equal(attributionPlan((await run(metric, [])).checked, "x").kind, "unsupported");
+  }
 });
 
 test("a ratio's change splits into rate and mix, exactly, with new and vanished slices", () => {
@@ -422,8 +589,8 @@ test("a ratio's change splits into rate and mix, exactly, with new and vanished 
     ["gone", 8, 35],
     [null, 2, 5],
   ]);
-  const split = decompose(now, before);
-  assert.equal(split.conservation, "ratio_bennet");
+  const split = decompose(dimension, ratio, now, before);
+  assert.ok(split.status === "explained" && split.kind === "weighted_change");
   close(contributions(split), now.total.value! - before.total.value!);
   for (const s of split.slices) close(s.rate_effect! + s.mix_effect!, s.contribution!);
   const of = (key: Scalar) => split.slices.find((s) => s.key === key)!;
@@ -433,10 +600,7 @@ test("a ratio's change splits into rate and mix, exactly, with new and vanished 
   assert.deepEqual([of("gone").status, of("gone").rate_effect], ["vanished", 0]);
   close(of("gone").contribution!, -(35 / 280) * (8 / 35 - middle));
   assert.equal(of("idle").contribution, 0);
-  close(
-    split.slices.reduce((t, s) => t + s.share!, 0),
-    1,
-  );
+  assert.ok(split.slices.every((s) => s.share === null));
 });
 
 test("Bennet parts add up over many random cohorts", () => {
@@ -454,255 +618,39 @@ test("Bennet parts add up over many random cohorts", () => {
         }).concat([["base", 1, 10]]),
       );
     const [now, before] = [cohort(), cohort()];
-    const split = decompose(now, before);
-    if (split.conservation !== "ratio_bennet") continue;
+    const split = decompose(dimension, ratio, now, before);
+    assert.ok(split.status === "explained" && split.kind === "weighted_change");
     close(contributions(split), now.total.value! - before.total.value!);
   }
 });
 
-test("a ratio at one point splits into levels that sum to it and deviations that cancel", async () => {
+test("a ratio at one point has only weighted deviations which cancel", async () => {
   const split = await explained(engagement, "engaged_rate", "region");
-  assert.ok(split.status === "explained" && split.conservation === "ratio_bennet");
-  close(contributions(split), 7 / 20);
+  assert.ok(split.status === "explained" && split.kind === "weighted_deviation");
   close(
-    split.slices.reduce((t, s) => t + s.deviation!, 0),
+    split.slices.reduce((a, s) => a + s.deviation, 0),
     0,
   );
-  close(
-    split.slices.reduce((t, s) => t + s.weight!, 0),
-    1,
-  );
-  const ranked = split.slices.map((s) => Math.abs(s.deviation!));
-  assert.deepEqual(
-    ranked,
-    ranked.toSorted((a, b) => b - a),
-  );
+  assert.equal(split.slices.length, 3);
 });
 
-test("a change measured on real runs conserves with groups that have no value", async () => {
-  const split = await explained(turnover("left_join"), "turnover", "region", {
-    against: "2025-11",
+test("a support gate needs proof beyond matching totals", () => {
+  const result = attributeDimension({
+    dimension,
+    family: additive,
+    current: {
+      total: { value: 5 },
+      columns: { measure: "n" },
+      run: {
+        rows: [{ org: { value: "A" }, n: { value: 5 } }],
+        suppression: {
+          source_k: {},
+          gates: [{ node_id: "n", k: 5, having_min_support: true, masked_columns: [] }],
+        },
+      },
+    },
   });
-  assert.ok(split.status === "explained");
-  close(contributions(split), 6 / 20);
-  assert.ok(split.slices.some((s) => s.key === null));
-});
-
-test("slices that sum to nothing are described, never apportioned", () => {
-  const split = decompose(
-    side(40, [
-      ["a", 38],
-      ["b", 45],
-    ]),
-    side(41, [
-      ["a", 41],
-      ["c", 40],
-    ]),
-  );
-  assert.equal(split.conservation, "non_partitioning");
-  assert.equal(split.signal, null);
-  assert.ok(split.slices.every((s) => s.contribution === null && s.share === null));
-  assert.deepEqual(
-    split.slices.map((s) => s.delta),
-    [-3, null, null],
-  );
-  // A slice counted in the numerator without any weight breaks the ratio's own law.
-  const stray = side(
-    0.5,
-    [
-      ["a", 0.4, 4, 10],
-      ["b", null, 1, 0],
-    ],
-    [5, 10],
-  );
-  assert.equal(decompose(stray).conservation, "non_partitioning");
-});
-
-test("every slice is listed, largest first, and the signal covers them all", () => {
-  const rows = Array.from({ length: 12 }, (_, i): [string, number] => [`s${i}`, i + 1]);
-  const split = decompose(side(78, rows));
-  assert.equal(split.conservation, "additive");
-  assert.deepEqual(
-    split.slices.map((s) => s.current),
-    rows.map(([, n]) => n).toReversed(),
-  );
-  assert.deepEqual([split.total_slices, split.truncated], [12, false]);
-  const herfindahl = rows.reduce((t, [, n]) => t + (n / 78) ** 2, 0);
-  assert.equal(split.signal?.kind, "concentration");
-  close(split.signal.value, (herfindahl - 1 / 12) / (1 - 1 / 12));
-});
-
-const strength = (current: AttributionSide, reference?: AttributionSide) => {
-  const { signal } = decompose(current, reference);
-  assert.ok(signal);
-  return signal;
-};
-
-test("splitting a slice into parts that behave alike leaves the divergence as it was", () => {
-  // The slice `a` as one group, or as `a1` and `a2` that hold three and one quarters of it.
-  const parted = (rows: [string, number, number][]) =>
-    rated(
-      rows.flatMap(([key, n, d]): [string, number, number][] =>
-        key === "a"
-          ? [
-              ["a1", (n * 3) / 4, (d * 3) / 4],
-              ["a2", n / 4, d / 4],
-            ]
-          : [[key, n, d]],
-      ),
-    );
-  const now: [string, number, number][] = [
-    ["a", 40, 200],
-    ["b", 6, 120],
-    ["c", 9, 80],
-  ];
-  const before: [string, number, number][] = [
-    ["a", 12, 160],
-    ["b", 10, 140],
-    ["c", 8, 100],
-  ];
-  const whole = strength(rated(now));
-  assert.equal(whole.kind, "divergence");
-  assert.ok(whole.value > 0);
-  close(strength(parted(now)).value, whole.value);
-  const moved = strength(rated(now), rated(before));
-  assert.ok(moved.kind === "divergence" && moved.value > 0);
-  close(strength(parted(now), parted(before)).value, moved.value);
-
-  const counts = strength(
-    side(60, [
-      ["a", 40],
-      ["b", 20],
-    ]),
-    side(50, [
-      ["a", 24],
-      ["b", 26],
-    ]),
-  );
-  assert.ok(counts.value > 0);
-  const partedCounts = strength(
-    side(60, [
-      ["a1", 30],
-      ["a2", 10],
-      ["b", 20],
-    ]),
-    side(50, [
-      ["a1", 18],
-      ["a2", 6],
-      ["b", 26],
-    ]),
-  );
-  close(partedCounts.value, counts.value);
-});
-
-test("a dimension whose slices all follow the total tells nothing, however few they are", () => {
-  const even: [string, number, number][] = [
-    ["x", 30, 300],
-    ["y", 10, 100],
-  ];
-  const doubled = even.map(([key, n, d]): [string, number, number] => [key, 2 * n, d]);
-  close(strength(rated(even)).value, 0);
-  close(strength(rated(doubled), rated(even)).value, 0, 1e-9);
-  const people = (scale: number) =>
-    side(4 * scale, [
-      ["x", 3 * scale],
-      ["y", scale],
-    ]);
-  close(strength(people(11), people(10)).value, 0);
-  for (const count of [1, 2, 3, 40]) {
-    const rows = Array.from({ length: count }, (_, i): [string, number] => [`s${i}`, 5]);
-    const signal = strength(side(5 * count, rows));
-    assert.equal(signal.kind, "concentration");
-    close(signal.value, 0);
-  }
-  close(
-    strength(
-      side(7, [
-        ["x", 7],
-        ["y", 0],
-      ]),
-    ).value,
-    1,
-  );
-});
-
-test("few slices do not outrank many that differ, in a ratio or in its change", () => {
-  const few = rated([
-    ["full", 49, 490],
-    ["part", 1, 10],
-  ]);
-  const many = rated([
-    ["0-1", 28, 100],
-    ["1-3", 14, 120],
-    ["3-5", 6, 130],
-    ["5-10", 2, 100],
-    ["10+", 0, 50],
-  ]);
-  const settled = rated([
-    ["0-1", 9, 100],
-    ["1-3", 11, 120],
-    ["3-5", 10, 130],
-    ["5-10", 7, 100],
-    ["10+", 3, 50],
-  ]);
-  const settledFew = rated([
-    ["full", 39, 490],
-    ["part", 1, 10],
-  ]);
-  for (const [one, other] of [
-    [decompose(few), decompose(many)],
-    [decompose(few, settledFew), decompose(many, settled)],
-  ] as const) {
-    const ranked = rankDimensions([
-      { key: "employment", title: "employment", status: "explained", ...one },
-      { key: "tenure", title: "tenure", status: "explained", ...other },
-    ]);
-    assert.deepEqual(
-      ranked.map((d) => d.key),
-      ["tenure", "employment"],
-    );
-  }
-});
-
-test("a ratio held whole by one slice is still a ratio, and tells nothing", () => {
-  const { conservation, signal } = decompose(
-    rated([
-      ["all", 5, 50],
-      ["nobody", 0, 0],
-    ]),
-  );
-  assert.deepEqual([conservation, signal], ["ratio_bennet", { kind: "divergence", value: 0 }]);
-});
-
-test("dimensions rank by signal, then key; what conserves nothing comes after", () => {
-  const dim = (key: string, value: number | null): AttributionDimension => ({
-    key,
-    title: key,
-    status: "explained",
-    conservation: value === null ? "non_partitioning" : "additive",
-    signal: value === null ? null : { kind: "divergence", value },
-    slices: [],
-    total_slices: 0,
-    truncated: false,
-  });
-  const withheld = (key: string, status: "protected" | "skipped"): AttributionDimension => ({
-    key,
-    title: key,
-    status,
-    reason: "",
-  });
-  const ranked = rankDimensions([
-    withheld("a", "skipped"),
-    withheld("z", "protected"),
-    dim("loose", null),
-    dim("wide", 0.4),
-    dim("tie_b", 0.9),
-    dim("tie_a", 0.9),
-  ]);
-  assert.deepEqual(
-    ranked.map((d) => d.key),
-    ["tie_a", "tie_b", "wide", "loose", "z", "a"],
-  );
+  assert.deepEqual(result, { ...dimension, status: "protected", reason: PROTECTED_REASON });
 });
 
 test("a dimension holding a small group is withheld as a whole, and says nothing else", async () => {
@@ -736,7 +684,7 @@ test("a ratio whose counted part is small is masked, and withholds its dimension
   const headcounts = await explained(recipe("plain_count", headcount, "hc"), "headcount", "org", {
     using,
   });
-  assert.ok(headcounts.status === "explained" && headcounts.conservation === "additive");
+  assert.ok(headcounts.status === "explained" && headcounts.kind === "additive_structure");
 });
 
 test("a hidden total cannot be explained at all", async () => {
@@ -751,203 +699,600 @@ test("a stored attribution keeps its shape", async () => {
   const payload = {
     run_id: "attr_1",
     base_run_id: "r1",
+    calculation: "各组贡献之和为整体差值。",
     mode: "structure",
     title: "敬业率",
     trust_badge: "certified",
     publication_version: "v1",
-    measure: { key: "engaged_rate", title: "敬业率", quantity: "rate" },
-    measures: [{ key: "engaged_rate", title: "敬业率" }],
+    measure: {
+      default_dimension: "region",
+      key: "engaged_rate",
+      title: "敬业率",
+      quantity: "rate",
+    },
+    measures: [{ default_dimension: "region", key: "engaged_rate", title: "敬业率" }],
     current_label: "2026-11",
     current_total: 0.35,
     dimensions,
-    unexplored: [],
+    available_dimensions: [{ key: "region", title: "region" }],
   };
   assert.deepEqual(AttributionPayloadSchema.parse(payload), payload);
+  const {
+    run_id: _,
+    title: _t,
+    trust_badge: _b,
+    calculation: _c,
+    current_label: _l,
+    ...findings
+  } = payload;
+  assert.ok(AttributionFindingsSchema.safeParse(findings).success);
+  assert.ok(AttributionPayloadSchema.safeParse({ ...payload, scope_changed: true }).success);
+  assert.ok(!AttributionFindingsSchema.safeParse({ ...findings, scope_changed: true }).success);
+  const other = decompose(dimension, additive, side(1, [["A", 1]]));
+  for (const patch of [
+    { measures: [] },
+    { measures: [{ ...payload.measure, key: "other" }] },
+    {
+      measures: [...payload.measures, { ...payload.measure, key: "other", default_dimension: "" }],
+    },
+    {
+      measure: { ...payload.measure, default_dimension: "unknown" },
+      measures: [{ ...payload.measure, default_dimension: "unknown" }],
+    },
+    { scope_changed: false },
+    { dimensions: [...dimensions, ...dimensions] },
+    { available_dimensions: [] },
+    { available_dimensions: [...payload.available_dimensions, ...payload.available_dimensions] },
+    {
+      dimensions: [...dimensions, other],
+      available_dimensions: [...payload.available_dimensions, dimension],
+    },
+  ]) {
+    assert.ok(!AttributionPayloadSchema.safeParse({ ...payload, ...patch }).success);
+    assert.ok(!AttributionFindingsSchema.safeParse({ ...findings, ...patch }).success);
+  }
   assert.ok(!AttributionPayloadSchema.safeParse({ ...payload, run_id: "r2" }).success);
+  assert.ok(!AttributionPayloadSchema.safeParse({ ...payload, delta: 0 }).success);
+  const change = decompose(
+    { key: "region", title: "地区" },
+    ratio,
+    rated([
+      ["A", 1, 2],
+      ["B", 1, 2],
+    ]),
+    rated([
+      ["A", 0, 2],
+      ["B", 0, 2],
+    ]),
+  );
+  assert.ok(change.status === "explained" && change.kind === "weighted_change");
+  const comparison = {
+    mode: "change",
+    comparison_kind: "time",
+    current_total: 0.5,
+    reference_total: 0,
+    delta: 0.5,
+    dimensions: [change],
+  };
+  const shown = { ...payload, ...comparison, reference_label: "2026-10" };
+  AttributionPayloadSchema.parse(shown);
+  AttributionFindingsSchema.parse({ ...findings, ...comparison });
+  for (const reference_label of [undefined, "", "  "]) {
+    assert.ok(!AttributionPayloadSchema.safeParse({ ...shown, reference_label }).success);
+  }
+  const [first, second] = change.slices;
+  for (const invalid of [
+    { ...change, negative_total: -1 },
+    ...[
+      { key: second!.key },
+      { weight: -1 },
+      { reference_weight: -1 },
+      { share: -1 },
+      { share: 5 },
+      { share: Infinity },
+      { contribution: NaN },
+    ].map((patch) => ({
+      ...change,
+      slices: [{ ...first, ...patch }, second],
+    })),
+  ]) {
+    assert.ok(!AttributionPayloadSchema.safeParse({ ...shown, dimensions: [invalid] }).success);
+    assert.ok(
+      !AttributionFindingsSchema.safeParse({ ...findings, ...comparison, dimensions: [invalid] })
+        .success,
+    );
+  }
+  assert.ok(
+    !AttributionPayloadSchema.safeParse({
+      ...payload,
+      mode: "change",
+      comparison_kind: "time",
+      reference_total: 0,
+      delta: 0.35,
+    }).success,
+  );
 });
 
-test("explainable requires a single total: intrinsic axes must be pinned to one value and a split axis must remain", () => {
-  const dims: CrystalDimensionOption[] = [
-    { key: "status", title: "状态", scalar: "string", groupable: true },
-    { key: "org", title: "组织", scalar: "string", groupable: true },
-    { key: "fte", title: "FTE", scalar: "number", groupable: false },
-  ];
-  const makeCard = (patch: Partial<CrystalBoxPayload> = {}): CrystalBoxPayload =>
-    ({
-      run_id: "run_1",
-      trust_badge: "certified",
-      title: "在职分布",
-      clock: { kind: "point", at: "2026-11" },
-      publication_version: "v1",
-      effective_watermarks: {},
-      view_spec: {
-        id: "v1",
-        title: "在职分布",
-        space: "personal",
-        metrics: [{ unit_id: "m_status" }],
-        group_by: [],
-      },
-      columns: [
-        { key: "status", title: "状态", scalar: "string", role: "dimension", suppressible: false },
-        { key: "n", title: "人数", scalar: "number", role: "measure", suppressible: true },
-      ],
-      rows: [{ status: { value: "在职" }, n: { value: 10 } }],
-      meta: {
-        vintage: "v1",
-        clock_points: ["2026-11"],
-        effective_watermarks: {},
-        suppressed_cell_count: 0,
-      },
-      reading: {
-        measures: [],
-        uses: {
-          n: {
-            key: "n",
-            unit_id: "m_status",
-            version: "1",
-            title: "人数",
-            status: "certified",
-            measure_key: "n",
-            site: { step: "n" },
-            reading: { measures: [], uses: {} },
-            grouping: { value: [] },
-            bound_args: {},
-          },
-        },
-      },
-      run_facts: { clock_points: ["2026-11"], view_filters: [], gates: [] },
-      controls: { dimensions: dims, org_hierarchy: [], membership_only: false },
-      ...patch,
-    }) as CrystalBoxPayload;
-
-  // Unpinned intrinsic axis cannot yield a single total.
-  assert.equal(explainable(makeCard()), false);
-  // Multi-value `in` does not pin to a single value.
-  assert.equal(
-    explainable(
-      makeCard({
-        view_spec: {
-          ...makeCard().view_spec,
-          filters: [{ column: "status", op: "in", values: ["在职", "试用"] }],
-        },
-      }),
-    ),
-    false,
+test("the entry follows projected capabilities and only hides ordinary single-period counts", () => {
+  const card = {
+    columns: ["additive", "additive_signed", "weighted_ratio"].map((kind) => ({
+      key: kind,
+      role: "measure",
+      scalar: "number",
+      attribution: { kind, default_dimension: "org" },
+    })),
+  } as CrystalBoxPayload;
+  assert.deepEqual(
+    explainableMeasures(card).map((c) => c.key),
+    ["additive_signed", "weighted_ratio"],
   );
-  // Pinning with `eq` or single-value `in` unlocks attribution when another groupable dim remains.
-  for (const filter of [
-    { column: "status", op: "eq" as const, value: "在职" },
-    { column: "status", op: "in" as const, values: ["在职"] },
-  ]) {
-    const pinned = makeCard({ view_spec: { ...makeCard().view_spec, filters: [filter] } });
-    assert.equal(explainable(pinned), true);
-    assert.equal(explainable(pinned, { dimensions: [dims[0]!, dims[2]!] }), false);
+});
+
+test("conservation and share eligibility use the scale before cancellation", () => {
+  for (const scale of [1, 1e-12, 1e-24]) {
+    assert.equal(
+      decompose(
+        dimension,
+        additive,
+        side(
+          scale,
+          Array.from({ length: 5 }, (_, i) => [i, scale]),
+        ),
+      ).status,
+      "unconserved",
+    );
   }
+  assert.equal(
+    decompose(dimension, additive, side(2 ** 53, [["a", 2 ** 53]])).status,
+    "unconserved",
+  );
+  const current = rated([
+    ["a", 1_000_000_000.25, 3],
+    ["b", -999_999_997.1, 4],
+    ["c", 2.1, 9],
+  ]);
+  assert.equal(decompose(dimension, ratio, current).status, "explained");
+  const before = side(1, [
+    ["a", 0.5],
+    ["b", 0.5],
+  ]);
+  for (const delta of [Number.EPSILON, 1e-10]) {
+    const now = side(1 + delta, [
+      ["a", 0.5 + delta + Number.EPSILON],
+      ["b", 0.5],
+    ]);
+    const change = decompose(dimension, additive, now, before);
+    assert.ok(change.status === "explained" && change.kind === "additive_change");
+    assert.ok(change.slices.every((s) => s.share === null));
+  }
+});
 
-  // Peer comparison where the reference unpins the intrinsic axis is not explainable.
-  const peerUnpinned = makeCard({
-    view_spec: {
-      ...makeCard().view_spec,
-      filters: [{ column: "status", op: "eq", value: "在职" }],
+test("canExploreAttribution permits only explained and unconserved dimensions while org scope holds", () => {
+  const dims: AttributionDimension[] = [
+    {
+      key: "a",
+      title: "A",
+      status: "explained",
+      kind: "additive_structure",
+      positive_total: 1,
+      negative_total: 0,
+      slices: [],
     },
-    comparison: {
-      kind: "peer",
-      current_label: "在职",
-      reference_label: "全部",
-      comparable: true,
-      formula: "current - reference",
-      reference_run_id: "run_0",
-      reference_clock: { kind: "point", at: "2026-11" },
-      reference_row_count: 2,
-      measure_pairs: [
-        { current: { key: "n", title: "人数" }, reference: { key: "n", title: "人数" } },
+    { key: "b", title: "B", status: "unconserved", reason: "存在跨组重复" },
+    { key: "c", title: "C", status: "protected", reason: PROTECTED_REASON },
+    { key: "d", title: "D", status: "skipped", reason: "取值过多" },
+  ];
+  assert.deepEqual(
+    dims.map((d) => canExploreAttribution({}, d)),
+    [true, true, false, false],
+  );
+  assert.deepEqual(
+    dims.map((d) => canExploreAttribution({ scope_changed: true }, d)),
+    [false, false, false, false],
+  );
+});
+
+test("attributionInsight reads all four breakdowns, non-explained statuses, ties and edge magnitudes", () => {
+  const baseChange = (
+    measure: Omit<AttributionPayload["measure"], "default_dimension">,
+    delta: number,
+    comparison_kind: "time" | "group" | "caliber" | "run" = "time",
+  ) => ({
+    run_id: "attr_1",
+    base_run_id: "run_1",
+    calculation: "计算说明",
+    mode: "change" as const,
+    comparison_kind,
+    title: `${measure.title} · 归因拆解`,
+    trust_badge: "certified" as const,
+    publication_version: "v1",
+    measure: { default_dimension: "org", ...measure },
+    measures: [{ default_dimension: "org", ...measure }],
+    current_label: "2026-11",
+    reference_label: "2025-11",
+    current_total: 1 + delta,
+    reference_total: 1,
+    delta,
+    available_dimensions: [{ key: "org", title: "组织" }],
+    dimensions: [],
+  });
+  const baseStructure = (
+    measure: Omit<AttributionPayload["measure"], "default_dimension">,
+    current_total: number,
+  ) => ({
+    run_id: "attr_2",
+    base_run_id: "run_2",
+    calculation: "计算说明",
+    mode: "structure" as const,
+    title: `${measure.title} · 归因拆解`,
+    trust_badge: "certified" as const,
+    publication_version: "v1",
+    measure: { default_dimension: "org", ...measure },
+    measures: [{ default_dimension: "org", ...measure }],
+    current_label: "2026-11",
+    current_total,
+    available_dimensions: [{ key: "org", title: "组织" }],
+    dimensions: [],
+  });
+  const rate = { key: "turnover", title: "离职率", quantity: "rate" as const };
+  const tenure = { key: "avg_tenure", title: "平均司龄", quantity: "attribute" as const };
+  const count = { key: "headcount", title: "在职人数", quantity: "stock" as const };
+  const weightedDim = (own: number, mix: number, mixedSlices = true): AttributionDimension => ({
+    key: "org",
+    title: "组织",
+    status: "explained",
+    kind: "weighted_change",
+    denominator_title: "在职人数",
+    midpoint: 0.1,
+    rate_effect_total: own,
+    mix_effect_total: mix,
+    positive_total: mixedSlices ? 0.05 : Math.max(own + mix, 0),
+    negative_total: mixedSlices ? -0.04 : Math.min(own + mix, 0),
+    slices: [
+      {
+        key: "A",
+        status: "active",
+        current: 0.1,
+        reference: 0.08,
+        contribution: own + mix,
+        share: mixedSlices ? null : 1,
+        rate_effect: own,
+        mix_effect: mix,
+        weight: 0.5,
+        reference_weight: 0.5,
+      },
+    ],
+  });
+
+  // Non-explained statuses & empty slices
+  assert.deepEqual(
+    attributionInsight(baseChange(rate, 0.01), {
+      key: "org",
+      title: "组织",
+      status: "protected",
+      reason: PROTECTED_REASON,
+    }),
+    { summary: PROTECTED_REASON, clue: "受保护" },
+  );
+  assert.deepEqual(
+    attributionInsight(baseChange(rate, 0.01), {
+      key: "org",
+      title: "组织",
+      status: "unconserved",
+      reason: "存在跨组重复",
+    }),
+    { summary: "存在跨组重复", clue: "无法加总" },
+  );
+  assert.deepEqual(
+    attributionInsight(baseChange(rate, 0.01), {
+      key: "org",
+      title: "组织",
+      status: "skipped",
+      reason: "取值过多",
+    }),
+    { summary: "取值过多", clue: "已跳过" },
+  );
+  assert.deepEqual(
+    attributionInsight(baseChange(count, 0), {
+      key: "org",
+      title: "组织",
+      status: "explained",
+      kind: "additive_change",
+      positive_total: 0,
+      negative_total: 0,
+      slices: [],
+    }),
+    { summary: "没有可展示的分组。", clue: "无分组" },
+  );
+
+  // weighted_change: real Demo pairs (mixed-sign slices must NOT truncate rate/mix insight)
+  assert.deepEqual(
+    attributionInsight(baseChange(rate, 0.0013), weightedDim(0.0267, -0.0254, true)),
+    { summary: "体量构成抵消了大部分自身贡献。", clue: "+2.67 / −2.54" },
+  );
+  assert.deepEqual(
+    attributionInsight(baseChange(rate, 0.0013), weightedDim(-0.0254, 0.0267, true)),
+    { summary: "各组自身抵消了大部分构成贡献。", clue: "−2.54 / +2.67" },
+  );
+  assert.deepEqual(attributionInsight(baseChange(rate, 0), weightedDim(0.0254, -0.0254, true)), {
+    summary: "各组自身与体量构成方向相反，几乎相互抵消。",
+    clue: "+2.54 / −2.54",
+  });
+  assert.deepEqual(
+    attributionInsight(baseChange(rate, 0.0075), weightedDim(0.0077, -0.0002, true)),
+    { summary: "整体变化主要来自各组自身。", clue: "+0.77 / −0.02" },
+  );
+  assert.deepEqual(
+    attributionInsight(baseChange(rate, -0.0071), weightedDim(-0.0018, -0.0053, false)),
+    { summary: "整体变化主要来自体量构成。", clue: "−0.18 / −0.53" },
+  );
+  assert.deepEqual(
+    attributionInsight(baseChange(rate, 0.0013), weightedDim(0.0007, 0.0006, false)),
+    { summary: "各组自身和体量构成共同推高了整体。", clue: "+0.07 / +0.06" },
+  );
+  assert.deepEqual(
+    attributionInsight(baseChange(rate, -0.0013), weightedDim(-0.0007, -0.0006, false)),
+    { summary: "各组自身和体量构成共同拉低了整体。", clue: "−0.07 / −0.06" },
+  );
+  assert.deepEqual(
+    attributionInsight(baseChange(rate, 0.0013, "group"), weightedDim(0.0007, 0.0006, false)),
+    { summary: "各组自身和体量构成共同形成了整体差异。", clue: "+0.07 / +0.06" },
+  );
+  assert.deepEqual(
+    attributionInsight(baseChange(rate, 0.0013, "caliber"), weightedDim(0.0007, 0.0006, false)),
+    { summary: "各组自身和体量构成共同形成了整体口径差异。", clue: "+0.07 / +0.06" },
+  );
+  assert.deepEqual(attributionInsight(baseChange(rate, 0.0013), weightedDim(0.0013, 0, false)), {
+    summary: "整体变化主要来自各组自身。",
+    clue: "+0.13 / 0.00",
+  });
+  assert.deepEqual(attributionInsight(baseChange(tenure, 0.73), weightedDim(0.73, 0, false)), {
+    summary: "整体变化主要来自各组自身。",
+    clue: "+0.73 / 0",
+  });
+  assert.deepEqual(attributionInsight(baseChange(tenure, 0.73), weightedDim(0.37, 0.36, false)), {
+    summary: "各组自身和体量构成共同推高了整体。",
+    clue: "+0.37 / +0.36",
+  });
+  assert.deepEqual(
+    attributionInsight(baseChange(tenure, 0.008), weightedDim(0.004, 0.004, false)),
+    { summary: "自身贡献和构成贡献都较小。", clue: "0 / 0" },
+  );
+  assert.deepEqual(attributionInsight(baseChange(tenure, 0.001), weightedDim(0.001, 0, false)), {
+    summary: "整体变化接近零。",
+    clue: "0 / 0",
+  });
+
+  // additive_change: offsetting (+49/-1, +237/-189, non-time, near-zero net, tiny offset)
+  const additiveChange = (pos: number, neg: number): AttributionDimension => ({
+    key: "org",
+    title: "组织",
+    status: "explained",
+    kind: "additive_change",
+    positive_total: pos,
+    negative_total: neg,
+    slices: [
+      {
+        key: "A",
+        status: "active",
+        current: 100,
+        reference: 100 - pos,
+        contribution: pos,
+        share: null,
+      },
+      {
+        key: "B",
+        status: "active",
+        current: 100,
+        reference: 100 - neg,
+        contribution: neg,
+        share: null,
+      },
+    ],
+  });
+  assert.deepEqual(attributionInsight(baseChange(count, 48), additiveChange(49, -1)), {
+    summary: "整体以增加为主，减少的分组合计抵消了 1。",
+    clue: "+49 / −1",
+  });
+  assert.deepEqual(attributionInsight(baseChange(count, -48), additiveChange(1, -49)), {
+    summary: "整体以减少为主，增加的分组合计抵消了 1。",
+    clue: "+1 / −49",
+  });
+  assert.deepEqual(attributionInsight(baseChange(count, 48), additiveChange(237, -189)), {
+    summary: "各组增减大幅抵消，净增加 48。",
+    clue: "+237 / −189",
+  });
+  assert.deepEqual(attributionInsight(baseChange(count, -48), additiveChange(189, -237)), {
+    summary: "各组增减大幅抵消，净减少 48。",
+    clue: "+189 / −237",
+  });
+  assert.deepEqual(attributionInsight(baseChange(count, 0), additiveChange(10, -10)), {
+    summary: "各组正负贡献几乎相互抵消，整体几乎没有变化。",
+    clue: "+10 / −10",
+  });
+  assert.deepEqual(attributionInsight(baseChange(count, 48, "group"), additiveChange(49, -1)), {
+    summary: "整体以正向差异为主，反向分组合计抵消了 1。",
+    clue: "+49 / −1",
+  });
+  assert.deepEqual(
+    attributionInsight(baseChange(count, -48, "caliber"), additiveChange(189, -237)),
+    {
+      summary: "各组正负口径差异大幅抵消，净口径差异 −48。",
+      clue: "+189 / −237",
+    },
+  );
+  assert.deepEqual(attributionInsight(baseChange(tenure, 9.999), additiveChange(10, -0.001)), {
+    summary: "整体以增加为主，反向分组的抵消幅度极小。",
+    clue: "+10 / 0",
+  });
+
+  // additive_structure: offsetting & same-sign (lead > 50%, tied 50%/50%, dispersed, share null)
+  const structureDim = (
+    positive_total: number,
+    negative_total: number,
+    slices: { key: Scalar; contribution: number; share: number | null }[],
+  ): AttributionDimension => ({
+    key: "org",
+    title: "组织",
+    status: "explained",
+    kind: "additive_structure",
+    positive_total,
+    negative_total,
+    slices,
+  });
+  assert.deepEqual(
+    attributionInsight(
+      baseStructure(count, 45),
+      structureDim(50, -5, [
+        { key: "A", contribution: 50, share: null },
+        { key: "B", contribution: -5, share: null },
+      ]),
+    ),
+    { summary: "整体以正项为主，反向分组合计抵消了 5。", clue: "+50 / −5" },
+  );
+  assert.deepEqual(
+    attributionInsight(
+      baseStructure(count, -10),
+      structureDim(40, -50, [
+        { key: "A", contribution: -50, share: null },
+        { key: "B", contribution: 40, share: null },
+      ]),
+    ),
+    { summary: "各组正负项大幅抵消，净额 −10。", clue: "+40 / −50" },
+  );
+  assert.deepEqual(
+    attributionInsight(
+      baseStructure(count, 0),
+      structureDim(10, -10, [
+        { key: "A", contribution: 10, share: null },
+        { key: "B", contribution: -10, share: null },
+      ]),
+    ),
+    { summary: "正负分组几乎相互抵消，净额接近零。", clue: "+10 / −10" },
+  );
+  assert.deepEqual(
+    attributionInsight(
+      baseStructure(count, 100),
+      structureDim(100, 0, [
+        { key: "研发", contribution: 62, share: 0.62 },
+        { key: "产品", contribution: 38, share: 0.38 },
+      ]),
+    ),
+    { summary: "「研发」占总量的 62.0%。", clue: "最大组占 62.0%" },
+  );
+  assert.deepEqual(
+    attributionInsight(
+      baseStructure(count, 10000),
+      structureDim(10000, 0, [
+        { key: "A", contribution: 5004, share: 0.5004 },
+        { key: "B", contribution: 4996, share: 0.4996 },
+      ]),
+    ),
+    { summary: "最大组约占总量的一半。", clue: "最大组占 50.0%" },
+  );
+  assert.deepEqual(
+    attributionInsight(baseChange(count, 10000, "time"), {
+      key: "org",
+      title: "组织",
+      status: "explained",
+      kind: "additive_change",
+      positive_total: 10000,
+      negative_total: 0,
+      slices: [
+        {
+          key: "A",
+          status: "active",
+          current: 5004,
+          reference: 0,
+          contribution: 5004,
+          share: 0.5004,
+        },
+        {
+          key: "B",
+          status: "active",
+          current: 4996,
+          reference: 0,
+          contribution: 4996,
+          share: 0.4996,
+        },
       ],
-      deltas: [],
-      suppressed_delta_count: 0,
-      slice: { filters: [] },
-    },
-  });
-  assert.equal(explainable(peerUnpinned), false);
-
-  // Mixed card: one measure has an unpinned intrinsic axis, another binds it explicitly.
-  const base = makeCard();
-  const mixed = makeCard({
-    columns: [
-      ...base.columns,
-      { key: "total", title: "总人数", scalar: "number", role: "measure", suppressible: true },
-    ],
-    reading: {
-      ...base.reading,
-      uses: {
-        ...base.reading.uses,
-        total: {
-          ...base.reading.uses.n!,
-          key: "total",
-          unit_id: "m_total",
-          measure_key: "total",
-          site: { step: "total" },
-          grouping: { value: ["status"] },
-          bound_args: {},
-        },
-      },
-    },
-  });
-  assert.deepEqual(
-    explainableMeasures(mixed).map((c) => c.key),
-    ["total"],
+    }),
+    { summary: "最大组约占总变化的一半。", clue: "最大组占 50.0%" },
   );
-  assert.equal(explainable(mixed, { measure: "n" }), false);
-  assert.equal(explainable(mixed, { measure: "total" }), true);
-
-  // Caller-required grouping (e.g. a multi-period stock period) stays in intrinsicDimensions
-  // and keeps that measure unexplainable even when pinned, while sibling measures stay explainable.
-  const requiredPeriodCard = makeCard({
-    view_spec: { ...base.view_spec, group_by: ["status", "org_name"] },
-    columns: [
-      ...base.columns,
-      { key: "org_name", title: "组织", scalar: "string", role: "dimension", suppressible: false },
-      { key: "total", title: "总人数", scalar: "number", role: "measure", suppressible: true },
-    ],
-    reading: {
-      ...base.reading,
-      uses: {
-        n: {
-          ...base.reading.uses.n!,
-          grouping: { value: ["status", "org_name"], required: ["status"] },
-          bound_args: {},
-        },
-        total: {
-          ...base.reading.uses.n!,
-          key: "total",
-          unit_id: "m_total",
-          measure_key: "total",
-          site: { step: "total" },
-          grouping: { value: ["status", "org_name"] },
-          bound_args: {},
-        },
-      },
-    },
-  });
-  assert.deepEqual(
-    intrinsicDimensions(requiredPeriodCard, "n")?.map((c) => c.key),
-    ["status"],
-  );
-  assert.deepEqual(
-    intrinsicDimensions(requiredPeriodCard, "total")?.map((c) => c.key),
-    [],
-  );
-  assert.deepEqual(
-    explainableMeasures(requiredPeriodCard).map((c) => c.key),
-    ["total"],
-  );
-  assert.equal(explainable(requiredPeriodCard, { measure: "n" }), false);
-  const pinnedRequired = {
-    ...requiredPeriodCard,
-    view_spec: {
-      ...requiredPeriodCard.view_spec,
-      filters: [{ column: "status", op: "eq" as const, value: "在职" }],
-    },
+  // Display-precision rounding to zero with only one side visible must not claim mutual offset.
+  const wan = {
+    key: "cost",
+    title: "成本",
+    quantity: "stock" as const,
+    value_unit: { symbol: "元", scale: "万" as const },
   };
-  assert.equal(explainable(pinnedRequired, { measure: "n" }), false);
-  assert.equal(explainable(pinnedRequired, { measure: "total" }), true);
+  assert.deepEqual(attributionInsight(baseChange(wan, 49, "time"), additiveChange(51, -2)), {
+    summary: "按当前显示精度，整体变化接近零。",
+    clue: "+0.01 / 0",
+  });
+  assert.deepEqual(
+    attributionInsight(
+      baseStructure(wan, 49),
+      structureDim(51, -2, [
+        { key: "A", contribution: 51, share: null },
+        { key: "B", contribution: -2, share: null },
+      ]),
+    ),
+    { summary: "按当前显示精度，整体净额接近零。", clue: "+0.01 / 0" },
+  );
+  assert.deepEqual(
+    attributionInsight(
+      baseStructure(count, 100),
+      structureDim(100, 0, [{ key: "A", contribution: 100, share: null }]),
+    ),
+    { summary: "各组贡献同向。", clue: "100" },
+  );
+  assert.deepEqual(
+    attributionInsight(
+      baseStructure(tenure, 0.001),
+      structureDim(0.001, 0, [{ key: "A", contribution: 0.001, share: 1 }]),
+    ),
+    { summary: "整体数值接近零。", clue: "接近零" },
+  );
+
+  // weighted_deviation: display-precision tie (Demo avg_age by legal_entity_name), unique max, zero
+  const age = { key: "avg_age", title: "平均年龄", quantity: "attribute" as const };
+  const deviationDim = (slices: [string, number][]): AttributionDimension => ({
+    key: "legal_entity_name",
+    title: "法人主体",
+    status: "explained",
+    kind: "weighted_deviation",
+    denominator_title: "在职人数",
+    slices: slices.map(([key, deviation]) => ({
+      key,
+      current: 30,
+      weight: 0.5,
+      gap: deviation * 2,
+      deviation,
+    })),
+  });
+  assert.deepEqual(
+    attributionInsight(
+      baseStructure(age, 31.2),
+      deviationDim([
+        ["主体A", -0.054267],
+        ["主体B", 0.054267],
+      ]),
+    ),
+    { summary: "有多个分组的加权偏离幅度并列最大（0.05）。", clue: "最大偏离幅度 0.05" },
+  );
+  assert.deepEqual(
+    attributionInsight(
+      baseStructure(age, 31.2),
+      deviationDim([
+        ["主体A", 0.42],
+        ["主体B", -0.18],
+      ]),
+    ),
+    { summary: "「主体A」的加权偏离幅度最大（+0.42）。", clue: "最大加权偏离 +0.42" },
+  );
+  assert.deepEqual(attributionInsight(baseStructure(age, 31.2), deviationDim([["主体A", 0.001]])), {
+    summary: "各组加权偏离接近零。",
+    clue: "偏离接近零",
+  });
 });

@@ -220,7 +220,7 @@ export const compareBaselineFn = createServerFn({ method: "POST" })
     return wire(await runtime.kernel.queries.compareBaseline(principal, data, envelope));
   });
 export const explainCardFn = createServerFn({ method: "POST" })
-  .validator(validate(explainInput.pick({ run_id: true, measure: true })))
+  .validator(validate(explainInput.pick({ run_id: true, measure: true, dimensions: true })))
   .handler(async ({ data }): Promise<Wire<AttributionPayload>> => {
     const { runtime, principal, envelope } = await access();
     return wire(await runtime.kernel.attributions.explain(principal, data, envelope));

@@ -127,7 +127,17 @@ export function CardHeader({
   children?: ReactNode;
 }) {
   const action = (key: string, label: string, icon: ReactNode, onSelect?: () => void) =>
-    onSelect ? [{ key, label, icon, onSelect, disabled: host.busy }] : [];
+    onSelect
+      ? [
+          {
+            key,
+            label: attribution?.open ? `${label}（原卡）` : label,
+            icon,
+            onSelect,
+            disabled: host.busy,
+          },
+        ]
+      : [];
   const saving = (save: CardHost["saveView"]) => save && (() => save(saveSource));
   const others: MenuEntry[] = [
     ...action("pin", "添加到看板", <LayoutDashboard />, saving(host.pinToBoard)),
@@ -170,7 +180,7 @@ export function CardHeader({
           )}
           {host.handoff && (
             <IconButton
-              label="让 AI 调整"
+              label={attribution?.open ? "让 AI 调整原卡" : "让 AI 调整"}
               disabled={host.busy}
               onClick={() => host.handoff?.(agentHandoff(payload))}
             >

@@ -5,40 +5,34 @@ import { agentScope, attributionTitle, cardGrouping } from "@pa/kernel/protocol"
 import { attributionFollowups, legalFollowups } from "../src/agent/followups.ts";
 import { MONTHLY_PLAN, PRINCIPALS, withKernel } from "./kernel_fixture.ts";
 
-const explained = (
-  key: string,
-  title: string,
-  signal: Extract<AttributionDimension, { status: "explained" }>["signal"],
-): AttributionDimension => ({
+const explained = (key: string, title: string): AttributionDimension => ({
   key,
   title,
   status: "explained",
-  conservation: signal?.kind === "concentration" ? "additive" : "ratio_bennet",
-  signal,
+  kind: "weighted_deviation",
+  denominator_title: "人数",
   slices: [],
-  total_slices: 0,
-  truncated: false,
 });
 const attribution = (dimensions: AttributionDimension[]): AttributionPayload => ({
   run_id: "attr_1",
   base_run_id: "run_1",
+  calculation: "各组贡献之和为整体差值。",
   mode: "structure",
   title: attributionTitle("离职率"),
   trust_badge: "certified",
   publication_version: "v1",
-  measure: { key: "rate", title: "离职率", quantity: "rate" },
-  measures: [{ key: "rate", title: "离职率" }],
+  measure: { default_dimension: "org", key: "rate", title: "离职率", quantity: "rate" },
+  measures: [{ default_dimension: "org", key: "rate", title: "离职率" }],
   current_label: "2026-10",
   current_total: 0.5,
   dimensions,
-  unexplored: [],
+  available_dimensions: dimensions.map(({ key, title }) => ({ key, title })),
 });
 
-test("an attribution leads on to its card, split by the three dimensions that tell most", () => {
-  const signal = { kind: "divergence" as const, value: 0.1 };
+test("an attribution leads on to its card, split by the first three readable dimensions", () => {
   const followups = attributionFollowups(
     attribution([
-      ...["司龄", "职级", "部门", "组织"].map((title, i) => explained(`d${i}`, title, signal)),
+      ...["司龄", "职级", "部门", "组织"].map((title, i) => explained(`d${i}`, title)),
       { key: "gender", title: "性别", status: "protected", reason: "受保护" },
     ]),
   );
@@ -57,6 +51,16 @@ test("an attribution leads on to its card, split by the three dimensions that te
     attributionFollowups(
       attribution([{ key: "org", title: "组织", status: "skipped", reason: "取值过多" }]),
     ),
+    [],
+  );
+  assert.deepEqual(
+    attributionFollowups({
+      ...attribution([
+        explained("d0", "司龄"),
+        { key: "d1", title: "职级", status: "unconserved", reason: "存在跨组重复" },
+      ]),
+      scope_changed: true,
+    }),
     [],
   );
 });
@@ -97,7 +101,7 @@ test("next steps are read off the card: unused groupings and comparisons it does
         f.kind === "group_by" ? f.group_by[0] : f.kind === "compare_to" ? f.compare_to : f.kind,
       );
     };
-    assert.deepEqual(await next({}), ["department_id", "dept_path", "explain", "yoy"]);
+    assert.deepEqual(await next({}), ["department_id", "dept_path", "yoy", "mom"]);
     assert.deepEqual(
       await next({}, undefined, true),
       ["department_id", "dept_path", "yoy", "mom"],
@@ -106,8 +110,8 @@ test("next steps are read off the card: unused groupings and comparisons it does
     assert.deepEqual(await next({ group_by: ["department_id"] }), [
       "dept_path",
       "employee_type",
-      "explain",
       "yoy",
+      "mom",
     ]);
     assert.deepEqual(
       await next({ filters: [{ column: "department_id", value: "D10" }], compare_to: "mom" }),
@@ -277,6 +281,7 @@ test("attribution followups preserve required alignment keys and respect base ca
     // Single metric with unpinned intrinsic axis hides `explain`; pinning unlocks it.
     const unpinned = await service.queries.runAlgebraicQuery(analystA, {
       metrics: [intrinsic.metric_id],
+      compare_to: "mom",
       clock: "2026-10",
     });
     assert.ok(unpinned.ok);
@@ -284,6 +289,7 @@ test("attribution followups preserve required alignment keys and respect base ca
 
     const pinned = await service.queries.runAlgebraicQuery(analystA, {
       metrics: [intrinsic.metric_id],
+      compare_to: "mom",
       clock: "2026-10",
       filters: [{ column: "org_name", op: "in", values: ["Org A"] }],
     });
@@ -297,12 +303,8 @@ test("attribution followups preserve required alignment keys and respect base ca
       clock: "2026-10",
     });
     assert.ok(mixed.ok);
-    const signal = { kind: "divergence" as const, value: 0.2 };
     const next = attributionFollowups(
-      attribution([
-        explained("department_id", "部门", signal),
-        explained("not_in_base", "不存在维度", signal),
-      ]),
+      attribution([explained("department_id", "部门"), explained("not_in_base", "不存在维度")]),
       mixed.payload,
     );
     assert.deepEqual(
@@ -317,10 +319,7 @@ test("attribution followups preserve required alignment keys and respect base ca
     });
     assert.ok(fixed.ok);
     assert.deepEqual(
-      attributionFollowups(
-        attribution([explained("department_id", "部门", signal)]),
-        fixed.payload,
-      ),
+      attributionFollowups(attribution([explained("department_id", "部门")]), fixed.payload),
       [],
     );
   }));

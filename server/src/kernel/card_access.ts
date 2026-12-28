@@ -1,4 +1,9 @@
 import {
+  attributionCalculation,
+  clausesWithin,
+  comparisonPair,
+  formatGovernanceGate,
+  observationExclusions,
   type AttributionPayload,
   AttributionPayloadSchema,
   type CardPayload,
@@ -22,13 +27,14 @@ import { comparedRequest, runRequest } from "./audit_request.ts";
 import type { Audited, AuditService } from "./audit_service.ts";
 import {
   type Admission,
+  type ProjectedCard,
   comparedCard,
   composedRun,
   projectComparison,
   projectRun,
 } from "./card_projection.ts";
 import type { KernelPackage } from "./catalog_loader.ts";
-import { usableMetric, visibleSources } from "./discovery.ts";
+import { usableMetric } from "./discovery.ts";
 import { KernelRequestError, kernelErrors } from "./errors.ts";
 import type { ExecutionEnvelope } from "./execution.ts";
 import type { PublicationManager } from "./publication_manager.ts";
@@ -40,41 +46,130 @@ import { executionDigest } from "./views.ts";
 const REVOKED = "当前账号权限或治理政策已变更，请重新运行分析";
 
 /** One of the caller's cards that passed live authorization. */
-export interface OpenCard extends Admission {
-  /** The card as the caller may read it now. */
-  payload: CrystalBoxPayload;
+export interface OpenCard extends Admission, ProjectedCard {
   /** The caller on the live publication. */
   live: RequestContext;
   /** The run predates the live publication. */
   stale: boolean;
   /** The graph of the run a comparison is held against, whose values the card shows too. */
-  referenceChecked?: CheckedGraph;
+  reference?: Admission & ProjectedCard;
   overallChecked?: CheckedGraph;
   recordPlans: ReturnType<typeof projectRun>["recordPlans"];
 }
 
-/** Numeric measures of a card, the only ones a total can be broken down for. */
 export const measuresOf = (card: CrystalBoxPayload): AttributionPayload["measures"] =>
-  card.columns
-    .filter((c) => c.role === "measure" && c.scalar === "number")
-    .map((column) => {
-      const { key, title, quantity } = column;
-      const value_unit = recordedUnit(column);
-      return { key, title, ...(quantity && { quantity }), ...(value_unit && { value_unit }) };
-    });
+  card.columns.flatMap((column) => {
+    const { key, title, quantity, attribution } = column;
+    if (!attribution) return [];
+    const value_unit = recordedUnit(column);
+    return [
+      {
+        key,
+        title,
+        default_dimension: attribution.default_dimension,
+        ...(quantity && { quantity }),
+        ...(value_unit && { value_unit }),
+      },
+    ];
+  });
 
-/** What an attribution takes from the card it explains. */
-export function explained(card: CrystalBoxPayload, measure: string) {
-  const { scope, clock } = resultContext(card, { measure });
-  const compared = card.comparison?.kind === "peer" || card.comparison?.kind === "run";
-  const summary = compared ? [`当前：${[clock, ...scope].join(" · ")}`] : scope;
+/** Only the selected measure lists dimensions. Switching can retain a shared axis. */
+export function availableDimensions(base: ProjectedCard, measure: string, keys?: Set<string>) {
+  return base.targets.get(measure)!.dimensions.flatMap(({ key, title }) => {
+    if (keys && !keys.has(key)) return [];
+    const also_for = [...base.targets].flatMap(([other, target]) =>
+      other !== measure && target.dimensions.some((d) => d.key === key) ? [other] : [],
+    );
+    return [{ key, title, ...(also_for.length && { also_for }) }];
+  });
+}
+
+export type MeasuredCard = Admission & ProjectedCard & { key: string };
+export interface MeasuredCards {
+  current: MeasuredCard;
+  reference?: MeasuredCard;
+  differentOrganizations: boolean;
+}
+
+export function measured(base: OpenCard, key: string): MeasuredCards {
+  const current = { ...base, key };
+  const reference = base.reference && {
+    ...base.reference,
+    key: comparisonPair(base.payload.comparison!, key)!.reference.key,
+  };
+  const a = base.run.viewer.org_clauses;
+  const b = reference?.run.viewer.org_clauses;
+  return {
+    current,
+    reference,
+    differentOrganizations: !!b && (!clausesWithin(a, b) || !clausesWithin(b, a)),
+  };
+}
+
+function recordedScope({ ctx, run }: MeasuredCard) {
+  const clauses = run.viewer.org_clauses;
+  if (!clauses.length) return "全部授权组织";
+  const { organizations, departments } = ctx.orgDirectory();
+  const labels = new Map(
+    departments
+      .filter((d) => d.department_name !== d.department_id)
+      .map((d) => [d.department_id, d.department_name]),
+  );
+  const parts = [];
+  for (const { orgs, dept_ids } of clauses) {
+    const names = dept_ids.map((id) => labels.get(id));
+    if (
+      (!orgs.length && !names.length) ||
+      orgs.some((o) => !organizations.includes(o)) ||
+      names.some((n) => !n)
+    )
+      return "原运行的受限组织";
+    parts.push([...orgs, ...names].join("、"));
+  }
+  return [...new Set(parts)].join(" ∩ ");
+}
+
+const scopeChanged = ({ checked, run }: Admission) =>
+  !clausesWithin(checked.viewer.org_clauses, run.viewer.org_clauses);
+
+export function explained({ current, reference, differentOrganizations }: MeasuredCards) {
+  const { payload: card, targets, key: measure } = current;
+  const summary = (selected: MeasuredCard, name: string, description?: string) => {
+    const { payload: side, key } = selected;
+    const context = resultContext(side, { measure: key });
+    const org = differentOrganizations ? recordedScope(selected) : undefined;
+    const scope = org
+      ? [`组织范围：${org}`, ...context.filters, ...context.arguments]
+      : context.scope;
+    const notes = observationExclusions(side, key, "current", "result").map(formatGovernanceGate);
+    const text = [...scope, ...notes];
+    const clock = clockRangeLabel(side.meta.clock_points);
+    const title = org ?? description;
+    return {
+      scope: text.length && reference ? [`${name} · ${text.join(" · ")}`] : text,
+      label: !title
+        ? clock || side.title
+        : !clock || title.split(" · ").includes(clock)
+          ? title
+          : `${title} · ${clock}`,
+    };
+  };
+  const main = summary(current, "当前", card.comparison?.current_label);
+  const other = reference && summary(reference, "对照", card.comparison?.reference_label);
+  const scope = [...main.scope, ...(other?.scope ?? [])];
   return {
     title: attributionTitle(card.title),
     trust_badge: card.trust_badge,
-    current_label:
-      card.comparison?.current_label ?? (clockRangeLabel(card.meta.clock_points) || card.title),
-    ...(card.comparison && { reference_label: card.comparison.reference_label }),
-    ...(summary.length && { scope: summary }),
+    ...((scopeChanged(current) || (reference && scopeChanged(reference))) && {
+      scope_changed: true as const,
+    }),
+    current_label: main.label,
+    ...(other && { reference_label: other.label }),
+    ...(scope.length && { scope }),
+    calculation: attributionCalculation(
+      targets.get(measure)!.plan.kind === "weighted_ratio",
+      !!reference,
+    ),
   };
 }
 
@@ -98,11 +193,11 @@ interface OpenOptions {
 
 export function cardSources({
   checked,
-  referenceChecked,
-}: Pick<OpenCard, "checked" | "referenceChecked">): string[] {
+  reference,
+}: Pick<OpenCard, "checked" | "reference">): string[] {
   return [
     ...new Set(
-      [checked, referenceChecked].flatMap((side) =>
+      [checked, reference?.checked].flatMap((side) =>
         side ? Object.keys(side.accessed_sources) : [],
       ),
     ),
@@ -193,26 +288,26 @@ export class CardAccess {
     const live = given ?? (await this.contexts.live(principal));
     const admission = await this.admit(principal, card, live.pkg, fallbackToCurrent);
     const projection = projected(() => projectRun(admission));
-    let payload = projection.payload;
-    let reference: Admission | undefined;
+    let current: ProjectedCard = projection;
+    let reference: OpenCard["reference"];
     if (card.comparison) {
       const { comparison } = card;
       const run = this.store.getRun(principal, comparison.reference_run_id);
-      const against = await this.admit(principal, run, live.pkg, true);
+      const against = await this.admit(principal, run, live.pkg, fallbackToCurrent);
       const told = projected(() =>
-        projectComparison(comparison, payload, admission.composed, against),
+        projectComparison(comparison, projection.payload, admission.composed, against),
       );
-      payload = comparedCard(payload, told);
-      reference = against;
+      current = comparedCard(projection, told);
+      reference = { ...against, ...told.reference };
     }
     const opened: OpenCard = {
       ...admission,
       overallChecked: projection.overallChecked,
       recordPlans: projection.recordPlans,
-      payload,
-      ...(reference && { referenceChecked: reference.checked }),
+      ...current,
+      reference,
       live,
-      stale: !!payload.stale,
+      stale: !!current.payload.stale,
     };
     if (envelope) this.audit?.recordAccessedSources(envelope, cardSources(opened));
     return opened;
@@ -274,56 +369,50 @@ export class CardAccess {
     const live = given ?? (await this.contexts.live(principal));
     const base = await this.open(principal, findings.base_run_id, { live });
     const { payload: card } = base;
-    const admit = (runId: string) =>
-      this.admit(principal, this.store.getAttributionRun(principal, runId), live.pkg, true);
-    const admittedSources = new Set<string>(cardSources(base));
-    const runsOf = new Map<string, string[]>();
-    for (const { dimension, run_id } of members)
-      if (dimension === null) {
-        const adm = await admit(run_id);
-        for (const source of Object.keys(adm.checked.accessed_sources)) admittedSources.add(source);
-      } else runsOf.set(dimension, [...(runsOf.get(dimension) ?? []), run_id]);
-    const columns = new Set(visibleSources(live).flatMap((s) => s.columns.map((c) => c.name)));
-    const readable = async ({ key, status }: { key: string; status?: string }) => {
-      if (!columns.has(key)) return undefined;
-      const runs = runsOf.get(key) ?? [];
-      if (!runs.length && (status === "explained" || status === "protected")) return undefined;
+    const target = base.targets.get(findings.measure.key);
+    if (!target) throw kernelErrors.forbidden(REVOKED);
+    const allowed = new Set(findings.available_dimensions.map((d) => d.key));
+    const admittedSources = new Set(cardSources(base));
+    const runs = Map.groupBy(members, (m) => m.dimension);
+    const checkRuns = async (key: string | null) => {
+      const sources: string[] = [];
+      for (const { run_id } of runs.get(key) ?? []) {
+        if (run_id === base.run.run_id || run_id === base.reference?.run.run_id) continue;
+        const run = this.store.getAttributionRun(principal, run_id);
+        const { checked } = await this.admit(principal, run, live.pkg, true);
+        sources.push(...Object.keys(checked.accessed_sources));
+      }
+      for (const source of sources) admittedSources.add(source);
+    };
+    await checkRuns(null);
+    for (const { key, status } of findings.dimensions) {
+      if (
+        !target.dimensions.some((d) => d.key === key) ||
+        (!runs.has(key) && status !== "skipped")
+      ) {
+        allowed.delete(key);
+        continue;
+      }
       try {
-        const sources: string[] = [];
-        for (const run of runs) {
-          const adm = await admit(run);
-          sources.push(...Object.keys(adm.checked.accessed_sources));
-        }
-        return sources;
+        await checkRuns(key);
       } catch (error) {
-        if (error instanceof KernelError || error instanceof KernelRequestError) return undefined;
-        throw error;
+        if (!(error instanceof KernelError || error instanceof KernelRequestError)) throw error;
+        allowed.delete(key);
       }
-    };
-    const kept = async <T extends { key: string; status?: string }>(entries: T[]) => {
-      const verdicts = await Promise.all(entries.map(readable));
-      const out: T[] = [];
-      for (let i = 0; i < entries.length; i++) {
-        const sources = verdicts[i];
-        if (!sources) continue;
-        out.push(entries[i]!);
-        for (const source of sources) admittedSources.add(source);
-      }
-      return out;
-    };
-    const [dimensions, unexplored] = [
-      await kept(findings.dimensions),
-      await kept(findings.unexplored),
-    ];
-    const redacted =
-      findings.dimensions.length +
-      findings.unexplored.length -
-      dimensions.length -
-      unexplored.length;
-    // Historical findings kept presentation fields. Only select keys from the stored
-    // analysis. Titles and units come from the same admitted card as a fresh explanation.
+    }
+    const dimensions = findings.dimensions.filter((d) => allowed.has(d.key));
+    const available_dimensions = availableDimensions(base, findings.measure.key, allowed);
+    const redacted = findings.available_dimensions.length - available_dimensions.length;
     const selected = new Set(findings.measures.map(({ key }) => key));
-    const measures = measuresOf(card).filter(({ key }) => selected.has(key));
+    const fallback = available_dimensions[0]?.key;
+    if (!fallback) throw kernelErrors.forbidden(REVOKED);
+    const measures = measuresOf(card)
+      .filter(({ key }) => selected.has(key))
+      .map((m) =>
+        m.key === findings.measure.key && !allowed.has(m.default_dimension)
+          ? { ...m, default_dimension: fallback }
+          : m,
+      );
     const measure = measures.find(({ key }) => key === findings.measure.key);
     if (!measure) throw kernelErrors.forbidden(REVOKED);
     if (!allowRedacted && redacted) throw kernelErrors.forbidden(REVOKED);
@@ -331,10 +420,10 @@ export class CardAccess {
       ...findings,
       measure,
       measures,
-      ...explained(card, findings.measure.key),
+      ...explained(measured(base, findings.measure.key)),
       run_id: id,
       dimensions,
-      unexplored,
+      available_dimensions,
       ...(redacted && { redacted_dimensions: redacted }),
     });
     if (envelope) this.audit?.recordAccessedSources(envelope, admittedSources);
