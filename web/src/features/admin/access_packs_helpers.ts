@@ -286,6 +286,7 @@ export interface AccessPackDisplaySummary {
   sourceTitles: string[];
   drilldownCount: number;
   drilldownTitles: string[];
+  hasPersonalDetails: boolean;
   scopeText: string;
   drilldownText: string;
 }
@@ -304,6 +305,7 @@ export function summarizeGrants(
   let columnCount = 0;
   const sourceTitles: string[] = [];
   const drilldownTitles: string[] = [];
+  let hasPersonalDetails = false;
   for (const source of catalogSources) {
     const grant = grants.get(source.id);
     if (!grant) continue;
@@ -315,6 +317,7 @@ export function summarizeGrants(
         (!col.hidden && !col.identity && !col.structural && grant.analysis.has(col.name)),
     ).length;
     if (grant.records.size || grant.pii.size) drilldownTitles.push(source.title);
+    if (grant.pii.size) hasPersonalDetails = true;
   }
   const sourceCount = sourceTitles.length;
   const drilldownCount = drilldownTitles.length;
@@ -324,6 +327,7 @@ export function summarizeGrants(
     sourceTitles,
     drilldownCount,
     drilldownTitles,
+    hasPersonalDetails,
     scopeText: sourceCount === 0 ? "未配置数据表" : `${sourceCount} 张表 · ${columnCount} 个字段`,
     drilldownText: drilldownCount > 0 ? `${drilldownCount} 张表可查明细` : "仅汇总",
   };

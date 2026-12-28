@@ -24,10 +24,16 @@
   }
 }
 
+.cromma-field .cromma-trigger-md > .cromma-trigger-control {
+  transition: border-color var(--duration-fast) var(--ease-standard),
+    box-shadow var(--duration-fast) var(--ease-standard);
+  &:focus-visible { outline-color: transparent; }
+}
+
 .pa-form-entry:is(:focus, :has(.cromma-input-control:focus)),
 .cromma-field .cromma-trigger-md > .cromma-trigger-control:is(:focus-visible, [data-popup-open]) {
   border-color: var(--pa-field-error, var(--color-focus));
-  box-shadow: 0 0 0 2px var(--color-hairline);
+  box-shadow: var(--cromma-focus-shade);
 }
 
 .cromma-field .cromma-trigger-md > .cromma-trigger-control:hover:not([data-disabled]) {
@@ -38,11 +44,21 @@
 .cromma-field .cromma-trigger-md > .cromma-trigger-control[data-invalid] {
   --pa-field-error: var(--color-danger);
   border-color: var(--pa-field-error);
-  &:focus-within { box-shadow: 0 0 0 2px var(--ruby-surface); }
+  &:focus-within { box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-danger) 12%, transparent); }
 }
 
 @media (pointer: coarse) {
   .pa-form-entry:not(.cromma-textarea) { height: 40px; }
   .pa-form-entry { font-size: 16px; }
   .cromma-field .cromma-trigger-md { --cromma-trigger-md: 40px; }
+}
+
+/* Reserve the second line for the control even when validation fails. */
+.pa-login-field {
+  grid-template-columns: auto minmax(0, 1fr);
+  column-gap: 8px;
+  align-items: baseline;
+
+  .cromma-field-error { grid-area: 1 / 2; justify-self: end; }
+  .pa-form-entry { grid-area: 2 / 1 / auto / -1; }
 }

@@ -1,26 +1,37 @@
+import { clockSummary, isAttribution } from "@pa/kernel/protocol";
+import { tableColumns } from "@pa/result-view";
+import { useQuery } from "@tanstack/react-query";
 import type {
   AgentTurnView,
+  TurnCard,
   BoardLayout,
   BoardPreset,
   BoardVisibility,
 } from "@pa/server/console-protocol";
-import { type FormEvent, type ReactElement, useId, useMemo, useState } from "react";
+import {
+  type FormEvent,
+  type ReactElement,
+  useId,
+  useMemo,
+  useState,
+  useLayoutEffect,
+  useRef,
+} from "react";
 import { cn } from "#/lib/cn";
 import { errorText } from "#/lib/errors";
-import { useCrystallizeBriefMutation } from "#/queries";
+import { shownCardQueryOptions, useCrystallizeBriefMutation } from "#/queries";
 import { BoardLayoutChoice, UPDATE_OPTIONS, VISIBILITY_OPTIONS } from "#/shared/choice_options";
 import {
   ChoiceCards,
   ChoiceLine,
   type ChoiceOption,
   Magpie,
-  Alert,
-  AlertDescription,
-  AlertTitle,
   Checkbox,
+  useOverlaySession,
   DialogClose,
   Input,
   Textarea,
+  TextMarkdown,
   toastManager,
 } from "#/ui/index";
 import { type BriefPiece, briefSections } from "./brief_board";
@@ -43,17 +54,58 @@ const excerpt = (markdown: string) => {
   return line.length > EXCERPT_CHARS ? `${line.slice(0, EXCERPT_CHARS)}…` : line;
 };
 
+/** Reuse the displayed card without fetching another result just to label a choice. */
+function CardContext({ card, position }: { card: TurnCard; position: number }) {
+  const { data, isError } = useQuery({ ...shownCardQueryOptions(card.run_id), enabled: false });
+  const payload = !isError && data?.payload;
+  if (!payload || isAttribution(payload))
+    return (
+      <>
+        第 {position} 张 · {card.row_count} {card.base_run_id ? "个维度" : "行"}
+      </>
+    );
+  const groups = tableColumns(payload)
+    .filter(({ column, code }) => column.role === "dimension" && !code)
+    .map(({ column }) => column.title);
+  return (
+    <>
+      {[
+        `第 ${position} 张`,
+        clockSummary(payload.clock, payload.meta.clock_points),
+        groups.length ? `按${groups.join("、")}` : undefined,
+      ]
+        .filter(Boolean)
+        .join(" · ")}
+    </>
+  );
+}
+
 function PieceRow({
   piece,
+  distinction,
   chosen,
   onChoose,
 }: {
   piece: BriefPiece;
+  distinction?: ReactElement;
   chosen: boolean;
   onChoose: (chosen: boolean) => void;
 }): ReactElement {
   const id = useId();
   const [expanded, setExpanded] = useState(false);
+  const preview = useRef<HTMLLabelElement>(null);
+  const [clipped, setClipped] = useState(false);
+  const text = piece.kind === "prose" ? excerpt(piece.markdown) : piece.card.title;
+  useLayoutEffect(() => {
+    const node = preview.current;
+    if (!node || expanded || piece.kind !== "prose") return;
+    const measure = () => setClipped(node.scrollHeight > node.clientHeight + 1);
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [piece, expanded]);
   return (
     <li className="flex items-start gap-2.5 py-1.5" data-piece={piece.kind}>
       <Checkbox
@@ -65,30 +117,33 @@ function PieceRow({
       />
       <div className="min-w-0 flex-1">
         <label
+          ref={preview}
           className={cn(
             "block wrap-anywhere text-xs leading-5",
             piece.item ? "cursor-pointer" : "text-tertiary",
             piece.kind === "prose" && "line-clamp-2 text-secondary",
+            expanded && "sr-only",
           )}
           htmlFor={id}
         >
-          {piece.kind === "prose" ? excerpt(piece.markdown) : piece.card.title}
+          {expanded ? "选择这段正文" : text}
+          {distinction && <span className="ml-2 text-secondary">{distinction}</span>}
         </label>
         {piece.kind === "prose" && (
           <>
-            <Magpie.Button
-              aria-expanded={expanded}
-              size="sm"
-              variant="ghost"
-              type="button"
-              onClick={() => setExpanded(!expanded)}
-            >
-              {expanded ? "收起正文" : "展开查看完整正文"}
-            </Magpie.Button>
             {expanded && (
-              <p className="wrap-anywhere whitespace-pre-wrap text-xs leading-5">
-                {piece.markdown}
-              </p>
+              <TextMarkdown className="text-xs leading-5 wrap-anywhere" md={piece.markdown} />
+            )}
+            {(expanded || clipped || text !== piece.markdown.trim()) && (
+              <Magpie.Button
+                aria-expanded={expanded}
+                size="sm"
+                variant="ghost"
+                type="button"
+                onClick={() => setExpanded(!expanded)}
+              >
+                {expanded ? "收起正文" : "展开查看完整正文"}
+              </Magpie.Button>
             )}
           </>
         )}
@@ -102,20 +157,19 @@ function PieceRow({
 
 /** Turns the answers of a conversation into a board of its own: cards as saved views, prose as text. */
 export function CrystallizeBriefDialog({
-  open,
-  onOpenChange,
+  onClosed,
   ...form
 }: {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
+  onClosed: () => void;
   sessionId: string;
   title: string;
   turns: readonly AgentTurnView[];
   onOpenBoard: (boardId: string) => void;
 }): ReactElement {
+  const session = useOverlaySession(onClosed);
   return (
-    <Magpie.Dialog title="存为看板" size="lg" onOpenChange={onOpenChange} open={open}>
-      {open ? <CrystallizeBriefForm {...form} onDone={() => onOpenChange(false)} /> : null}
+    <Magpie.Dialog title="存为看板" size="lg" {...session}>
+      <CrystallizeBriefForm {...form} onDone={() => session.onOpenChange(false)} />
     </Magpie.Dialog>
   );
 }
@@ -186,14 +240,12 @@ function CrystallizeBriefForm({
     <Magpie.DialogForm onSubmit={submit}>
       <Magpie.DialogBody>
         <div className="grid gap-4">
-          {failure ? (
-            <Alert variant="error">
-              <AlertTitle>{failure}</AlertTitle>
-            </Alert>
-          ) : null}
+          {failure ? <Magpie.Alert tone="danger" title={failure} role="alert" /> : null}
           <Magpie.Field label="名称">
             <Input
               maxLength={200}
+              pattern=".*\S.*"
+              title="请输入看板名称"
               onChange={(event) => setTitle(event.target.value)}
               required
               value={title}
@@ -222,14 +274,21 @@ function CrystallizeBriefForm({
             value={visibility}
           />
           {sharesText ? (
-            <Alert variant="warning">
-              <AlertDescription>
-                选中的正文会按原文向所有查看者展示，不会按查看者的组织或数据权限裁剪。请确认不含越权数据。
-              </AlertDescription>
-            </Alert>
+            <Magpie.Alert
+              tone="warning"
+              role="alert"
+              title="选中的正文会按原文向所有查看者展示，不会按查看者的组织或数据权限裁剪。请确认不含越权数据。"
+            />
           ) : null}
           <div className="flex flex-col gap-2">
             <h3 className="text-secondary text-xs">放入看板的内容</h3>
+            {items.length === 0 && (
+              <p className="text-xs text-secondary" role="status">
+                {sections.some((section) => section.pieces.some((piece) => piece.item))
+                  ? "请至少选择一项内容"
+                  : "这段对话暂无可保存的内容"}
+              </p>
+            )}
             {sections.map(({ turnId, question, pieces }) => (
               <section aria-label={question} key={turnId}>
                 {sections.length > 1 ? (
@@ -238,7 +297,7 @@ function CrystallizeBriefForm({
                   </h4>
                 ) : null}
                 <ul>
-                  {pieces.map((piece) => (
+                  {pieces.map((piece, index) => (
                     <PieceRow
                       chosen={!!piece.item && selected.has(piece.key)}
                       key={piece.key}
@@ -251,6 +310,17 @@ function CrystallizeBriefForm({
                         })
                       }
                       piece={piece}
+                      distinction={
+                        piece.kind === "card" &&
+                        pieces.some(
+                          (other) =>
+                            other !== piece &&
+                            other.kind === "card" &&
+                            other.card.title === piece.card.title,
+                        ) ? (
+                          <CardContext card={piece.card} position={index + 1} />
+                        ) : undefined
+                      }
                     />
                   ))}
                 </ul>
@@ -261,12 +331,7 @@ function CrystallizeBriefForm({
       </Magpie.DialogBody>
       <Magpie.DialogFooter>
         <DialogClose render={<Magpie.Button disabled={busy} variant="ghost" />}>取消</DialogClose>
-        <Magpie.Button
-          disabled={!title.trim() || items.length === 0}
-          loading={busy}
-          type="submit"
-          variant="primary"
-        >
+        <Magpie.Button disabled={items.length === 0} loading={busy} type="submit" variant="primary">
           存为看板
         </Magpie.Button>
       </Magpie.DialogFooter>

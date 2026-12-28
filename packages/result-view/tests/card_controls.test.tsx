@@ -999,7 +999,7 @@ test("OrgPanel 统一单树：represents_org 映射 organizations、树外组织
   expect(menu.textContent).toContain("其他组织");
   expect(menu.textContent).toContain("财务专项");
   expect(menu.textContent).toContain("事业部");
-  expect(menu.textContent).toContain(ORG_HISTORY_ATTRIBUTION_NOTE);
+  expect(menu.textContent).not.toContain("历史数据按当时归属计算");
   // Represented org must not be duplicated in the standalone org section.
   expect(menu.textContent?.split("产品与技术事业部").length).toBe(2);
 
@@ -1007,6 +1007,9 @@ test("OrgPanel 统一单树：represents_org 映射 organizations、树外组织
   await click(labelled(menu, "展开 工程研发"));
   await click(button(menu, "产品与技术事业部"));
 
+  expect(menu.textContent).not.toContain(ORG_HISTORY_ATTRIBUTION_NOTE);
+  await click(button(menu, "历史数据按当时归属计算"));
+  expect(menu.textContent).toContain(ORG_HISTORY_ATTRIBUTION_NOTE);
   // Descendants become checked + disabled while expand/collapse buttons stay enabled.
   const engBtn = button(menu, "工程研发") as HTMLButtonElement;
   const dataBtn = button(menu, "数据分析") as HTMLButtonElement;

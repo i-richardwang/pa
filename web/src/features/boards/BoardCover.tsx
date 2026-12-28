@@ -9,7 +9,7 @@ import {
 import type { MouseEvent, ReactElement } from "react";
 import { cn } from "#/lib/cn";
 import { BOARD_LAYOUT_LABELS } from "#/shared/labels";
-import { Badge, Magpie, MenuItem, RowMenu, TimeText } from "#/ui/index";
+import { Magpie, MenuItem, RowMenu, TimeText } from "#/ui/index";
 import { tileGridStyle } from "./board_model";
 import { documentCover, documentSpan } from "./document_layout";
 
@@ -121,8 +121,8 @@ export function BoardCover({
             </span>
 
             {contents && <span className="text-secondary tabular-nums">{contents}</span>}
-            {board.preset === "report" ? <Badge>已定稿</Badge> : null}
-            {board.has_drift ? <Badge variant="warning">有更新</Badge> : null}
+            {board.preset === "report" ? <Magpie.Tag>已定稿</Magpie.Tag> : null}
+            {board.has_drift ? <Magpie.Tag tone="warning">有更新</Magpie.Tag> : null}
           </div>
           <p className="text-micro text-secondary">
             <span>{audienceOf(board)}</span>

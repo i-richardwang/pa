@@ -15,7 +15,7 @@ function GrantFields({ grant }: { grant: FieldGrantSummary }) {
   );
 }
 
-function GrantRow({ grant, collapsible }: { grant: FieldGrantSummary; collapsible: boolean }) {
+function GrantRow({ grant }: { grant: FieldGrantSummary }) {
   const [open, setOpen] = useState(false);
   const id = useId();
   const counts = [
@@ -25,14 +25,14 @@ function GrantRow({ grant, collapsible }: { grant: FieldGrantSummary; collapsibl
     .filter(Boolean)
     .join(" · ");
   const title = <span className="font-medium text-sm wrap-anywhere">{grant.title}</span>;
-  if (!counts || !collapsible) {
+  if (!counts)
     return (
       <Magpie.Row>
         {title}
-        {counts ? <GrantFields grant={grant} /> : <Hint>仅可统计总量</Hint>}
+        <Hint>仅可统计总量</Hint>
       </Magpie.Row>
     );
-  }
+  const personal = grant.personal?.join("、");
   return (
     <Magpie.Row>
       <div className="flex items-center gap-2">
@@ -40,7 +40,7 @@ function GrantRow({ grant, collapsible }: { grant: FieldGrantSummary; collapsibl
           <Magpie.RowButton
             aria-expanded={open}
             aria-controls={open ? id : undefined}
-            aria-description={counts}
+            aria-description={[counts, personal].filter(Boolean).join(" · ")}
             onClick={() => setOpen(!open)}
           >
             {title}
@@ -52,6 +52,9 @@ function GrantRow({ grant, collapsible }: { grant: FieldGrantSummary; collapsibl
           className={`size-3.5 shrink-0 text-secondary ${open ? "rotate-180" : ""}`}
         />
       </div>
+      {personal && (
+        <div className="wrap-anywhere text-caption text-primary">实名字段 · {personal}</div>
+      )}
       {open && (
         <div id={id} className="relative pt-2">
           <GrantFields grant={grant} />
@@ -63,16 +66,11 @@ function GrantRow({ grant, collapsible }: { grant: FieldGrantSummary; collapsibl
 
 export function FieldGrants({ grants }: { grants: readonly FieldGrantSummary[] }) {
   if (!grants.length) return <Hint>所选权限包未授予当前数据表的访问权限。</Hint>;
-  const collapsible = grants.length > 3;
   return (
-    <div
-      className="rounded-xl"
-      data-frame={collapsible ? "rows" : undefined}
-      data-expandable-list={collapsible || undefined}
-    >
+    <div className="rounded-xl" data-frame="rows" data-expandable-list>
       <Magpie.RowList>
         {grants.map((grant) => (
-          <GrantRow key={grant.id} grant={grant} collapsible={collapsible} />
+          <GrantRow key={grant.id} grant={grant} />
         ))}
       </Magpie.RowList>
     </div>

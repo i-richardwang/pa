@@ -40,6 +40,7 @@ export function OrgPanel({ payload, host, edit, close }: PanelProps) {
   const directory = host.orgDirectory ?? { organizations: [], departments: [] };
   const [orgs, setOrgs] = useState<string[]>(chosen?.organizations ?? []);
   const [depts, setDepts] = useState<string[]>(chosen?.department_ids ?? []);
+  const [showHistory, setShowHistory] = useState(false);
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
   const [needle, setNeedle] = useState("");
   const [extraLimit, setExtraLimit] = useState(0);
@@ -264,9 +265,22 @@ export function OrgPanel({ payload, host, edit, close }: PanelProps) {
           </div>
         )}
       </div>
-      {hasDirectory && supportsDepartments && (
-        <p className="mt-2 px-1 text-2xs text-secondary">{ORG_HISTORY_ATTRIBUTION_NOTE}</p>
-      )}
+      {hasDirectory && supportsDepartments && orgs.length + depts.length > 0 ? (
+        <div className="mt-2 text-2xs text-secondary">
+          <button
+            type="button"
+            className={quietButton}
+            aria-expanded={showHistory}
+            onClick={() => setShowHistory((open) => !open)}
+          >
+            <span className="flex items-center gap-1">
+              历史数据按当时归属计算
+              <ChevronRight aria-hidden className={showHistory ? "size-3 rotate-90" : "size-3"} />
+            </span>
+          </button>
+          {showHistory ? <p className="mt-1 px-2">{ORG_HISTORY_ATTRIBUTION_NOTE}</p> : null}
+        </div>
+      ) : null}
       <PopupFooter
         note={
           orgs.length + depts.length

@@ -262,6 +262,7 @@ function AddCondition({ conditions, ...editable }: Editable & { conditions: Cond
 
 /** Active query values are editable in place. The drawing picker changes only the presentation. */
 export function CardControls({
+  hasTableSort,
   payload,
   host,
   drillHistory,
@@ -288,6 +289,7 @@ export function CardControls({
           edit && !condition.readOnly ? (
             <ConditionChip
               key={condition.key}
+              hasTableSort={hasTableSort}
               condition={condition}
               payload={payload}
               host={host}
@@ -318,8 +320,14 @@ export function CardControls({
           ))}
       </div>
       {edit && unset.length > 0 && (
-        <div className="shrink-0 rounded-lg bg-surface-primary shadow-xs @max-3xl:[&>button]:size-7 @max-3xl:[&>button]:justify-center @max-3xl:pointer-coarse:[&>button]:size-9">
-          <AddCondition conditions={unset} payload={payload} host={host} edit={edit} />
+        <div className="shrink-0 rounded-lg bg-surface-primary shadow-xs @max-sm:[&>button]:size-7 @max-sm:[&>button]:justify-center @max-sm:pointer-coarse:[&>button]:size-9">
+          <AddCondition
+            hasTableSort={hasTableSort}
+            conditions={unset}
+            payload={payload}
+            host={host}
+            edit={edit}
+          />
         </div>
       )}
     </section>

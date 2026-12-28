@@ -19,6 +19,7 @@ export function AccountDialog({ open, onOpenChange, principal }: AccountDialogPr
     new Map(Object.entries(principal.departmentLabels ?? {})),
   );
   const packNames = (principal.packs ?? []).map((pack) => pack.name);
+  const personal = principal.fieldGrants?.some((grant) => grant.personal?.length);
   const drilldownCount =
     scope.kind === "empty"
       ? 0
@@ -60,7 +61,7 @@ export function AccountDialog({ open, onOpenChange, principal }: AccountDialogPr
               value: principal.openMode
                 ? "全部实体表"
                 : drilldownCount > 0
-                  ? `${drilldownCount} 张表可查明细`
+                  ? `${drilldownCount} 张表可查明细${personal ? " · 含实名明细" : ""}`
                   : NOT_GRANTED,
             },
           ]}

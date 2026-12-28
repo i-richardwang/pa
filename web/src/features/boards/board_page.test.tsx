@@ -654,7 +654,7 @@ describe("看板编辑", () => {
     const title = () => view.getByRole("textbox", { name: "副本名称" }) as HTMLInputElement;
     await fromMenu("定稿");
     expect(title().value).toBe("经营总览 · 2026年11月定稿");
-    expect(view.getByText(/定稿仍然仅自己可见/)).toBeTruthy();
+    expect(view.queryByText(/定稿仍然仅自己可见/)).toBeNull();
     await rtl.act(async () => {
       rtl.fireEvent.change(title(), { target: { value: "临时标题" } });
     });

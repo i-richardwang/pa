@@ -679,7 +679,7 @@ async function verifyUnitsExploreAndDrilldown(page) {
     await dialog.getByRole("radio", { name: "持续跟踪（随数据更新）", exact: true }).isChecked(),
     "A saved view must keep up with its data by default",
   );
-  await dialog.getByText("数字停在现在，适合汇报留档", { exact: true }).click();
+  await dialog.getByRole("radio", { name: "保存当前结果（固定不变）", exact: true }).click();
   assert.ok(
     await dialog.getByRole("radio", { name: "保存当前结果（固定不变）", exact: true }).isChecked(),
   );
@@ -1080,7 +1080,7 @@ async function verifyAgentDefinitionBaselineAndCertify(page, baseURL, publicatio
   });
   await page.setViewportSize(viewport);
   assert.equal(await headcount.getByText(/拆分与参数|计算参数/).count(), 0);
-  await button(headcount, "展开口径说明").click();
+  await headcount.getByText("按员工编号去重计数", { exact: true }).first().waitFor();
   const recipeToggle = headcount.getByRole("button", { name: /完整定义/ });
   assert.equal(await recipeToggle.getAttribute("aria-expanded"), "false");
   await recipeToggle.click();
@@ -1179,7 +1179,7 @@ async function verifyProposalAndBriefBoard(page, session) {
   assert.equal(await prose.getByRole("checkbox", { checked: true }).count(), 0);
   const first = prose.first();
   await button(first, "展开查看完整正文").click();
-  assert.ok((await first.locator("p").innerText()).includes(agentAnswerText));
+  assert.equal((await first.innerText()).split(agentAnswerText).length, 2);
   await first.getByRole("checkbox").click();
   const pieces = await dialog.getByRole("checkbox", { checked: true }).count();
   await button(dialog, "存为看板").click();
@@ -1453,7 +1453,7 @@ async function verifyRecalculation(page) {
 
 async function verifySelectGap(page, anchor, expected) {
   const popup = page.locator(".cromma-select-popup");
-  await popup.waitFor();
+  await waitForOverlay(popup);
   const box = await anchor.boundingBox();
   const list = await popup.boundingBox();
   const gap = list.y - box.y - box.height;
@@ -1464,8 +1464,20 @@ async function verifyReleaseTools(page) {
   const group = page.getByRole("group", { name: "发布与保护" });
   const trigger = button(group, "发布详情");
   const popup = page.getByRole("dialog", { name: "当前发布详情" });
+  await page.evaluate(() => {
+    if (window.popupMotion) {
+      window.popupMotion.length = 0;
+      return;
+    }
+    window.popupMotion = [];
+    document.addEventListener("transitionrun", (event) => {
+      if (event.target.matches(".cromma-menu-surface") && event.propertyName === "transform") {
+        window.popupMotion.push(event.target.hasAttribute("data-ending-style"));
+      }
+    });
+  });
   await trigger.click();
-  await popup.waitFor();
+  await waitForOverlay(popup);
   const tools = await group.boundingBox();
   const panel = await popup.boundingBox();
   assert.ok(Math.abs(panel.y - tools.y - tools.height - 8) < 1);
@@ -1474,6 +1486,113 @@ async function verifyReleaseTools(page) {
   await page.keyboard.press("Escape");
   await popup.waitFor({ state: "hidden" });
   await trigger.and(page.locator(":focus")).waitFor();
+  assert.deepEqual(await page.evaluate(() => window.popupMotion), [false, true]);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await trigger.click();
+  await waitForOverlay(popup);
+  assert.equal(await popup.evaluate((node) => getComputedStyle(node).transitionDuration), "0s");
+  await page.keyboard.press("Escape");
+  await popup.waitFor({ state: "hidden" });
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+}
+
+async function waitForOverlay(panel) {
+  await panel.evaluate(async (node) => {
+    while (node.isConnected && node.hasAttribute("data-starting-style")) {
+      await new Promise(requestAnimationFrame);
+    }
+    await Promise.all(node.getAnimations().map((animation) => animation.finished));
+  });
+}
+
+async function verifyShellAndOverlays(page) {
+  const desktop = page.viewportSize();
+  await page.goto("/admin/users");
+  const toggle = button(page, "打开 AI 助手侧栏");
+  const create = button(page, "新建成员");
+  const pane = page.locator("[data-page-measure]");
+  const table = page.getByRole("table").first();
+  await table.getByRole("row").nth(1).waitFor();
+  for (const width of [1720, 1280, 900, 390, 320]) {
+    await page.setViewportSize({ width, height: 790 });
+    const key = await toggle.boundingBox();
+    const main = await create.boundingBox();
+    const frame = await pane.boundingBox();
+    const list = await table.boundingBox();
+    assert.equal(key.width, 36);
+    assert.equal(key.height, 36);
+    if (width >= 900) {
+      const fold = await page.locator(".cromma-shell-head button").boundingBox();
+      assert.equal(key.y, fold.y);
+      assert.equal(key.height, fold.height);
+    }
+    assert.equal(frame.x + frame.width - key.x - key.width, 10);
+    assert.ok(Math.abs(key.y + key.height / 2 - main.y - main.height / 2) < 1);
+    assert.ok(key.x - main.x - main.width >= 7.5, "Keep the shell key clear of page actions");
+    if (width === 1720) assert.ok(Math.abs(main.x + main.width - list.x - list.width) <= 1);
+  }
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 790 });
+    const before = await pane.boundingBox();
+    const side = page.locator("aside[data-presentation]");
+    await toggle.click();
+    await waitForOverlay(side);
+    const opened = await pane.boundingBox();
+    if (width === 390) assert.deepEqual(opened, before);
+    else assert.equal(before.width - opened.width, (await side.boundingBox()).width + 6);
+    await page.keyboard.press("Escape");
+    await side.waitFor({ state: "hidden" });
+    assert.deepEqual(await pane.boundingBox(), before);
+    await toggle.and(page.locator(":focus")).waitFor();
+  }
+  await page.setViewportSize(desktop);
+
+  for (const [path, label, title, property] of [
+    ["/admin/users", "新建成员", "新建成员", "scale"],
+    ["/admin/packs", "新建权限包", "新建数据权限包", "transform"],
+    ["/explore", "选择指标分析", "选择指标分析", "transform"],
+  ]) {
+    await page.goto(path);
+    const trigger = button(page, label);
+    const dialog = page.getByRole("dialog", { name: title, exact: true });
+    await page.evaluate((heading) => {
+      window.overlayTransitions = [];
+      document.addEventListener("transitionrun", (event) => {
+        if (event.target.matches(".cromma-overlay-card")) {
+          window.overlayTransitions.push({
+            property: event.propertyName,
+            closing: event.target.hasAttribute("data-ending-style"),
+            height: event.target.offsetHeight,
+            hasTitle: event.target.textContent.includes(heading),
+          });
+        }
+      });
+    }, title);
+    await trigger.click();
+    await waitForOverlay(dialog);
+    const height = await dialog.evaluate((node) => node.offsetHeight);
+    await page.keyboard.press("Escape");
+    await page.locator(".cromma-overlay-card").waitFor({ state: "detached" });
+    await trigger.and(page.locator(":focus")).waitFor();
+    const transitions = await page.evaluate(
+      (key) => window.overlayTransitions.filter((change) => change.property === key),
+      property,
+    );
+    assert.deepEqual(
+      transitions.map((change) => change.closing),
+      [false, true],
+      title,
+    );
+    assert.equal(transitions[1].height, height);
+    assert.ok(transitions[1].hasTitle);
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await trigger.click();
+    await waitForOverlay(dialog);
+    assert.equal(await dialog.evaluate((node) => getComputedStyle(node).transitionDuration), "0s");
+    await page.keyboard.press("Escape");
+    await page.locator(".cromma-overlay-card").waitFor({ state: "detached" });
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+  }
 }
 
 async function verifyRecordLayouts(page) {
@@ -1483,6 +1602,7 @@ async function verifyRecordLayouts(page) {
   await page.getByRole("menuitem", { name: "账户", exact: true }).click();
   const account = page.getByRole("dialog", { name: "账户" });
   const grant = button(account, "员工月末快照");
+  await waitForOverlay(account);
   const before = await account.boundingBox();
   await grant.click();
   await account.getByText(/员工编号、员工姓名/).waitFor();
@@ -1506,6 +1626,7 @@ async function verifyRecordLayouts(page) {
   await page.goto("/explore?view=monthly_workforce_flow");
   await page.locator('button[data-drilldown-cell="true"]').first().click();
   const sheet = page.getByRole("dialog", { name: "人员名单" });
+  await waitForOverlay(sheet);
   const cells = sheet.locator("tbody tr").first().locator("td");
   const group = await cells.nth(1).innerText();
   const pager = sheet.getByLabel("跳至页码");
@@ -1829,6 +1950,16 @@ async function verifyMobileNavigation(page) {
     if (url === "/units") {
       await button(page, "员工月末快照").click();
       const search = page.getByLabel("搜索字段", { exact: true });
+      const fields = page.getByRole("table", { name: "数据源字段" });
+      await fields.waitFor();
+      const fieldHeights = await fields
+        .getByRole("row")
+        .evaluateAll((rows) => rows.map((row) => row.offsetHeight));
+      assert.equal(new Set(fieldHeights).size, 1);
+      await button(page, "显示说明").click();
+      await fields.locator("td p").first().waitFor();
+      await button(page, "隐藏说明").click();
+      assert.equal(await fields.locator("td p").count(), 0);
       await search.fill("年龄");
       await search.press("Escape");
       assert.equal(await search.inputValue(), "");
@@ -1861,11 +1992,13 @@ async function verifyLoginLayout(page, height) {
   await submit.click();
   await email.and(page.locator(":focus")).waitFor();
   await page.getByText("请填写邮箱").waitFor();
+  assert.equal(await email.getAttribute("aria-invalid"), "true");
   assert.deepEqual(await geometry(), before);
   await email.fill(adminEmail);
   await submit.click();
   await password.and(page.locator(":focus")).waitFor();
   await page.getByText("请填写密码").waitFor();
+  assert.equal(await password.getAttribute("aria-invalid"), "true");
   await button(page, "显示密码").click();
   assert.equal(await password.getAttribute("type"), "text");
   assert.deepEqual(await geometry(), before);
@@ -1888,7 +2021,8 @@ async function verifyThemeMenu(page) {
   const account = page.getByRole("button", { name: /验收管理员.*admin@example/ });
   await account.press("Enter");
   const dark = page.getByRole("menuitemradio", { name: "深色" });
-  await dark.waitFor();
+  const menu = page.getByRole("menu").filter({ has: dark });
+  await waitForOverlay(menu);
   const group = page.getByRole("group", { name: "外观" });
   const choices = group.getByRole("menuitemradio");
   const bounds = () =>
@@ -1901,7 +2035,7 @@ async function verifyThemeMenu(page) {
   const original = await bounds();
   assert.equal(original.length, 3);
   assert.ok(original.every((box) => box.y === original[0].y && box.width >= 28));
-  await page.getByRole("menu").filter({ has: dark }).locator(":focus").waitFor();
+  await menu.locator(":focus").waitFor();
   await page.keyboard.press("End");
   await page.getByRole("menuitem", { name: "退出登录" }).and(page.locator(":focus")).waitFor();
   await page.keyboard.press("ArrowUp");
@@ -2023,6 +2157,7 @@ async function verifyGlobalCopilot(page, mockLlm, dashboard) {
   assert.doesNotMatch(await drawer.locator("[data-context-chip]").first().innerText(), /v1\b/);
   await assertNoNativeControls(drawer, "Assistant sidebar");
   const edge = page.getByRole("separator", { name: "调整 AI 助手宽度" });
+  await waitForOverlay(drawer);
   const bounds = await edge.boundingBox();
   await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + 40);
   await page.mouse.down();
@@ -2314,11 +2449,12 @@ async function verifyExploreQueryControls(page, mockLlm) {
   // 5. The unified organization tree narrows the active card with foolproof parent-child linkage,
   //    then resets cleanly back to full grant.
   const orgs = await add("组织范围", "选择组织范围");
-  await orgs.getByText(/按各历史时期实际归属生效/).waitFor();
+  assert.equal(await orgs.locator("details").count(), 0);
   await orgs.getByRole("button", { name: "展开 产品与技术事业部" }).click();
   const techBtn = orgs.getByRole("button", { name: /^产品与技术事业部/ });
   await techBtn.getByText("事业部", { exact: true }).waitFor();
   await techBtn.click();
+  await orgs.getByText("历史数据按当时归属计算").waitFor();
   const engBtn = orgs.getByRole("button", { name: /^工程研发/ });
   assert.equal(await engBtn.getAttribute("aria-pressed"), "true");
   assert.equal(await engBtn.isDisabled(), true);
@@ -2928,7 +3064,7 @@ async function verifyBoardsAndFreezeCow(page, dashboard, report) {
   const filters = page.getByRole("group", { name: "筛选" });
   await button(filters, "同比").click();
   await page.waitForURL((url) => url.searchParams.get("compare") === "yoy");
-  await filters.getByText("已有对照的视图保留原对照").waitFor();
+  assert.equal(await filters.getByText("已有对照的视图保留原对照").count(), 0);
   await readyCard(tile).waitFor();
   await boardAction(page, "演示");
   await button(page, "退出演示 · Esc").waitFor();
@@ -3176,7 +3312,7 @@ async function verifyBoardsAndFreezeCow(page, dashboard, report) {
   // Report board says its data is fixed, can preview the latest, and only permits fully locked cards in 已存视图 tab.
   await page.goto(`/boards/${report.id}`);
   await page.getByText("已定稿").first().waitFor();
-  await page.getByText("数据已固定").first().waitFor();
+  assert.equal(await page.getByText("数据已固定").count(), 0);
   await readyCard(page.getByRole("region", { name: "编制缺口（定稿）" })).waitFor();
   await verifyReportWriting(page);
   assert.equal(await offersFreezing(page), false);
@@ -3247,7 +3383,8 @@ async function verifyBoardsAndFreezeCow(page, dashboard, report) {
   const freezeDialog = page.getByRole("dialog", { name: "定稿", exact: true });
   assert.ok(await freezeDialog.getByRole("radio", { name: "另存为副本" }).isChecked());
   await freezeDialog.getByRole("radio", { name: "直接在原页定稿" }).click();
-  assert.equal(await freezeDialog.getByLabel("当前页面").inputValue(), "验收冻结画布");
+  await freezeDialog.getByText("当前页面 · 验收冻结画布").waitFor();
+  assert.equal(await freezeDialog.getByRole("textbox").count(), 0);
   await freezeDialog.getByRole("radio", { name: "另存为副本" }).click();
   await button(freezeDialog, "另存为定稿").click();
   await page.waitForURL((url) => url.pathname !== freezeBoardUrl);
@@ -3364,7 +3501,7 @@ async function verifyAdminAndViewer(admin, viewer, scopedUser, boardPath) {
   const restrictedPackRow = assetRow(admin, restrictedPackName);
   await restrictedPackRow.waitFor();
   await restrictedPackRow.getByText("1 张表 · 2 个字段").waitFor();
-  await restrictedPackRow.getByText("仅汇总").waitFor();
+  await restrictedPackRow.getByRole("cell", { name: "仅汇总", exact: true }).waitFor();
   await restrictedPackRow.getByText("0 人").waitFor();
 
   // 2. Verify two-role model (普通用户/管理员), org scope options, unified OrgTree persistence,
@@ -3378,8 +3515,22 @@ async function verifyAdminAndViewer(admin, viewer, scopedUser, boardPath) {
   await scopedDialog.getByLabel(/初始密码/).fill(password);
 
   const rolePicker = scopedDialog.getByRole("combobox", { name: "角色" });
+  await waitForOverlay(scopedDialog);
+  const packInfo = button(scopedDialog, "「员工实名明细」的说明");
+  const drillPack = scopedDialog.getByRole("checkbox", { name: /员工实名明细/ });
+  await packInfo.click();
+  const details = admin.getByRole("dialog", { name: "「员工实名明细」的说明" });
+  await details
+    .getByText(/员工月末快照/)
+    .first()
+    .waitFor();
+  assert.equal(await drillPack.isChecked(), false);
+  await admin.keyboard.press("Escape");
+  await details.waitFor({ state: "hidden" });
+  await packInfo.and(admin.locator(":focus")).waitFor();
   const passwordBox = await scopedDialog.locator(".cromma-password-input").boundingBox();
   const roleBox = await rolePicker.boundingBox();
+  assert.equal(passwordBox.height, 36);
   assert.equal(passwordBox.height, roleBox.height);
   assert.equal(passwordBox.y, roleBox.y);
   await rolePicker.click();
@@ -3393,10 +3544,27 @@ async function verifyAdminAndViewer(admin, viewer, scopedUser, boardPath) {
 
   const orgTreeSection = scopedDialog.getByRole("region", { name: "组织架构" });
   await orgTreeSection.waitFor();
-  await scopedDialog.getByText(/按各历史时期实际归属生效/).waitFor();
+  assert.equal(await scopedDialog.getByText("历史数据按当时归属计算").count(), 0);
   assert.equal(await scopedDialog.getByRole("region", { name: "组织", exact: true }).count(), 0);
-  await orgTreeSection.getByRole("button", { name: "展开产品与技术事业部" }).click();
-  await orgTreeSection.getByText("产品与技术事业部", { exact: true }).click();
+  const expand = button(orgTreeSection, "展开产品与技术事业部");
+  await expand.scrollIntoViewIfNeeded();
+  const arrow = await expand.boundingBox();
+  await expand.click();
+  assert.deepEqual(await button(orgTreeSection, "收起产品与技术事业部").boundingBox(), arrow);
+  const rootName = orgTreeSection.getByText("产品与技术事业部", { exact: true });
+  await rootName.scrollIntoViewIfNeeded();
+  const rootPosition = await rootName.boundingBox();
+  await rootName.click();
+  assert.deepEqual(
+    await rootName.boundingBox(),
+    rootPosition,
+    "Selection must keep the tree in place",
+  );
+  await scopedDialog.getByText("历史数据按当时归属计算").waitFor();
+  const removeOrg = button(scopedDialog, "移除组织产品与技术事业部");
+  await removeOrg.press("Enter");
+  await scopedDialog.getByLabel("搜索组织或部门").and(admin.locator(":focus")).waitFor();
+  await rootName.click();
   const childCheck = orgTreeSection.locator("label", { hasText: "工程研发" }).getByRole("checkbox");
   assert.equal(await childCheck.isChecked(), true);
   assert.equal(await childCheck.isDisabled(), true);
@@ -3512,7 +3680,7 @@ async function verifyAdminAndViewer(admin, viewer, scopedUser, boardPath) {
   await editPackSheet.getByRole("checkbox", { name: "员工姓名", exact: true }).click();
   await button(editPackSheet, "保存权限包").click();
   await editPackSheet.waitFor({ state: "hidden" });
-  await restrictedPackRow.getByText("1 张表可查明细").waitFor();
+  await restrictedPackRow.getByRole("cell", { name: "含实名明细", exact: true }).waitFor();
 
   await scopedUser.reload();
   assert.equal(scopedUser.url(), pureAggregateRunUrl);
@@ -3534,7 +3702,7 @@ async function verifyAdminAndViewer(admin, viewer, scopedUser, boardPath) {
   );
   await scopedUser.keyboard.press("Escape");
   await drillSheet.waitFor({ state: "hidden" });
-  await checkScopedAccount("1 张表可查明细");
+  await checkScopedAccount("1 张表可查明细 · 含实名明细");
 
   // 5. Revoke drilldown on the pack -> pure-aggregate run MUST STILL OPEN, just without drilldown buttons!
   await admin.goto("/admin?tab=packs");
@@ -3544,7 +3712,7 @@ async function verifyAdminAndViewer(admin, viewer, scopedUser, boardPath) {
   await editPackSheet.getByRole("checkbox", { name: "员工姓名", exact: true }).click();
   await button(editPackSheet, "保存权限包").click();
   await editPackSheet.waitFor({ state: "hidden" });
-  await restrictedPackRow.getByText("仅汇总").waitFor();
+  await restrictedPackRow.getByRole("cell", { name: "仅汇总", exact: true }).waitFor();
 
   await scopedUser.reload();
   assert.equal(scopedUser.url(), pureAggregateRunUrl);
@@ -3880,6 +4048,16 @@ async function verifyPermissionConvergence(admin, zeroPackAdmin, report, errors)
   await adminLockRow.waitFor();
   await adminLockRow.getByText("1 张表 · 2 个字段").waitFor();
 
+  // A description is searchable without taking a second line in the unfiltered list.
+  const verifyPackDescription = async (page, row, description) => {
+    const search = page.getByRole("searchbox", { name: "搜索数据权限包" });
+    await search.fill(description);
+    await row.getByText(description, { exact: true }).waitFor();
+    await search.clear();
+    await row.getByText(description, { exact: true }).waitFor({ state: "detached" });
+    await row.waitFor();
+  };
+
   // Edit ONLY description; configured source/column rules must remain completely intact.
   await adminLockRow.click();
   const adminLockSheet = admin.getByRole("dialog", { name: `编辑「${lockPackName}」` });
@@ -3887,7 +4065,7 @@ async function verifyPermissionConvergence(admin, zeroPackAdmin, report, errors)
   await adminLockSheet.getByLabel("说明（可选）", { exact: true }).fill("仅修改说明保留源规则");
   await button(adminLockSheet, "保存权限包").click();
   await adminLockSheet.waitFor({ state: "hidden" });
-  await adminLockRow.getByText("仅修改说明保留源规则").waitFor();
+  await verifyPackDescription(admin, adminLockRow, "仅修改说明保留源规则");
   await adminLockRow.getByText("1 张表 · 2 个字段").waitFor();
 
   await adminLockRow.click();
@@ -3905,7 +4083,7 @@ async function verifyPermissionConvergence(admin, zeroPackAdmin, report, errors)
   await zeroPackAdmin.goto("/admin?tab=packs");
   const zeroLockRow = assetRow(zeroPackAdmin, lockPackName);
   await zeroLockRow.waitFor();
-  await zeroLockRow.getByText("仅修改说明保留源规则").waitFor();
+  await verifyPackDescription(zeroPackAdmin, zeroLockRow, "仅修改说明保留源规则");
 
   await adminLockRow.click();
   await adminLockSheet.waitFor();
@@ -3916,7 +4094,7 @@ async function verifyPermissionConvergence(admin, zeroPackAdmin, report, errors)
   await adminLockSheet.getByLabel("说明（可选）", { exact: true }).fill("管理员一提交的说明");
   await button(adminLockSheet, "保存权限包").click();
   await adminLockSheet.waitFor({ state: "hidden" });
-  await adminLockRow.getByText("管理员一提交的说明").waitFor();
+  await verifyPackDescription(admin, adminLockRow, "管理员一提交的说明");
 
   await zeroLockSheet.getByLabel("说明（可选）", { exact: true }).fill("管理员二并发过期的说明");
   const conflictBefore = errors.length;
@@ -3932,7 +4110,7 @@ async function verifyPermissionConvergence(admin, zeroPackAdmin, report, errors)
   );
   await button(zeroLockSheet, "取消").click();
   await zeroLockSheet.waitFor({ state: "hidden" });
-  await zeroLockRow.getByText("管理员一提交的说明").waitFor();
+  await verifyPackDescription(zeroPackAdmin, zeroLockRow, "管理员一提交的说明");
   await zeroLockRow.getByText("1 张表 · 2 个字段").waitFor();
   assert.equal(
     await zeroPackAdmin.getByText("管理员二并发过期的说明").count(),
@@ -4890,6 +5068,15 @@ async function verifyTouchCatalogs(page, dashboardId) {
   await page.waitForFunction((input) => !input.value, await search.elementHandle());
   await search.and(page.locator(":focus")).waitFor();
   const boxes = catalog.getByRole("checkbox");
+  const rowHeight = (title) =>
+    button(catalog, title).evaluate((node) => node.closest("li").offsetHeight);
+  assert.equal(await rowHeight("在职人数"), await rowHeight("在职 FTE"), "说明入口不改变单行高度");
+  await button(catalog, "展开说明").first().tap();
+  await search.fill("不存在的指标名称");
+  await button(catalog, "收起说明").first().waitFor({ state: "hidden" });
+  await search.fill("");
+  await button(catalog, "收起说明").first().tap();
+  assert.equal(await catalog.getByRole("checkbox", { checked: true }).count(), 0);
   for (let i = 0; i < 12; i++) await boxes.nth(i).tap();
   const next = boxes.nth(12);
   const title = (await next.getAttribute("aria-label")).replace("勾选组合指标 ", "");
@@ -5082,6 +5269,8 @@ async function main() {
     const responsive = await newPage({
       storageState: await admin.context().storageState(),
     });
+    await verifyShellAndOverlays(responsive);
+    console.log("✓ 页头操作与助手位置、弹窗和抽屉进退场、焦点与减少动态效果");
     await verifyRecordLayouts(responsive);
     await verifyListLayouts(responsive);
     await verifyCompactControls(responsive);

@@ -7,11 +7,11 @@ import { LoadFailure } from "#/shared/LoadFailure";
 import {
   Hint,
   Magpie,
+  useOverlayTarget,
   Sheet,
   SheetDescription,
   SheetHeader,
   SheetPanel,
-  SheetPopup,
   SheetTitle,
   toastManager,
   toastMutationFailure,
@@ -33,17 +33,22 @@ export function DriftCompareSheet({
   canUpgrade: boolean;
   onClose: () => void;
 }): ReactElement {
+  const { shown: shownTile, onClosed } = useOverlayTarget(tile);
   return (
-    <Sheet onOpenChange={(open) => !open && onClose()} open={tile != null}>
-      <SheetPopup className="sm:max-w-3xl" side="right">
+    <Sheet
+      onClosed={onClosed}
+      onOpenChange={(open) => !open && onClose()}
+      open={tile != null}
+      header={
         <SheetHeader>
           <SheetTitle>版本对比</SheetTitle>
-          <SheetDescription>{tile?.artifact.title}</SheetDescription>
+          <SheetDescription>{shownTile?.artifact.title}</SheetDescription>
         </SheetHeader>
-        {tile ? (
-          <DriftBody boardId={boardId} canUpgrade={canUpgrade} onDone={onClose} tile={tile} />
-        ) : null}
-      </SheetPopup>
+      }
+    >
+      {shownTile ? (
+        <DriftBody boardId={boardId} canUpgrade={canUpgrade} onDone={onClose} tile={shownTile} />
+      ) : null}
     </Sheet>
   );
 }

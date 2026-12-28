@@ -36,6 +36,7 @@ interface Leads {
 }
 /** One measure's part of a definition, with what it takes to put its terms in words. */
 interface Scope extends Leads {
+  shownSource?: string;
   definition: Definition;
   ctx: TermContext;
   /** Keys of figures and measures that kept their name, though they compute something else now. */
@@ -278,11 +279,13 @@ function RowsBranch({
         })}
       </Entry>
       <Entry term="数据来源">
-        {reads.map((read) => (
-          <Fact key={read.fp} site={read.site} onJumpStep={onJumpStep}>
-            {read.source_title} · {read.time_label}
-          </Fact>
-        ))}
+        {reads
+          .filter((read) => !scope.shownSource || read.source_title !== scope.shownSource)
+          .map((read) => (
+            <Fact key={read.fp} site={read.site} onJumpStep={onJumpStep}>
+              {read.source_title} · {read.time_label}
+            </Fact>
+          ))}
       </Entry>
       <Entry term="默认范围">
         {reads.flatMap(({ scope: left }) =>
@@ -633,16 +636,34 @@ function DefinitionBody({
   params,
   keptNames,
   nested = false,
+  summarized,
+  shownSource,
   ...leads
 }: Leads &
   Pick<Scope, "definition" | "keptNames"> &
-  Pick<TermContext, "params"> & { title?: string; nested?: boolean }) {
+  Pick<TermContext, "params"> & {
+    title?: string;
+    nested?: boolean;
+    summarized?: boolean;
+    shownSource?: string;
+  }) {
   const { measures, figures, uses, result, org_context } = definition;
   const several = measures.length > 1;
   const told = new Set(Object.values(figures).map(({ rows }) => rows));
   const scopeOf = (measure?: MeasureDef): Scope => {
     const labels = resolveLeafLabels(measure, definition);
-    return { ...leads, definition, ctx: { labels, params }, keptNames, told };
+    // Only a direct aggregate's source and observation time are present together on the ticket.
+    const formula = measure?.formula;
+    const rows = formula?.t === "figure" && definition.rows[figures[formula.key]!.rows];
+    const single = !several && rows && rows.steps.filter((step) => step.r === "read").length === 1;
+    return {
+      ...leads,
+      definition,
+      ctx: { labels, params },
+      keptNames,
+      told,
+      shownSource: single ? shownSource : undefined,
+    };
   };
   const whole = scopeOf(several ? undefined : measures[0]);
   const formulas = measures.map(({ formula }) => formula);
@@ -666,7 +687,7 @@ function DefinitionBody({
         <Entry term="结果处理">
           {result.length > 0 && <Steps {...whole} steps={result} unit="分组" />}
         </Entry>
-        <Entry term="组织归属">{org_context && <p>{org_context}</p>}</Entry>
+        <Entry term="组织归属">{!summarized && org_context && <p>{org_context}</p>}</Entry>
       </Facts>
       <Branches {...whole} leaves={others} drawn startsOpen={false} />
     </div>
@@ -681,6 +702,8 @@ export function ReadingView({
   params,
   title,
   compact = false,
+  summarized,
+  shownSource,
   keptNames = NONE_KEPT,
   onOpenMetric,
   currentVersions,
@@ -693,6 +716,8 @@ export function ReadingView({
   title?: string;
   /** Closer lines, for a definition that is one part of what is on show. */
   compact?: boolean;
+  summarized?: boolean;
+  shownSource?: string;
   /** Keys of the figures and measures a `DefinitionDiff` finds changed under the name they had. */
   keptNames?: ReadonlySet<string>;
 }) {
@@ -703,6 +728,8 @@ export function ReadingView({
     >
       <DefinitionBody
         definition={reading}
+        summarized={summarized}
+        shownSource={shownSource}
         title={title}
         params={params}
         keptNames={keptNames}

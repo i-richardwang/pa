@@ -34,7 +34,7 @@ export function sortSummary({ payload, host }: ControlProps): string | undefined
 export const limitable = (payload: CrystalBoxPayload): boolean =>
   payload.view_spec.limit !== undefined || analyzeResult(payload).clockCount <= 1;
 
-export function SortPanel({ payload, host, edit, close }: PanelProps) {
+export function SortPanel({ payload, host, edit, close, hasTableSort }: PanelProps) {
   const view = payload.view_spec;
   const [sort, ...then] = view.sort ?? [];
   const [column, setColumn] = useState(sort?.column ?? "");
@@ -68,9 +68,8 @@ export function SortPanel({ payload, host, edit, close }: PanelProps) {
       }}
     >
       <p className="text-2xs text-secondary">
-        {limitable(payload)
-          ? "查询时先排名，再取前 N 项。表头排序只调整已选结果的顺序。"
-          : "排名会重新查询。表头排序只调整当前结果的顺序。"}
+        {limitable(payload) ? "先排名，再取前 N 项。" : "排名会重新查询。"}
+        {hasTableSort && "表头排序只改变当前结果的顺序。"}
       </p>
       <fieldset
         aria-label="排名依据"

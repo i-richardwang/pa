@@ -4,9 +4,8 @@ import { ArchiveIcon, PencilIcon, PlusIcon, RotateCcwIcon } from "lucide-react";
 import { type ReactElement, useMemo, useState } from "react";
 import { governanceQueryOptions, termsQueryOptions, useSetTermArchivedMutation } from "#/queries";
 import { LoadFailure } from "#/shared/LoadFailure";
-import { buildTermMemberOptions, filterBusinessTerms } from "#/shared/terms";
+import { buildTermMemberOptions, filterBusinessTerms, termMatch } from "#/shared/terms";
 import {
-  Badge,
   ControlCell,
   EmptyPanel,
   HeaderTextAction,
@@ -32,6 +31,7 @@ import {
   toastMutationFailure,
   toastWithUndo,
   useSetTitlebarActions,
+  Magpie,
 } from "#/ui/index";
 import { PanelProgress } from "./PanelProgress";
 import { TermEditorDialog } from "./TermEditorDialog";
@@ -86,8 +86,8 @@ export function TermsAdminPanel(): ReactElement {
     const byStatus = (termsQuery.data ?? []).filter(
       (term) => filter === "all" || (term.archived_at === null) === (filter === "active"),
     );
-    return filterBusinessTerms(byStatus, keyword);
-  }, [termsQuery.data, filter, keyword]);
+    return filterBusinessTerms(byStatus, keyword, memberById);
+  }, [termsQuery.data, filter, keyword, memberById]);
 
   function setArchived(term: BusinessTerm, archived: boolean): void {
     const verb = archived ? "归档" : "恢复";
@@ -184,60 +184,71 @@ export function TermsAdminPanel(): ReactElement {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {visibleTerms.map((term) => (
-                <OpenRow key={term.id} onOpen={() => setEditor({ open: true, term })}>
-                  <TableCell className="min-w-0">
-                    <div className="flex min-w-0 items-center gap-2">
-                      <RowTitle
-                        description={formatTermAliases(term.aliases)}
-                        title={<RowOpener>{term.name}</RowOpener>}
-                      />
-                      {term.archived_at !== null && filter === "all" ? <Badge>已归档</Badge> : null}
-                    </div>
-                  </TableCell>
-                  <TableCell className="min-w-0">
-                    <span
-                      className="line-clamp-2 whitespace-normal text-pretty text-secondary text-caption leading-5"
-                      title={term.context ? `${term.definition}\n${term.context}` : term.definition}
-                    >
-                      {term.definition}
-                    </span>
-                  </TableCell>
-                  <TableCell className="min-w-0 @max-3xl/admin:hidden">
-                    <TermMembers members={resolveTermMembers(term, memberById)} />
-                  </TableCell>
-                  <TableCell className="text-secondary text-caption tabular-nums @max-xl/admin:hidden">
-                    <TimeText value={term.updated_at} />
-                  </TableCell>
-                  <ControlCell className="w-12 px-1.5">
-                    <RowMenu label={`术语操作：${term.name}`}>
-                      <MenuItem
-                        onClick={() => setEditor({ open: true, term })}
-                        icon={<PencilIcon />}
+              {visibleTerms.map((term) => {
+                const hit = termMatch(term, keyword, memberById);
+                return (
+                  <OpenRow key={term.id} onOpen={() => setEditor({ open: true, term })}>
+                    <TableCell className="min-w-0">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <RowTitle
+                          description={
+                            hit && hit.kind !== "definition"
+                              ? hit.text
+                              : formatTermAliases(term.aliases)
+                          }
+                          title={<RowOpener>{term.name}</RowOpener>}
+                        />
+                        {term.archived_at !== null && filter === "all" ? (
+                          <Magpie.Tag>已归档</Magpie.Tag>
+                        ) : null}
+                      </div>
+                    </TableCell>
+                    <TableCell className="min-w-0">
+                      <span
+                        className="line-clamp-2 whitespace-normal text-pretty text-secondary text-caption leading-5"
+                        title={
+                          term.context ? `${term.definition}\n${term.context}` : term.definition
+                        }
                       >
-                        编辑
-                      </MenuItem>
-                      {term.archived_at !== null ? (
+                        {hit?.kind === "definition" ? hit.text : term.definition}
+                      </span>
+                    </TableCell>
+                    <TableCell className="min-w-0 @max-3xl/admin:hidden">
+                      <TermMembers members={resolveTermMembers(term, memberById)} />
+                    </TableCell>
+                    <TableCell className="text-secondary text-caption tabular-nums @max-xl/admin:hidden">
+                      <TimeText value={term.updated_at} />
+                    </TableCell>
+                    <ControlCell className="w-12 px-1.5">
+                      <RowMenu label={`术语操作：${term.name}`}>
                         <MenuItem
-                          disabled={archiveMutation.isPending}
-                          onClick={() => setArchived(term, false)}
-                          icon={<RotateCcwIcon />}
+                          onClick={() => setEditor({ open: true, term })}
+                          icon={<PencilIcon />}
                         >
-                          恢复
+                          编辑
                         </MenuItem>
-                      ) : (
-                        <MenuItem
-                          disabled={archiveMutation.isPending}
-                          onClick={() => setArchived(term, true)}
-                          icon={<ArchiveIcon />}
-                        >
-                          归档
-                        </MenuItem>
-                      )}
-                    </RowMenu>
-                  </ControlCell>
-                </OpenRow>
-              ))}
+                        {term.archived_at !== null ? (
+                          <MenuItem
+                            disabled={archiveMutation.isPending}
+                            onClick={() => setArchived(term, false)}
+                            icon={<RotateCcwIcon />}
+                          >
+                            恢复
+                          </MenuItem>
+                        ) : (
+                          <MenuItem
+                            disabled={archiveMutation.isPending}
+                            onClick={() => setArchived(term, true)}
+                            icon={<ArchiveIcon />}
+                          >
+                            归档
+                          </MenuItem>
+                        )}
+                      </RowMenu>
+                    </ControlCell>
+                  </OpenRow>
+                );
+              })}
             </TableBody>
           </ListTable>
         )}
@@ -268,7 +279,7 @@ function TermMembers({
       <span className="truncate text-secondary text-caption" title={titles}>
         {titles}
       </span>
-      {offline > 0 ? <Badge variant="warning">{offline} 项已下线</Badge> : null}
+      {offline > 0 ? <Magpie.Tag tone="warning">{offline} 项已下线</Magpie.Tag> : null}
     </div>
   );
 }

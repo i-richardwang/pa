@@ -7,6 +7,7 @@ import {
   XIcon,
 } from "lucide-react";
 import {
+  type CSSProperties,
   type KeyboardEvent,
   type ReactElement,
   useLayoutEffect,
@@ -153,12 +154,15 @@ export function AgentWorkspace({
       data-presentation={presentation}
       role={full ? "region" : "complementary"}
       aria-label={full ? "AI 对话" : "AI 助手"}
-      className={
-        !visible
-          ? "hidden"
-          : `@container/page flex min-h-0 min-w-0 flex-col bg-page outline-none ${full ? "flex-1 overflow-hidden rounded-3xl" : covering ? "fixed inset-0 z-30 shadow-popover-glow sm:inset-1.5 sm:left-auto sm:w-105 sm:rounded-3xl" : "relative shrink-0 rounded-3xl"}`
+      inert={!visible}
+      aria-hidden={!visible || undefined}
+      data-placement={full ? undefined : overlay ? "cover" : "dock"}
+      className={`@container/page flex min-h-0 min-w-0 flex-col bg-page outline-none ${full ? "flex-1 overflow-hidden rounded-3xl" : overlay ? "fixed inset-0 z-30 shadow-popover-glow sm:inset-1.5 sm:left-auto sm:w-105 sm:rounded-3xl" : "relative shrink-0 rounded-3xl"}`}
+      style={
+        !full && !overlay
+          ? ({ "--assistant-width": `${Magpie.widthWithin(bounds, made)}px` } as CSSProperties)
+          : undefined
       }
-      style={docked && !overlay ? { width: Magpie.widthWithin(bounds, made) } : undefined}
       onKeyDown={(event) => {
         if (
           !docked ||
@@ -253,15 +257,13 @@ export function AgentWorkspace({
           />
         )}
       />
-      {dialog?.id === sessionId && dialog?.kind === "delete" && (
-        <DeleteSessionDialog sessionId={dialog.id} onClose={close} />
-      )}
+      <DeleteSessionDialog
+        sessionId={dialog?.kind === "delete" && dialog.id === sessionId ? dialog.id : undefined}
+        onClose={close}
+      />
       {dialog?.id === sessionId && dialog?.kind === "brief" && (
         <CrystallizeBriefDialog
-          open
-          onOpenChange={(open) => {
-            if (!open) close();
-          }}
+          onClosed={close}
           onOpenBoard={(id) => onNavigate(`/boards/${encodeURIComponent(id)}`)}
           sessionId={dialog.id}
           title={title}

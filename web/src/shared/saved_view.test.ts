@@ -6,6 +6,7 @@ import {
   boardPin,
   artifactHasDrift,
   artifactMetricSummary,
+  savedViewContexts,
   artifactModeBadge,
   defaultPinForm,
   filterArtifacts,
@@ -71,6 +72,17 @@ const artifact = {
 } as unknown as ArtifactView;
 
 describe("saved_view", () => {
+  test("同名同说明的已存视图用不同的观察期区分，排除归档项", () => {
+    const prior = {
+      ...artifact,
+      id: "earlier",
+      clock_pin: { ...artifact.clock_pin, resolved_points: ["2026-10"] },
+    };
+    const contexts = savedViewContexts([artifact, prior]);
+    expect(contexts.get("a1")).toContain("11月");
+    expect(contexts.get("earlier")).toContain("10月");
+    expect(savedViewContexts([artifact, { ...prior, archived: true }]).size).toBe(0);
+  });
   test("saveArtifactInput 默认随数据更新，仅在相对时点模式下携带 relative_clock", () => {
     const form = defaultPinForm(payload);
     expect(saveArtifactInput("run_1", form)).toEqual({

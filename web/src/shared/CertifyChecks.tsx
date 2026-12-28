@@ -5,8 +5,6 @@ import { type ReactElement, useId } from "react";
 import {
   Button,
   CheckboxField,
-  Field,
-  FieldLabel,
   Hint,
   Input,
   Menu,
@@ -177,8 +175,7 @@ function Check({
             value={draft.column}
           />
         </Magpie.Field>
-        <Field>
-          <FieldLabel htmlFor={`${fieldId}-clock`}>时点</FieldLabel>
+        <Magpie.Field label="时点">
           <Input
             autoComplete="off"
             id={`${fieldId}-clock`}
@@ -186,7 +183,7 @@ function Check({
             placeholder="如 2026-11"
             value={draft.clock}
           />
-        </Field>
+        </Magpie.Field>
         <Magpie.Field label="核对对象">
           <Magpie.Select
             options={whom}
@@ -195,10 +192,10 @@ function Check({
           />
         </Magpie.Field>
         <div className="flex min-w-0 gap-1">
-          <Field className="min-w-0">
-            <FieldLabel htmlFor={`${fieldId}-value`}>
-              {unit === "percent" ? "已核实的值（%）" : "已核实的值"}
-            </FieldLabel>
+          <Magpie.Field
+            label={unit === "percent" ? "已核实的值（%）" : "已核实的值"}
+            className="min-w-0"
+          >
             <Input
               aria-describedby={reading ? `${fieldId}-reading` : undefined}
               aria-invalid={refused ? true : undefined}
@@ -208,7 +205,7 @@ function Check({
               placeholder={unit === "percent" ? "如 3.2 或 3.2%" : "如 2246"}
               value={draft.value}
             />
-          </Field>
+          </Magpie.Field>
           {typeof unit === "object" && (
             <Magpie.Field label="来源单位" className="w-auto max-w-1/2 shrink-0">
               <Magpie.Select<NonNullable<CheckDraft["scale"]>>
@@ -236,8 +233,7 @@ function Check({
           </div>
         )}
         {params.map((def) => (
-          <Field key={def.name}>
-            <FieldLabel htmlFor={`${fieldId}-param-${def.name}`}>{def.title}</FieldLabel>
+          <Magpie.Field label={def.title} key={def.name}>
             <Input
               autoComplete="off"
               id={`${fieldId}-param-${def.name}`}
@@ -247,15 +243,14 @@ function Check({
               placeholder={paramPlaceholder(def)}
               value={draft.params[def.name] ?? ""}
             />
-          </Field>
+          </Magpie.Field>
         ))}
       </div>
       {draft.row.length > 0 && picked < 0 ? (
         <div className="grid gap-2.5 sm:grid-cols-2">
           {draft.row.map(({ column, value }) => (
             <div className="flex items-center gap-1" key={column}>
-              <Field>
-                <FieldLabel htmlFor={`${fieldId}-row-${column}`}>{titleOf(column)}</FieldLabel>
+              <Magpie.Field label={titleOf(column)}>
                 <Input
                   autoComplete="off"
                   id={`${fieldId}-row-${column}`}
@@ -270,7 +265,7 @@ function Check({
                   placeholder="分组的取值"
                   value={groupText(value)}
                 />
-              </Field>
+              </Magpie.Field>
               {!fixedSet.has(column) ? (
                 <Button
                   aria-label={`不按${titleOf(column)}分组`}

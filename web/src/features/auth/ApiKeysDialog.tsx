@@ -8,7 +8,7 @@ import { apiKeysQueryOptions, useCreateApiKeyMutation, useRevokeApiKeyMutation }
 import { LoadFailure } from "#/shared/LoadFailure";
 import {
   Magpie,
-  Badge,
+  useOverlayTarget,
   Button,
   CheckboxField,
   CopyButton,
@@ -18,9 +18,6 @@ import {
   DialogPanel,
   DialogPopup,
   DialogTitle,
-  Field,
-  FieldError,
-  FieldLabel,
   Form,
   FormError,
   Input,
@@ -72,6 +69,7 @@ export function ApiKeysDialog({ open, onOpenChange }: ApiKeysDialogProps): React
   const [issued, setIssued] = useState<IssuedKey | null>(null);
   const [saved, setSaved] = useState(false);
   const [revokeTarget, setRevokeTarget] = useState<ApiKey | null>(null);
+  const { shown: revokingName, onClosed } = useOverlayTarget(revokeTarget?.name);
 
   const keys = keysQuery.data?.toSorted((a, b) => b.created_at.localeCompare(a.created_at));
   const locked = issued !== null && !saved;
@@ -179,12 +177,13 @@ export function ApiKeysDialog({ open, onOpenChange }: ApiKeysDialogProps): React
       </Dialog>
 
       <Magpie.ConfirmDialog
+        onClosed={onClosed}
         onOpenChange={(next) => {
           if (!next) setRevokeTarget(null);
         }}
         open={revokeTarget !== null}
         busy={revokeMutation.isPending}
-        title={<>吊销「{revokeTarget?.name || "未命名"}」？</>}
+        title={<>吊销「{revokingName || "未命名"}」？</>}
         description="使用此密钥的客户端与脚本会立即失去访问权限，且无法恢复，需要重新创建密钥。"
         confirmLabel="吊销密钥"
         onConfirm={handleConfirmRevoke}
@@ -225,7 +224,7 @@ function ApiKeyRow({
         </span>
       </div>
       {expired ? (
-        <Badge variant="warning">已过期</Badge>
+        <Magpie.Tag tone="warning">已过期</Magpie.Tag>
       ) : (
         <span className="shrink-0 text-secondary">
           {item.expires_at === null ? (
@@ -278,8 +277,10 @@ function CreateKeyStep({
   return (
     <Form className="contents" onSubmit={handleSubmit}>
       <DialogPanel className="grid gap-4">
-        <Field validate={(value) => (String(value).trim() ? null : "请填写名称")}>
-          <FieldLabel htmlFor="api-key-name">名称</FieldLabel>
+        <Magpie.Field
+          label="名称"
+          validate={(value) => (String(value).trim() ? null : "请填写名称")}
+        >
           <Input
             autoFocus
             id="api-key-name"
@@ -291,8 +292,7 @@ function CreateKeyStep({
             placeholder="如：桌面端"
             value={name}
           />
-          <FieldError />
-        </Field>
+        </Magpie.Field>
         <Magpie.Field label="有效期">
           <Magpie.Select
             options={EXPIRY_OPTIONS}

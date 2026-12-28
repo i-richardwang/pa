@@ -211,6 +211,9 @@ export function CrystalBoxCard({
         {decision}
         <ActionFeedback feedback={{ ...host.feedback, notice: undefined }} />
         <CardControls
+          hasTableSort={
+            stage.presentation.mode === "chart" && shown === "table" && table.columns.length > 0
+          }
           payload={payload}
           host={host}
           drillHistory={drillHistory}

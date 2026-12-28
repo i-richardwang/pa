@@ -4,7 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactElement, type ReactNode, useState } from "react";
 import { orgDirectoryQueryOptions, sessionQueryOptions } from "#/queries";
 import { TextIcon } from "lucide-react";
-import { Badge, Button, Magpie, isComposingKey, useCommittedText } from "#/ui/index";
+import { Button, Magpie, isComposingKey, useCommittedText } from "#/ui/index";
 import { cn } from "#/lib/cn";
 import { onlyOrgName, orgScopeSize } from "./board_model";
 
@@ -14,18 +14,19 @@ function boardFacts(
   watermark: string | null,
   latest: boolean,
   granted: string | null,
+  editing: boolean,
 ): string {
   const facts: string[] = [];
   if (board.tiles.some((tile) => tile.kind === "artifact")) {
     if (latest) facts.push("正在预览最新数据，沿用原口径");
-    else if (board.preset === "report") facts.push("数据已固定");
-    else if (watermark) facts.push(`可见数据最晚至 ${periodText(watermark)}`);
+    else if (watermark && board.preset !== "report")
+      facts.push(`可见数据最晚至 ${periodText(watermark)}`);
   }
   if (granted) facts.push(`只含${granted}`);
   if (!board.archived)
     facts.push(
       board.visibility === "shared"
-        ? board.owner === "self" && boardLayout(board) === "document"
+        ? editing && board.owner === "self" && boardLayout(board) === "document"
           ? "团队共享，文字按原文展示"
           : "团队共享"
         : "仅自己可见",
@@ -149,10 +150,10 @@ export function BoardMasthead({
             "@max-sm/board:pr-7",
         )}
       >
-        {board.preset === "report" ? <Badge>已定稿</Badge> : null}
-        {board.archived ? <Badge>已归档</Badge> : null}
+        {board.preset === "report" ? <Magpie.Tag>已定稿</Magpie.Tag> : null}
+        {board.archived ? <Magpie.Tag>已归档</Magpie.Tag> : null}
         <p className="wrap-anywhere text-pretty text-caption text-secondary tabular-nums">
-          {boardFacts(board, watermark, latest, granted)}
+          {boardFacts(board, watermark, latest, granted, !!editor)}
         </p>
         {editor && !showDescription ? (
           <Button

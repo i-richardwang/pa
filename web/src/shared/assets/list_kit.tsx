@@ -191,7 +191,7 @@ export function AssetRow({
   children,
 }: {
   title: string;
-  description?: string;
+  description?: ReactNode;
   current?: boolean;
   opener?: React.Ref<HTMLButtonElement>;
   /** An exception worth seeing beside the name. */

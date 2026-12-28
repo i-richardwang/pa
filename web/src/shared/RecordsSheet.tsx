@@ -27,7 +27,6 @@ import {
   Sheet,
   SheetDescription,
   SheetHeader,
-  SheetPopup,
   SheetTitle,
   SortableHead,
   type SortState,
@@ -67,7 +66,7 @@ export function drillContextLabel({ payload, cell }: DrillTarget): string {
  * live strictly in component-local state — never cached in TanStack Query or forwarded to agents.
  */
 export function RecordsSheet({
-  target,
+  target: current,
   onClose,
   fetchRecords,
 }: {
@@ -75,24 +74,41 @@ export function RecordsSheet({
   onClose: () => void;
   fetchRecords?: DrilldownFetcher;
 }): ReactElement {
+  // Retain only a user-dismissed view. Invalidating the card drops its rows immediately.
+  const [leaving, setLeaving] = useState<DrillTarget | null>(null);
+  if (current && leaving) setLeaving(null);
+  const target = current ?? leaving;
   return (
-    <Sheet onOpenChange={(open) => !open && onClose()} open={target != null}>
-      <SheetPopup className="sm:max-w-3xl" side="right">
-        <SheetHeader className="max-sm:px-4">
-          <div className="flex flex-wrap items-baseline gap-x-2 pr-8">
-            <SheetTitle className="pe-0">
-              {target && recordLabel(columnDrilldown(target.payload, target.cell.measure))}
-            </SheetTitle>
-            <SheetDescription className="wrap-anywhere tabular-nums">
-              {target ? drillContextLabel(target) : null}
-            </SheetDescription>
-          </div>
-          {target?.payload.run_facts && (
-            <RecordConditions payload={target.payload} measure={target.cell.measure} />
-          )}
-        </SheetHeader>
-        {target && <RecordsView target={target} fetchRecords={fetchRecords} />}
-      </SheetPopup>
+    <Sheet
+      open={current != null}
+      onOpenChange={(open) => {
+        if (!open) {
+          setLeaving(current);
+          onClose();
+        }
+      }}
+      onClosed={() => setLeaving(null)}
+      header={
+        target && (
+          <SheetHeader className="max-sm:px-4">
+            <div className="flex flex-wrap items-baseline gap-x-2 pr-8">
+              <SheetTitle className="pe-0">
+                {recordLabel(columnDrilldown(target.payload, target.cell.measure))}
+              </SheetTitle>
+              <SheetDescription className="wrap-anywhere tabular-nums">
+                {drillContextLabel(target)}
+              </SheetDescription>
+            </div>
+            {target.payload.run_facts && (
+              <RecordConditions payload={target.payload} measure={target.cell.measure} />
+            )}
+          </SheetHeader>
+        )
+      }
+    >
+      {target && (
+        <RecordsView target={target} fetchRecords={fetchRecords} active={current != null} />
+      )}
     </Sheet>
   );
 }
@@ -100,6 +116,7 @@ export function RecordsSheet({
 type RecordsViewProps = {
   target: DrillTarget;
   inline?: boolean;
+  active?: boolean;
   fetchRecords?: DrilldownFetcher;
 };
 
@@ -111,6 +128,7 @@ export function RecordsView(props: RecordsViewProps): ReactElement {
 function RecordsBody({
   target,
   inline = false,
+  active = true,
   fetchRecords = fetchDrilldownRecords,
 }: RecordsViewProps): ReactElement {
   // The count and sort arrow describe the rows on screen, even during the next request.
@@ -143,6 +161,7 @@ function RecordsBody({
   const { row, measure } = target.cell;
   // biome-ignore lint/correctness/useExhaustiveDependencies: attempt 只用于重新请求同一页
   useEffect(() => {
+    if (!active) return;
     const seq = ++seqRef.current;
     const controller = new AbortController();
     setLoading(true);
@@ -175,7 +194,7 @@ function RecordsBody({
       seqRef.current += 1;
       controller.abort();
     };
-  }, [runId, measure, row, offset, fetchRecords, sort, term, attempt]);
+  }, [active, runId, measure, row, offset, fetchRecords, sort, term, attempt]);
 
   // Another page starts from its first row; the columns the reader scrolled to stay in view.
   const scroller = useRef<HTMLDivElement>(null);

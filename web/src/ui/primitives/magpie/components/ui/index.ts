@@ -37,3 +37,6 @@ export { ResizeEdge } from "./cromma/resize-edge";
 export { useSidePanelWidth, setSidePanelWidth } from "./contract/split-page";
 export { widthWithin } from "./contract/resize-edge";
 export { Toolbar, ToolbarButton } from "./cromma/toolbar";
+export { Glyph } from "./cromma/glyphs";
+export { Alert } from "./cromma/alert";
+export { Tag } from "./cromma/tag";

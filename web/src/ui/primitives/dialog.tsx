@@ -2,10 +2,9 @@ import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
 import { mergeProps } from "@base-ui/react/merge-props";
 import { useRender } from "@base-ui/react/use-render";
 import { cva, type VariantProps } from "class-variance-authority";
-import { XIcon } from "lucide-react";
 import type React from "react";
 import { cn } from "#/lib/cn";
-import { Button } from "#/ui/primitives/button";
+import { CloseButton } from "./magpie/components/ui/cromma/close-button";
 import { ScrollArea } from "#/ui/primitives/scroll-area";
 
 import { innermostEscape } from "./magpie/components/ui/contract/overlay";
@@ -20,14 +19,8 @@ export function DialogClose(props: DialogPrimitive.Close.Props): React.ReactElem
 
 export const DIALOG_BACKDROP_CLASS = "cromma-overlay-backdrop";
 
-export const OVERLAY_CLOSE_INSET_CLASS = "absolute end-2 top-2 md:end-3 md:top-3";
-
 export const OVERLAY_FOOTER_CLASS =
   "flex shrink-0 flex-col-reverse gap-2 px-6 pt-1 pb-5 sm:flex-row sm:items-center sm:justify-end";
-
-export function OverlayCloseButton(props: React.ComponentProps<typeof Button>): React.ReactElement {
-  return <Button size="icon" variant="tertiary" {...props} />;
-}
 
 export const dialogViewportVariants = cva(
   "fixed inset-0 z-50 grid grid-rows-[1fr_auto_1fr] justify-items-center p-4",
@@ -37,21 +30,18 @@ export const dialogViewportVariants = cva(
       variant: {
         form: "max-sm:grid-rows-[1fr_auto] max-sm:p-0 max-sm:pt-12",
         stage: "",
-        fullscreen: "grid-rows-1 p-0",
       },
     },
   },
 );
 
 export const dialogPopupVariants = cva(
-  "cromma-overlay-card row-start-2 max-h-full w-full min-w-0 text-caption transition-[opacity,translate] duration-(--duration-fast) ease-standard data-ending-style:opacity-0 data-starting-style:opacity-0",
+  "cromma-overlay-card row-start-2 max-h-full w-full min-w-0 text-caption pa-dialog",
   {
     defaultVariants: { variant: "form" },
     variants: {
       variant: {
-        form: "max-w-lg max-sm:max-w-none max-sm:origin-bottom max-sm:rounded-b-none max-sm:data-ending-style:translate-y-4 max-sm:data-starting-style:translate-y-4",
-        fullscreen:
-          "row-start-1 h-dvh max-h-dvh w-full rounded-none bg-app-background p-3 overflow-auto sm:p-6",
+        form: "max-w-lg max-sm:max-w-none max-sm:origin-bottom max-sm:rounded-b-none",
         stage:
           "max-h-[min(80vh,calc(90vh-4rem))] min-h-[300px] w-[min(100%-2rem,1024px)] max-w-none overflow-hidden md:h-[min(80vh,calc(90vh-4rem))]",
       },
@@ -87,14 +77,9 @@ export function DialogPopup({
         >
           {children}
           {showCloseButton && (
-            <DialogPrimitive.Close
-              aria-label="关闭"
-              className={OVERLAY_CLOSE_INSET_CLASS}
-              render={<OverlayCloseButton />}
-              {...closeProps}
-            >
-              <XIcon />
-            </DialogPrimitive.Close>
+            <div className="cromma-overlay-close">
+              <DialogPrimitive.Close render={<CloseButton />} {...closeProps} />
+            </div>
           )}
         </DialogPrimitive.Popup>
       </DialogPrimitive.Viewport>
@@ -109,7 +94,7 @@ export function DialogHeader({
 }: React.ComponentProps<"div">): React.ReactElement {
   return (
     <div
-      className={cn("flex min-h-14 shrink-0 items-center gap-2 py-2 pr-14 pl-6", className)}
+      className={cn("flex min-h-12 shrink-0 items-center gap-2 py-2 pr-14 pl-6", className)}
       data-slot="dialog-header"
       {...props}
     >

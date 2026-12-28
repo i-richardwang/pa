@@ -537,6 +537,7 @@ describe("access_packs_helpers", () => {
       sourceTitles: ["员工月度快照", "Q12 匿名敬业度"],
       drilldownCount: 0,
       drilldownTitles: [],
+      hasPersonalDetails: false,
       scopeText: "2 张表 · 3 个字段",
       drilldownText: "仅汇总",
     });
@@ -551,6 +552,7 @@ describe("access_packs_helpers", () => {
       },
     };
     expect(summarizeAccessPack(withDrilldown, undefined).drilldownCount).toBe(0);
+    expect(summarizeAccessPack(withDrilldown, CATALOG).hasPersonalDetails).toBe(true);
     expect(summarizeAccessPack(withDrilldown, CATALOG).drilldownText).toBe("1 张表可查明细");
     expect(summarizeAccessPack({ sources: {} }, CATALOG).scopeText).toBe("未配置数据表");
   });

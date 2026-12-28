@@ -63,7 +63,7 @@ test("比值可按人均单位或百分比读取，显式单位优先", () => {
   for (const column of [{ value_unit: "percent" }, { quantity: "rate" }] as const) {
     assert.equal(formatMeasureValue(0.8, column), "80.0%");
     assert.deepEqual(formatMeasureDelta({ ...column, diff: 0.05, pct_change: 0.2 }), {
-      diff: "+5.0 pp",
+      diff: "+5.0 个百分点",
       sign: 1,
       change: null,
     });

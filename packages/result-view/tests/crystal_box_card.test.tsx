@@ -1324,7 +1324,7 @@ test("派生卡片向宿主取官方指标：加载、差值面板（比率用�
   const rate = panel?.querySelector('[data-delta="leave_rate"]')?.textContent ?? "";
   expect(rate).toContain("6.0%");
   expect(rate).toContain("4.2%");
-  expect(rate).toContain("−1.8 pp");
+  expect(rate).toContain("−1.8 个百分点");
   expect(panel?.querySelector('[data-baseline="suppressed"]')?.textContent).toContain(
     "另有 2 个单元格因最小样本量保护未计算差值",
   );
@@ -1776,13 +1776,13 @@ test("分组总览筛到一行仍是表格，选指标卡可内联对照，各�
   };
   const html = renderHtml(<CrystalBoxCard payload={payload} />);
   expect(html).toContain('data-stage="kpi"');
-  expect(html).toContain("−1.8 pp");
+  expect(html).toContain("−1.8 个百分点");
   expect(html).toContain("−20.0%");
   expect(html).toContain("官方 v3「在职人数（按组织）」");
-  expect(html.indexOf("−1.8 pp")).toBeLessThan(html.indexOf("data-comparison"));
+  expect(html.indexOf("−1.8 个百分点")).toBeLessThan(html.indexOf("data-comparison"));
   // KPI tiles keep the protection notice even when the delta fits inline.
   const tile = renderHtml(<ReadingCard payload={payload} frame="standard" />);
-  expect(tile).toContain("−1.8 pp");
+  expect(tile).toContain("−1.8 个百分点");
   expect(tile).toContain("受最小样本量保护");
   expect(
     renderHtml(

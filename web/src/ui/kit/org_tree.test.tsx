@@ -220,7 +220,7 @@ describe("OrgTree 9 层部门树", () => {
 
     const level9Row = view.getByText("第9层部门").closest("li");
     expect(level9Row?.getAttribute("data-depth")).toBe("8");
-    expect(level9Row?.style.paddingInlineStart).toBe("12rem");
+    expect(level9Row?.style.paddingInlineStart).toBe("min(12rem, 40%)");
 
     rtl.fireEvent.click(view.getByRole("button", { name: "收起第1层部门" }));
     expect(view.queryByText("第2层部门")).toBeNull();
@@ -277,10 +277,13 @@ describe("OrgTree 9 层部门树", () => {
 
     expect(view.getByLabelText("组织")).toBeTruthy();
     expect(view.getByLabelText("部门")).toBeTruthy();
-    expect(view.getByText(ORG_HISTORY_ATTRIBUTION_NOTE)).toBeTruthy();
+    expect(view.queryByText(ORG_HISTORY_ATTRIBUTION_NOTE)).toBeNull();
 
     rtl.fireEvent.click(view.getByText("产品研发部"));
     expect(view.getByRole("button", { name: "移除组织产品研发部" })).toBeTruthy();
+    expect(view.queryByText(ORG_HISTORY_ATTRIBUTION_NOTE)).toBeNull();
+    rtl.fireEvent.click(view.getByRole("button", { name: "历史数据按当时归属计算" }));
+    expect(view.getByText(ORG_HISTORY_ATTRIBUTION_NOTE)).toBeTruthy();
 
     rtl.fireEvent.click(view.getByRole("button", { name: "展开第1层部门" }));
     rtl.fireEvent.click(view.getByText("第1层部门"));
@@ -378,8 +381,8 @@ describe("OrgTree 9 层部门树", () => {
     expect(view.queryByLabelText("其他组织")).toBeNull();
     const sections = container.querySelector('[data-slot="org-tree-sections"]');
     expect(sections?.className).not.toContain("sm:grid-cols-");
-    expect(view.getAllByText("事业部").length).toBe(2);
-    expect(view.getByText(ORG_HISTORY_ATTRIBUTION_NOTE)).toBeTruthy();
+    expect(view.getByText("事业部").closest("label")?.textContent).toContain("企业职能中心");
+    expect(view.queryByText(ORG_HISTORY_ATTRIBUTION_NOTE)).toBeNull();
 
     // Selecting a node with represents_org writes to organizations, NOT department_ids.
     rtl.fireEvent.click(view.getByText("产品与技术事业部"));

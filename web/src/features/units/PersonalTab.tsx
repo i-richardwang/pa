@@ -4,10 +4,10 @@ import { type ReactElement, useState } from "react";
 import { personalMetricsQueryOptions, sessionQueryOptions, useAssetMutation } from "#/queries";
 import { useAgentCopilot } from "#/shared/agent/copilot_context";
 import { CertifyDialog } from "#/shared/CertifyDialog";
-import { matches } from "#/shared/catalog";
+import { matchedDescription, matches } from "#/shared/catalog";
 import {
   Magpie,
-  Badge,
+  useOverlayTarget,
   Button,
   MenuItem,
   RowMenu,
@@ -37,6 +37,7 @@ export function PersonalTab({
 
   const [certifying, setCertifying] = useState<PersonalMetric>();
   const [archiving, setArchiving] = useState<PersonalMetric>();
+  const { shown: archiveTitle, onClosed } = useOverlayTarget(archiving?.title);
 
   const rows = (query.data ?? []).filter((metric) =>
     matches(frame.keyword, metric.title, metric.id, metric.description),
@@ -71,13 +72,14 @@ export function PersonalTab({
                 return (
                   <AssetRow
                     opener={current === metric.id ? opener : undefined}
-                    description={
-                      metric.description ||
-                      (metric.derived_from && `基于「${metric.derived_from.title}」`)
-                    }
+                    description={matchedDescription(
+                      frame.keyword,
+                      metric.description,
+                      metric.title,
+                    )}
                     key={metric.id}
                     current={current === metric.id}
-                    mark={metric.status === "derived" ? null : <Badge>草稿</Badge>}
+                    mark={metric.status === "derived" ? null : <Magpie.Tag>草稿</Magpie.Tag>}
                     onOpen={() => read(metric.id)}
                     title={metric.title}
                   >
@@ -104,13 +106,14 @@ export function PersonalTab({
         )}
       </MetricBrowser>
       {certifying ? (
-        <CertifyDialog onOpenChange={() => setCertifying(undefined)} open personal={certifying} />
+        <CertifyDialog onClosed={() => setCertifying(undefined)} personal={certifying} />
       ) : null}
       <Magpie.ConfirmDialog
+        onClosed={onClosed}
         onOpenChange={(open) => !open && setArchiving(undefined)}
         open={!!archiving}
         busy={change.isPending}
-        title={<>归档「{archiving?.title}」？</>}
+        title={<>归档「{archiveTitle}」？</>}
         description="归档后不能在控制台恢复。已保存的视图和看板不受影响。"
         confirmLabel="归档"
         onConfirm={() =>

@@ -11,7 +11,6 @@ import {
   dimensionSignal,
   dotted,
   type ExplainedDimension,
-  isPercent,
   measureTitle,
   periodText,
   SLICE_LABEL,
@@ -214,7 +213,6 @@ function Breakdown({
         className="flex flex-wrap items-center gap-x-2 text-secondary leading-5"
       >
         {reading}
-        {isPercent(attribution.measure) && <span>pp 即百分点。</span>}
         {several && <span data-note="orthogonal">不同维度之间不能相加。</span>}
         {(working || values) && (
           <span className={working ? undefined : "hidden pa-stacked:inline"}>

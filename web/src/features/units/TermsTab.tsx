@@ -1,7 +1,11 @@
 import { useQuery } from "@tanstack/react-query";
-import { type ReactElement, useState } from "react";
-import { visibleTermsQueryOptions } from "#/queries";
-import { filterBusinessTerms } from "#/shared/terms";
+import { type ReactElement, useMemo, useState } from "react";
+import {
+  workspaceQueryOptions,
+  certifiedUnitsQueryOptions,
+  visibleTermsQueryOptions,
+} from "#/queries";
+import { buildTermMemberOptions, filterBusinessTerms, termMatch } from "#/shared/terms";
 import { ListTable, TableBody, TableHead, TableHeader, TableRow } from "#/ui/index";
 import { AssetSheet } from "#/shared/assets/AssetSheet";
 import {
@@ -28,7 +32,19 @@ export function TermsTab({
 }): ReactElement {
   const query = useQuery(visibleTermsQueryOptions);
   const [picked, setPicked] = useState<string>();
-  const rows = filterBusinessTerms(query.data ?? [], frame.keyword);
+  const workspace = useQuery(workspaceQueryOptions);
+  const units = useQuery(certifiedUnitsQueryOptions);
+  const members = useMemo(
+    () =>
+      new Map(
+        buildTermMemberOptions(workspace.data?.sources ?? [], units.data ?? []).map((option) => [
+          option.id,
+          option,
+        ]),
+      ),
+    [workspace.data, units.data],
+  );
+  const rows = filterBusinessTerms(query.data ?? [], frame.keyword, members);
   const shown = picked ?? linked;
 
   return (
@@ -49,16 +65,29 @@ export function TermsTab({
             </TableRow>
           </TableHeader>
           <TableBody>
-            {rows.map((term) => (
-              <AssetRow
-                description={term.definition}
-                key={term.id}
-                onOpen={() => setPicked(term.id)}
-                title={term.name}
-              >
-                <LongTextCell text={term.aliases.join("、")} />
-              </AssetRow>
-            ))}
+            {rows.map((term) => {
+              const hit = termMatch(term, frame.keyword, members);
+              const alias = hit?.kind === "alias" ? hit.alias : undefined;
+              return (
+                <AssetRow
+                  description={
+                    alias ? (
+                      <>
+                        <span className={WIDE_ONLY}>{term.definition}</span>
+                        <span className="@3xl/catalog:hidden">{hit?.text}</span>
+                      </>
+                    ) : (
+                      (hit?.text ?? term.definition)
+                    )
+                  }
+                  key={term.id}
+                  onOpen={() => setPicked(term.id)}
+                  title={term.name}
+                >
+                  <LongTextCell text={alias ?? term.aliases.join("、")} />
+                </AssetRow>
+              );
+            })}
           </TableBody>
         </ListTable>
       </ListTab>

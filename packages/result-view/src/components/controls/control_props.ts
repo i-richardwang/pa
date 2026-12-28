@@ -4,6 +4,7 @@ import type { CardHost } from "../../card_host.ts";
 export interface ControlProps {
   payload: CrystalBoxPayload;
   host: CardHost;
+  hasTableSort?: boolean;
 }
 
 /** The editor of one condition: mounted when its popup opens, and closed with the edit it makes. */

@@ -10,13 +10,21 @@ import {
   personalMetricsQueryOptions,
   useRunQueryMutation,
 } from "#/queries";
-import { filterMetrics, filterOfficialViews, groupByDomain } from "#/shared/catalog";
-import { CatalogChoice } from "#/shared/CatalogChoice";
-import { LoadFailure } from "#/shared/LoadFailure";
-import { artifactModeBadge, boardPin, filterArtifacts } from "#/shared/saved_view";
 import {
-  Alert,
-  AlertTitle,
+  duplicateTitles,
+  filterMetrics,
+  filterOfficialViews,
+  groupByDomain,
+} from "#/shared/catalog";
+import { CatalogChoice, type ChoiceDetails, useChoiceDetails } from "#/shared/CatalogChoice";
+import { LoadFailure } from "#/shared/LoadFailure";
+import {
+  savedViewContexts,
+  artifactModeBadge,
+  boardPin,
+  filterArtifacts,
+} from "#/shared/saved_view";
+import {
   EmptyPanel,
   focusDialogInput,
   Hint,
@@ -50,16 +58,22 @@ const TABS: Record<PickerTab, { label: string; empty: { text: string; descriptio
 const TAB_IDS = Object.keys(TABS) as PickerTab[];
 
 function PickRow({
+  details,
   title,
   description,
+  keyword,
+  context,
   trailing,
   busy,
   blocked,
   disabled,
   onPick,
 }: {
+  details: ChoiceDetails;
   title: string;
   description?: string;
+  keyword: string;
+  context?: string;
   trailing?: string;
   busy: boolean;
   blocked?: string | null;
@@ -68,8 +82,11 @@ function PickRow({
 }): ReactElement {
   return (
     <CatalogChoice
+      details={details}
       title={title}
       description={description}
+      keyword={keyword}
+      context={context}
       note={trailing}
       blocked={blocked}
       pending={disabled}
@@ -115,6 +132,7 @@ export function AddArtifactDialog({
   const sharedBoard = board.visibility === "shared";
   const reportBoard = board.preset === "report";
   const [tab, setTab] = useState<PickerTab>("views");
+  const detailsFor = useChoiceDetails();
   const [keyword, setKeyword] = useState("");
   const [busyId, setBusyId] = useState<string | null>(null);
   const [addingId, setAddingId] = useState<string | null>(null);
@@ -177,6 +195,12 @@ export function AddArtifactDialog({
     ),
   );
 
+  const savedContexts = useMemo(() => savedViewContexts(artifacts.data ?? []), [artifacts.data]);
+  const duplicates = duplicateTitles(
+    tab === "views"
+      ? (views.data ?? [])
+      : ((tab === "personal" ? personal.data : units.data) ?? []),
+  );
   function savedRow(artifact: ArtifactView): ReactElement {
     const blocked = artifactBlockReason(artifact, { sharedBoard, reportBoard });
     return (
@@ -185,6 +209,10 @@ export function AddArtifactDialog({
         blocked={blocked}
         disabled={busy}
         key={artifact.id}
+        details={detailsFor(`${tab}:${artifact.id}`)}
+        keyword={keyword}
+        description={artifact.description ?? undefined}
+        context={savedContexts.get(artifact.id)}
         onPick={() => {
           setAddingId(artifact.id);
           onPick({ artifact_id: artifact.id });
@@ -200,9 +228,12 @@ export function AddArtifactDialog({
       ? visibleViews.map((view) => (
           <PickRow
             busy={busyId === view.id || (pending && addingId === view.id)}
+            keyword={keyword}
             description={view.description}
+            context={duplicates.has(view.title) ? view.description : undefined}
             disabled={busy}
             key={view.id}
+            details={detailsFor(`${tab}:${view.id}`)}
             onPick={() => void pick(view.id, view.title, { from: view.id })}
             title={view.title}
             trailing={view.domain}
@@ -217,9 +248,12 @@ export function AddArtifactDialog({
                 {group.items.map((unit) => (
                   <PickRow
                     busy={busyId === unit.id || (pending && addingId === unit.id)}
+                    keyword={keyword}
                     description={unit.description}
+                    context={duplicates.has(unit.title) ? unit.description : undefined}
                     disabled={busy}
                     key={unit.id}
+                    details={detailsFor(`${tab}:${unit.id}`)}
                     onPick={() => void pick(unit.id, unit.title, { metrics: [unit.id] })}
                     title={unit.title}
                   />
@@ -269,11 +303,7 @@ export function AddArtifactDialog({
             ref={focusDialogInput}
             value={keyword}
           />
-          {problem ? (
-            <Alert variant="error">
-              <AlertTitle>{problem}</AlertTitle>
-            </Alert>
-          ) : null}
+          {problem ? <Magpie.Alert tone="danger" title={problem} role="alert" /> : null}
           <div className="-mx-2.5 h-[min(24rem,50vh)]" {...panelProps}>
             <ScrollArea key={tab} scrollFade>
               {source.isPending ? (

@@ -5,10 +5,17 @@ import type {
   WorkspaceUnit,
 } from "@pa/server/console-protocol";
 
-/** Whether any field contains the keyword, ignoring case; an empty keyword matches everything. */
-export function matches(keyword: string, ...fields: (string | undefined)[]): boolean {
-  const needle = keyword.trim().toLowerCase();
-  return !needle || fields.some((field) => field?.toLowerCase().includes(needle));
+import { matches } from "#/lib/search";
+export { matches, matchedDescription } from "#/lib/search";
+
+export function duplicateTitles(items: readonly { title: string }[]) {
+  const seen = new Set<string>();
+  const repeated = new Set<string>();
+  for (const { title } of items) {
+    if (seen.has(title)) repeated.add(title);
+    seen.add(title);
+  }
+  return repeated;
 }
 
 export function filterMetrics<T extends WorkspaceUnit>(units: readonly T[], keyword: string) {

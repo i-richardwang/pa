@@ -20,8 +20,7 @@ import type * as React from "react";
 import { useId, useMemo, useRef, useState } from "react";
 import { cn } from "#/lib/cn";
 import { errorText } from "#/lib/errors";
-import { Alert, AlertTitle } from "#/ui/primitives/alert";
-import { Badge } from "#/ui/primitives/badge";
+import * as Magpie from "#/ui/primitives/magpie/components/ui/index";
 import { Button } from "#/ui/primitives/button";
 import { Checkbox } from "#/ui/primitives/checkbox";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "#/ui/primitives/empty";
@@ -56,6 +55,7 @@ type OrgTreeProps = {
   maxHeightClassName?: string;
   /** Places standalone organizations beside the tree when both sections exist. */
   layout?: "stack" | "split";
+  emptySelection?: React.ReactNode;
   className?: string;
 };
 
@@ -71,12 +71,15 @@ export function OrgTree({
   pageSize = DEFAULT_PAGE_SIZE,
   maxHeightClassName,
   layout = "stack",
+  emptySelection,
   className,
 }: OrgTreeProps): React.ReactElement {
   const baseId = useId();
+  const searchInput = useRef<HTMLInputElement>(null);
   const [search, setSearch] = useState("");
   const [unsearchedHeight, setUnsearchedHeight] = useState<number>();
   const departmentList = useRef<HTMLDivElement>(null);
+  const [showHistory, setShowHistory] = useState(false);
   const [expanded, setExpanded] = useState(() => new Set<string>());
   const [extraLimit, setExtraLimit] = useState(0);
   const [searchExtraLimit, setSearchExtraLimit] = useState(0);
@@ -148,14 +151,14 @@ export function OrgTree({
         const matches = names.filter((name) => name.toLowerCase().includes(query));
         return (
           <section key={label} aria-label={label} className="flex min-w-0 flex-col gap-1.5">
-            <TreeHeading count={names.length}>{label}</TreeHeading>
+            <TreeHeading count={matches.length}>{label}</TreeHeading>
             <ScrollArea className="max-h-48" scrollFade>
               <div className="flex flex-col gap-0.5 pr-1">
                 {matches.map((org, idx) => {
                   const inputId = `${baseId}-org-${index}-${idx}`;
                   return (
                     <label
-                      className="flex min-h-7 cursor-pointer items-center gap-2 rounded-md pr-1.5 text-primary text-xs transition-colors hover:bg-trans-5"
+                      className="flex min-h-8 cursor-pointer items-center gap-2 rounded-lg px-1 text-caption text-ink transition-colors hover:bg-hover pointer-coarse:min-h-10"
                       htmlFor={inputId}
                       key={org}
                     >
@@ -186,7 +189,12 @@ export function OrgTree({
   const treeSection =
     byId.size > 0 ? (
       <section aria-label={treeHeading} className="flex min-h-0 min-w-0 flex-col gap-1.5">
-        <TreeHeading count={hasUnifiedOrgNodes ? (children.get(null)?.length ?? 0) : byId.size}>
+        <TreeHeading
+          count={
+            matches?.totalMatches ??
+            (hasUnifiedOrgNodes ? (children.get(null)?.length ?? 0) : byId.size)
+          }
+        >
           {treeHeading}
         </TreeHeading>
         {/* Matches are fewer than departments: the list keeps its height, so what surrounds it stays put. */}
@@ -214,16 +222,15 @@ export function OrgTree({
               const inputId = `${baseId}-dept-${id}`;
               return (
                 <li
-                  className="flex min-h-7 items-center gap-1 rounded-md pr-2 transition-colors hover:bg-trans-5"
+                  className="flex min-h-8 items-center gap-1 rounded-lg pr-1 transition-colors hover:bg-hover pointer-coarse:min-h-10"
                   data-depth={depth}
                   key={id}
-                  style={{ paddingInlineStart: `${depth * 1.5}rem` }}
+                  style={{ paddingInlineStart: `min(${depth * 1.5}rem, 40%)` }}
                 >
                   <label
                     className={cn(
-                      "flex min-w-0 items-center gap-2 py-1 text-xs",
+                      "flex min-h-8 min-w-0 flex-1 items-center gap-2 py-1 pl-1 text-caption pointer-coarse:min-h-10",
                       inherited ? "cursor-default text-secondary" : "cursor-pointer text-primary",
-                      !unfolds && "flex-1",
                     )}
                     htmlFor={inputId}
                   >
@@ -233,8 +240,10 @@ export function OrgTree({
                       id={inputId}
                       onCheckedChange={() => toggleNode(dept, inherited)}
                     />
-                    <span className="min-w-0 truncate">{name}</span>
-                    {dept.tier_label ? (
+                    <span className="min-w-0 truncate" title={name}>
+                      {name}
+                    </span>
+                    {dept.tier_label && !name.endsWith(dept.tier_label) ? (
                       <span className="shrink-0 text-2xs text-tertiary">{dept.tier_label}</span>
                     ) : null}
                   </label>
@@ -242,7 +251,7 @@ export function OrgTree({
                     <Button
                       aria-expanded={open}
                       aria-label={`${open ? "收起" : "展开"}${name}`}
-                      className="shrink-0"
+                      className="shrink-0 pointer-coarse:min-h-9 pointer-coarse:min-w-9"
                       onClick={() => toggleExpanded(id)}
                       size="icon-xs"
                       variant="tertiary-subtle"
@@ -294,46 +303,6 @@ export function OrgTree({
 
   return (
     <div className={cn("flex min-w-0 flex-col gap-3", className)} data-slot="org-tree">
-      {hasSelected ? (
-        <section
-          aria-label="已选范围"
-          className="flex flex-wrap items-center gap-1.5"
-          data-slot="org-tree-selected"
-        >
-          {(["organizations", "department_ids"] as const).flatMap((field) =>
-            (value[field] ?? []).map((id) => {
-              const { label: name, note: legacyNote } = model.selectedItem(
-                field,
-                id,
-                departmentLabels,
-              );
-              return (
-                <Badge
-                  aria-label={`移除${field === "organizations" ? "组织" : "部门"}${name}`}
-                  className="h-6 max-w-full gap-1 px-2 text-primary"
-                  key={`${field}:${id}`}
-                  onClick={() => toggle(field, id)}
-                  render={<button type="button" />}
-                >
-                  <span className="min-w-0 truncate">{name}</span>
-                  {legacyNote ? (
-                    <span className="shrink-0 text-2xs text-secondary">{legacyNote}</span>
-                  ) : null}
-                  <XIcon aria-hidden="true" className="size-3 shrink-0 text-secondary" />
-                </Badge>
-              );
-            }),
-          )}
-          <Button
-            onClick={() => onChange({ organizations: [], department_ids: [] })}
-            size="xs"
-            variant="tertiary"
-          >
-            清除选择
-          </Button>
-        </section>
-      ) : null}
-
       {isLoading && !directory ? (
         <div className="flex items-center gap-2 py-4 text-secondary text-xs" role="status">
           <LoadingMark decorative size="small" />
@@ -342,16 +311,13 @@ export function OrgTree({
       ) : null}
 
       {errMsg ? (
-        <Alert variant="error">
-          <AlertTitle>{errMsg}</AlertTitle>
+        <Magpie.Alert tone="danger" title={errMsg} role="alert">
           {onRetry ? (
-            <div className="-my-1 max-sm:col-start-2 max-sm:-ml-3" data-slot="alert-action">
-              <Button onClick={onRetry} size="xs" variant="tertiary">
-                重试
-              </Button>
-            </div>
+            <Button onClick={onRetry} size="xs" variant="tertiary">
+              重试
+            </Button>
           ) : null}
-        </Alert>
+        </Magpie.Alert>
       ) : null}
 
       {directory && !hasDirectory ? (
@@ -366,6 +332,7 @@ export function OrgTree({
 
       {hasDirectory ? (
         <SearchInput
+          ref={searchInput}
           aria-label={searchLabel}
           onValueChange={(next) => {
             if (!search) setUnsearchedHeight(departmentList.current?.offsetHeight);
@@ -402,10 +369,84 @@ export function OrgTree({
         </div>
       ) : null}
 
-      {hasDirectory ? (
-        <p className="text-2xs text-secondary">
-          {supportsDepartments ? ORG_HISTORY_ATTRIBUTION_NOTE : "当前视图仅支持按组织筛选。"}
-        </p>
+      {hasSelected ? (
+        <section
+          aria-label="已选范围"
+          className="flex max-h-24 flex-wrap items-center gap-1.5 overflow-y-auto overscroll-contain p-0.5"
+          data-slot="org-tree-selected"
+        >
+          {(["organizations", "department_ids"] as const).flatMap((field) =>
+            (value[field] ?? []).map((id) => {
+              const { label: name, note: legacyNote } = model.selectedItem(
+                field,
+                id,
+                departmentLabels,
+              );
+              return (
+                <Magpie.Button
+                  size="sm"
+                  aria-label={`移除${field === "organizations" ? "组织" : "部门"}${name}`}
+                  className="max-w-full gap-1"
+                  data-remove-scope=""
+                  icon={<XIcon aria-hidden />}
+                  iconPosition="end"
+                  key={`${field}:${id}`}
+                  onClick={(event) => {
+                    if (event.detail === 0) {
+                      const key = event.currentTarget;
+                      const next = key.nextElementSibling?.matches("[data-remove-scope]")
+                        ? key.nextElementSibling
+                        : key.previousElementSibling;
+                      if (next instanceof HTMLElement) next.focus();
+                      else searchInput.current?.focus();
+                    }
+                    toggle(field, id);
+                  }}
+                  type="button"
+                >
+                  <span className="min-w-0 truncate" title={name}>
+                    {name}
+                  </span>
+                  {legacyNote ? (
+                    <span className="shrink-0 text-2xs text-secondary">{legacyNote}</span>
+                  ) : null}
+                </Magpie.Button>
+              );
+            }),
+          )}
+          <Button
+            onClick={(event) => {
+              if (event.detail === 0) searchInput.current?.focus();
+              onChange({ organizations: [], department_ids: [] });
+            }}
+            size="xs"
+            variant="tertiary"
+          >
+            清除选择
+          </Button>
+        </section>
+      ) : (
+        emptySelection
+      )}
+
+      {hasDirectory && supportsDepartments && hasSelected ? (
+        <div className="mt-2 text-2xs text-secondary">
+          <Button
+            size="xs"
+            variant="tertiary-subtle"
+            aria-expanded={showHistory}
+            onClick={() => setShowHistory((open) => !open)}
+          >
+            <span className="flex items-center gap-1">
+              历史数据按当时归属计算
+              <ChevronRightIcon
+                aria-hidden
+                className={showHistory ? "size-3 rotate-90" : "size-3"}
+              />
+            </span>
+          </Button>
+          {showHistory ? <p className="mt-1 px-2">{ORG_HISTORY_ATTRIBUTION_NOTE}</p> : null}
+        </div>
       ) : null}
     </div>
   );

@@ -50,7 +50,7 @@ export function ReadingLiveCard({
           }}
         />
       </CardSearchInput>
-      {enabled && drill && <RecordsSheet onClose={() => setDrill(null)} target={drill} />}
+      {enabled && <RecordsSheet onClose={() => setDrill(null)} target={drill} />}
     </>
   );
 }

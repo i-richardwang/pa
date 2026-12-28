@@ -186,7 +186,7 @@ export function ControlPopup({
           <span
             className={
               hideLabel === "narrow"
-                ? "sr-only @3xl:not-sr-only @3xl:truncate"
+                ? "sr-only @sm:not-sr-only @sm:truncate"
                 : hideLabel
                   ? "sr-only"
                   : "truncate"

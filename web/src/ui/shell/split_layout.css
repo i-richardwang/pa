@@ -1,6 +1,5 @@
 /* The title and scope belong to the directory. The assistant stays at the workspace edge. */
 [data-page-measure][data-split-view] {
-  position: relative;
   background: transparent;
 
   > [data-slot="titlebar"] {
@@ -13,5 +12,42 @@
     pointer-events: none;
 
     > * { pointer-events: auto; }
+  }
+}
+
+/* The centred column may already leave room for the 36px key, 10px inset and 8px gap. */
+.pa-titlebar-actions {
+  margin-inline-end: max(0px, 54px - (100cqi - 100%) / 2);
+}
+
+/* The composer keeps its width and selection. Only the space claimed beside the page changes. */
+[data-presentation][data-placement] {
+  transition-property: margin-inline-end, translate, display;
+  transition-behavior: allow-discrete;
+  transition-duration: var(--panel-enter-duration);
+  transition-timing-function: var(--panel-enter-ease);
+
+  &[data-placement="dock"] {
+    width: var(--assistant-width);
+    --assistant-away: calc(-1 * (var(--assistant-width) + var(--workspace-gap)));
+  }
+
+  &[data-placement="cover"] {
+    --assistant-shift: calc(100% + var(--workspace-gap));
+  }
+
+  &[data-presentation="hidden"] {
+    display: none;
+    margin-inline-end: var(--assistant-away, 0px);
+    translate: var(--assistant-shift, 0px);
+    transition-duration: var(--duration-base);
+    transition-timing-function: var(--panel-exit-ease);
+  }
+
+  @starting-style {
+    &[data-presentation="docked"] {
+      margin-inline-end: var(--assistant-away, 0px);
+      translate: var(--assistant-shift, 0px);
+    }
   }
 }

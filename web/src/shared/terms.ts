@@ -1,3 +1,4 @@
+import { matches, matchExcerpt } from "#/lib/search";
 import type {
   AdminCatalogMetric,
   AdminCatalogSource,
@@ -60,15 +61,28 @@ export function buildTermMemberOptions(
   return [...options.values()];
 }
 
-export function filterBusinessTerms<
-  Term extends Pick<BusinessTerm, "name" | "definition" | "context" | "aliases" | "members">,
->(terms: readonly Term[], keyword: string): Term[] {
-  const needle = keyword.trim().toLowerCase();
-  if (!needle) return [...terms];
-  return terms.filter((term) =>
-    [term.name, term.definition, term.context ?? "", ...term.aliases, ...term.members]
-      .join(" ")
-      .toLowerCase()
-      .includes(needle),
-  );
+type TermSearch = Pick<BusinessTerm, "name" | "definition" | "context" | "aliases" | "members">;
+type MemberTitles = ReadonlyMap<string, { title: string }>;
+
+export function termMatch(term: TermSearch, keyword: string, members?: MemberTitles) {
+  if (matches(keyword, term.name)) return undefined;
+  const alias = term.aliases.find((a) => matches(keyword, a));
+  if (alias) return { kind: "alias", text: `又称 ${alias}`, alias } as const;
+  if (matches(keyword, term.definition))
+    return { kind: "definition", text: matchExcerpt(keyword, term.definition) } as const;
+  if (term.context && matches(keyword, term.context))
+    return { kind: "context", text: matchExcerpt(keyword, term.context) } as const;
+  for (const id of term.members) {
+    const title = members?.get(id)?.title;
+    if (title && matches(keyword, title)) return { kind: "member", text: `关联 ${title}` } as const;
+  }
+  return undefined;
+}
+
+export function filterBusinessTerms<T extends TermSearch>(
+  terms: readonly T[],
+  keyword: string,
+  members?: MemberTitles,
+) {
+  return terms.filter((term) => matches(keyword, term.name) || termMatch(term, keyword, members));
 }

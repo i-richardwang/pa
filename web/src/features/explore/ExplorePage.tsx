@@ -254,11 +254,6 @@ export function ExplorePage({
     });
   };
   const openBoard = (id: string) => onNavigate(`/boards/${encodeURIComponent(id)}`);
-  const saveToken = activeCardDialog?.kind === "save" ? activeCardDialog.token : undefined;
-  const boardToken = activeCardDialog?.kind === "board" ? activeCardDialog.token : undefined;
-  const saveMetricToken =
-    activeCardDialog?.kind === "save_metric" ? activeCardDialog.token : undefined;
-  const certifyToken = activeCardDialog?.kind === "certify" ? activeCardDialog.token : undefined;
   return (
     <>
       {inspecting ? (
@@ -351,58 +346,44 @@ export function ExplorePage({
         state={catalog}
         onState={setCatalog}
       />
-      {card ? (
-        <>
-          <SaveArtifactDialog
-            instanceKey={saveToken}
-            onOpenChange={(open) => {
-              if (!open && saveToken !== undefined) closeCardDialog(saveToken);
-            }}
-            open={saveToken !== undefined}
-            payload={card}
-            saveSource={activeCardDialog?.kind === "save" ? activeCardDialog.saveSource : undefined}
-          />
-          <PinToBoardDialog
-            instanceKey={boardToken}
-            onOpenBoard={openBoard}
-            onOpenChange={(open) => {
-              if (!open && boardToken !== undefined) closeCardDialog(boardToken);
-            }}
-            open={boardToken !== undefined}
-            payload={card}
-            saveSource={
-              activeCardDialog?.kind === "board" ? activeCardDialog.saveSource : undefined
-            }
-          />
-          {extractable ? (
-            <SaveMetricDialog
-              defaultTitle={extractable.title}
-              instanceKey={saveMetricToken}
-              onOpenChange={(open) => {
-                if (!open && saveMetricToken !== undefined) closeCardDialog(saveMetricToken);
-              }}
-              onSaved={cards.openSavedMetric}
-              open={saveMetricToken !== undefined}
-              payload={card}
-            />
-          ) : null}
-          {publishable ? (
-            <CertifyDialog
-              key={certifyToken ?? "closed"}
-              card={card}
-              onOpenChange={(open) => {
-                if (!open && certifyToken !== undefined) closeCardDialog(certifyToken);
-              }}
-              open={certifyToken !== undefined}
-              personal={{
-                id: publishable.unit_id,
-                version: publishable.version,
-                title: publishable.title,
-              }}
-            />
-          ) : null}
-        </>
-      ) : null}
+      {card && activeCardDialog?.kind === "save" && (
+        <SaveArtifactDialog
+          key={`dialog-${activeCardDialog.token}`}
+          onClosed={() => closeCardDialog(activeCardDialog.token)}
+          payload={card}
+          saveSource={activeCardDialog.saveSource}
+        />
+      )}
+      {card && activeCardDialog?.kind === "board" && (
+        <PinToBoardDialog
+          key={`dialog-${activeCardDialog.token}`}
+          onClosed={() => closeCardDialog(activeCardDialog.token)}
+          onOpenBoard={openBoard}
+          payload={card}
+          saveSource={activeCardDialog.saveSource}
+        />
+      )}
+      {card && extractable && activeCardDialog?.kind === "save_metric" && (
+        <SaveMetricDialog
+          key={`dialog-${activeCardDialog.token}`}
+          defaultTitle={extractable.title}
+          onClosed={() => closeCardDialog(activeCardDialog.token)}
+          onSaved={cards.openSavedMetric}
+          payload={card}
+        />
+      )}
+      {card && publishable && activeCardDialog?.kind === "certify" && (
+        <CertifyDialog
+          key={`dialog-${activeCardDialog.token}`}
+          card={card}
+          onClosed={() => closeCardDialog(activeCardDialog.token)}
+          personal={{
+            id: publishable.unit_id,
+            version: publishable.version,
+            title: publishable.title,
+          }}
+        />
+      )}
     </>
   );
 }

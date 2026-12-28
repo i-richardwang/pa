@@ -69,6 +69,8 @@ export interface FieldGrantSummary {
   title: string;
   analysis: string[];
   records: string[];
+  /** Display labels of the personally identifying subset of records, never cell values. */
+  personal?: string[];
 }
 
 export interface SourceFieldGrant {
@@ -137,6 +139,10 @@ export function effectiveFieldGrants(
     const summary: FieldGrantSummary = { id, title, analysis: [], records: [] };
     for (const col of columns) {
       if (col.hidden) continue;
+      if (grant.pii.has(col.name)) {
+        summary.personal ??= [];
+        summary.personal.push(col.title);
+      }
       if (grant.records.has(col.name) || grant.pii.has(col.name)) summary.records.push(col.title);
       else if (!col.identity && !col.pii && (col.structural || grant.analysis.has(col.name)))
         summary.analysis.push(col.title);

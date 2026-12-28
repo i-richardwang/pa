@@ -1,3 +1,4 @@
+import { matches, matchedDescription } from "#/shared/catalog";
 import { periodText } from "@pa/kernel/protocol";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactElement, useMemo, useState } from "react";
@@ -59,6 +60,14 @@ export function SourcesTab({
                 key={source.id}
                 onOpen={() => setPage({ kind: "source", id: source.id, title: source.title })}
                 title={source.title}
+                description={
+                  matches(frame.keyword, source.title)
+                    ? undefined
+                    : source.columns
+                        .filter((c) => matches(frame.keyword, c.title))
+                        .map((c) => c.title)
+                        .join("、") || matchedDescription(frame.keyword, source.id)
+                }
               >
                 <TextCell className={WIDE_ONLY}>{source.columns.length} 个</TextCell>
                 <TextCell className={WIDE_ONLY}>

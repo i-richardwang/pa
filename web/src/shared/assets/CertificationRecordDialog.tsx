@@ -4,7 +4,7 @@ import type { ReactElement } from "react";
 import { certificationRecordQueryOptions, usersQueryOptions } from "#/queries";
 import { CheckList } from "#/shared/CheckList";
 import { LoadFailure } from "#/shared/LoadFailure";
-import { Magpie, MetaList, SheetSection, TimeText } from "#/ui/index";
+import { useOverlaySession, Magpie, MetaList, SheetSection, TimeText } from "#/ui/index";
 
 const MEMBER_NAMES = { page_size: 200 };
 
@@ -24,18 +24,13 @@ export function CertificationRecordDialog({
   params: readonly ParamDef[];
   close: () => void;
 }): ReactElement {
+  const session = useOverlaySession(close);
   const query = useQuery(certificationRecordQueryOptions(id, version));
   const source = query.data;
   const record = source?.source === "certified" ? source.record : undefined;
   const members = useQuery({ ...usersQueryOptions(MEMBER_NAMES), enabled: !!record });
   return (
-    <Magpie.Dialog
-      title="认证记录"
-      size="lg"
-      description={title}
-      open
-      onOpenChange={(open) => !open && close()}
-    >
+    <Magpie.Dialog title="认证记录" size="lg" description={title} {...session}>
       <Magpie.DialogBody>
         {query.error ? (
           <LoadFailure error={query.error} retry={() => void query.refetch()} />

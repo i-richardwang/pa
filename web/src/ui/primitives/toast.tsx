@@ -45,7 +45,7 @@ function Toasts(): React.ReactElement {
                 <Toast.Description className="cromma-toast-description" />
               </div>
               {toast.actionProps && (
-                <Toast.Action className="pa-focus h-8 shrink-0 cursor-pointer rounded-full bg-selected px-3 font-medium text-ink text-caption hover:bg-accent-pressed">
+                <Toast.Action className="h-8 shrink-0 cursor-pointer rounded-full bg-selected px-3 font-medium text-ink text-caption hover:bg-accent-pressed">
                   {toast.actionProps.children}
                 </Toast.Action>
               )}

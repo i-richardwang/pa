@@ -167,7 +167,7 @@ test("差值对比率只用百分点，其余指标沿用原单位并附带相�
   assert.deepEqual(
     formatMeasureDelta(entry({ quantity: "rate", diff: -0.0188, pct_change: -0.199 })),
     {
-      diff: "−1.9 pp",
+      diff: "−1.9 个百分点",
       sign: -1,
       change: null,
     },

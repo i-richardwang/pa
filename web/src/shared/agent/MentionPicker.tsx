@@ -1,5 +1,6 @@
+import { matches } from "#/lib/search";
 import { AtSignIcon } from "lucide-react";
-import type { ReactElement, RefObject } from "react";
+import { useState, type ReactElement, type RefObject } from "react";
 import {
   Button,
   Command,
@@ -36,9 +37,23 @@ export function MentionPicker({
   composer: RefObject<HTMLElement | null>;
   returnFocus: RefObject<HTMLElement | null> | false;
 }): ReactElement {
-  const { groups, loading, incomplete, retry, retrying } = useMentionables(open);
+  const [keyword, setKeyword] = useState("");
+  const { aliases, savedContexts, groups, loading, incomplete, retry, retrying } =
+    useMentionables(open);
+  const contextOf = (item: Mention, group: MentionGroup) =>
+    group.value === "已存视图"
+      ? savedContexts.get(item.id)
+      : item.kind === "term" && !matches(keyword, item.title)
+        ? aliases.get(item.id)?.find((alias) => matches(keyword, alias))
+        : undefined;
   return (
-    <Popover onOpenChange={onOpenChange} open={open}>
+    <Popover
+      onOpenChange={(next) => {
+        if (next) setKeyword("");
+        onOpenChange(next);
+      }}
+      open={open}
+    >
       <PopoverTrigger
         render={
           <Button
@@ -58,7 +73,19 @@ export function MentionPicker({
         finalFocus={returnFocus}
         side="top"
       >
-        <Command items={groups} itemToStringValue={(item) => (item as Mention).title}>
+        <Command
+          items={groups}
+          onValueChange={(value) => setKeyword(value)}
+          filter={(value, query) => {
+            const item = value as Mention;
+            return matches(
+              query,
+              item.title,
+              ...(item.kind === "term" ? (aliases.get(item.id) ?? []) : []),
+            );
+          }}
+          itemToStringValue={(item) => (item as Mention).title}
+        >
           <CommandInput aria-label="搜索要引用的对象" placeholder="搜索指标、视图、看板等" />
           {incomplete ? (
             <div
@@ -90,10 +117,18 @@ export function MentionPicker({
                       <CommandItem
                         className="h-8 px-2.5 text-caption pointer-coarse:h-10"
                         key={mentionKey(item)}
-                        onClick={() => onPick(item)}
+                        onClick={() => {
+                          setKeyword("");
+                          onPick(item);
+                        }}
                         value={item}
                       >
                         <span className="min-w-0 truncate text-primary">{item.title}</span>
+                        {contextOf(item, group) && (
+                          <span className="text-secondary truncate text-xs">
+                            {contextOf(item, group)}
+                          </span>
+                        )}
                       </CommandItem>
                     )}
                   </CommandCollection>

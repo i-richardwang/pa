@@ -205,15 +205,18 @@ test("票据按当前指标展示口径、归属与单位，切换后重新折�
   const ticket = page.getByRole("article");
   expect(ticket.querySelectorAll(".cromma-ticket-piece")).toHaveLength(2);
   expect(ticket.textContent).toContain("人员统计");
-  expect(ticket.textContent).toContain("按员工编号去重计数");
+  expect(page.getByText("按员工编号去重计数")).toBeTruthy();
   expect(ticket.textContent).toContain("观察月末 · 单位 人");
   expect(ticket.textContent).toContain("组织归属月末所在组织");
   expect(ticket.textContent).toContain("来源信息不可用，截止时间未知");
-  expect(page.queryByRole("button", { name: /完整定义/ })).toBeNull();
-  await click("展开口径说明");
-  expect(page.getByRole("button", { name: /完整定义/ })).toBeTruthy();
+  expect(page.getByRole("button", { name: /完整定义/ }).getAttribute("aria-expanded")).toBe(
+    "false",
+  );
+  await click("完整定义");
   await click("返回指标列表");
   await click("指标 1");
   expect(page.getByRole("article").getAttribute("style")).not.toBe(ticket.getAttribute("style"));
-  expect(page.queryByRole("button", { name: /完整定义/ })).toBeNull();
+  expect(page.getByRole("button", { name: /完整定义/ }).getAttribute("aria-expanded")).toBe(
+    "false",
+  );
 });

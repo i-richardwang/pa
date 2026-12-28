@@ -741,7 +741,13 @@ describe("Auth / Consent / Account / API Keys 交互", () => {
           ...MEMBER,
           departmentLabels: { dept_ai: "原智能事业部" },
           fieldGrants: [
-            { id: "staff", title: "在职员工", analysis: ["绩效等级"], records: ["姓名", "职级"] },
+            {
+              id: "staff",
+              title: "在职员工",
+              analysis: ["绩效等级"],
+              records: ["姓名", "职级"],
+              personal: ["姓名"],
+            },
           ],
         }}
       />,
@@ -749,7 +755,10 @@ describe("Auth / Consent / Account / API Keys 交互", () => {
     const grantView = rtl.within(grantRender.baseElement);
     await rtl.act(() => Promise.resolve());
     expect(fact(grantView, "组织范围")).toBe("组织范围研发中心、原智能事业部");
-    expect(fact(grantView, "明细权限")).toBe("明细权限1 张表可查明细");
+    expect(fact(grantView, "明细权限")).toBe("明细权限1 张表可查明细 · 含实名明细");
+    expect(grantView.getByText("实名字段 · 姓名")).toBeTruthy();
+    expect(grantView.queryByText("绩效等级")).toBeNull();
+    rtl.fireEvent.click(grantView.getByRole("button", { name: "在职员工" }));
     expect(fact(grantView, "仅汇总")).toBe("仅汇总绩效等级");
     expect(fact(grantView, "可看明细")).toBe("可看明细姓名、职级");
     grantRender.unmount();

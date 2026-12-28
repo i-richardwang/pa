@@ -15,6 +15,7 @@ import {
   suggestTileSize,
 } from "@pa/server/console-protocol";
 import type { SaveTarget } from "@pa/result-view";
+import { formatExactTime } from "#/lib/format_time";
 import { matches } from "./catalog";
 
 export type PinForm = {
@@ -149,6 +150,54 @@ export function artifactMetricSummary(
       : `${names[0]} 等 ${names.length} 项指标`;
   }
   return metrics[0]?.title ?? pinnedLogic(metrics, artifact.view_spec).unit_id;
+}
+
+/** Choose the shortest useful distinction before filtering, so search never renumbers a view. */
+export function savedViewContexts(artifacts: readonly ArtifactView[]) {
+  const groups = new Map<string, ArtifactView[]>();
+  for (const view of artifacts) {
+    if (view.archived) continue;
+    const group = groups.get(view.title);
+    if (group) group.push(view);
+    else groups.set(view.title, [view]);
+  }
+  const contexts = new Map<string, string>();
+  for (const group of groups.values()) {
+    if (group.length < 2) continue;
+    const columns = [
+      (v: ArtifactView) => v.description?.trim(),
+      (v: ArtifactView) =>
+        v.logic_pin.metrics
+          .map((m) => m.title)
+          .filter(Boolean)
+          .join(" + "),
+      (v: ArtifactView) => {
+        const pin = v.clock_pin;
+        return clockSummary(
+          pin.mode === "fixed" && pin.resolved_points.length
+            ? { kind: "series", points: pin.resolved_points }
+            : pin.clock_spec,
+          pin.resolved_points,
+        );
+      },
+      (v: ArtifactView) => (v.owner === "self" ? "我创建的" : "他人共享"),
+      (v: ArtifactView) => `更新于 ${formatExactTime(v.updated_at)}`,
+    ];
+    for (const field of columns) {
+      const labels = group.map(field);
+      if (
+        !labels.every((label) => label && label !== group[0]!.title) ||
+        new Set(labels).size !== group.length
+      )
+        continue;
+      for (const [i, view] of group.entries()) contexts.set(view.id, labels[i]!);
+      break;
+    }
+    if (!contexts.has(group[0]!.id)) {
+      for (const [i, view] of group.entries()) contexts.set(view.id, `第 ${i + 1} 项`);
+    }
+  }
+  return contexts;
 }
 
 /** Reader-facing update mode badge for a saved view (hides raw publication hashes). */

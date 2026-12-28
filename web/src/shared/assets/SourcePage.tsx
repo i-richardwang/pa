@@ -5,11 +5,11 @@ import { type ReactElement, useState } from "react";
 import { TIME_GRAIN_LABELS } from "#/lib/governance";
 import { workspaceQueryOptions } from "#/queries";
 import { PRIVACY_TIER_LABELS } from "#/shared/labels";
-import { matches } from "#/shared/catalog";
+import { matches, matchedDescription } from "#/shared/catalog";
 import {
   SearchInput,
   MetaList,
-  RowTitle,
+  Magpie,
   SheetSection,
   Table,
   TableBody,
@@ -52,6 +52,7 @@ function noteOf(column: Column, source: WorkspaceSource): string | undefined {
 /** One source: how recent it is, the privacy rules every query against it obeys, and its fields. */
 export function SourcePage({ id }: PageProps): ReactElement {
   const workspace = useQuery(workspaceQueryOptions);
+  const [showNotes, setShowNotes] = useState(false);
   const [keyword, setKeyword] = useState("");
   const source = workspace.error
     ? undefined
@@ -62,8 +63,15 @@ export function SourcePage({ id }: PageProps): ReactElement {
         <QueryState query={workspace} />
       </PageBody>
     );
-  const columns = source.columns.filter((column) =>
-    matches(keyword, column.title, column.name, column.description),
+  const fields = source.columns.map((column) => ({
+    column,
+    note: noteOf(column, source),
+    value: keyword.trim()
+      ? column.ordered_values?.find((value) => matches(keyword, value))
+      : undefined,
+  }));
+  const columns = fields.filter(({ column, note }) =>
+    matches(keyword, column.title, column.name, note),
   );
   const titleOf = (name: string) => source.columns.find((c) => c.name === name)?.title;
   const slices = source.safe_slice_dimensions?.flatMap((name) => titleOf(name) ?? []) ?? [];
@@ -90,12 +98,24 @@ export function SourcePage({ id }: PageProps): ReactElement {
       </SheetSection>
       <SheetSection
         action={
-          <span aria-live="polite" className="text-secondary text-caption tabular-nums">
-            {columns.length === source.columns.length
-              ? columns.length
-              : `${columns.length} / ${source.columns.length}`}{" "}
-            个
-          </span>
+          <div className="flex items-center gap-2">
+            {fields.some(({ note }) => note) && (
+              <Magpie.Button
+                size="sm"
+                variant="ghost"
+                aria-expanded={showNotes}
+                onClick={() => setShowNotes(!showNotes)}
+              >
+                {showNotes ? "隐藏说明" : "显示说明"}
+              </Magpie.Button>
+            )}
+            <span aria-live="polite" className="text-secondary text-caption tabular-nums">
+              {columns.length === source.columns.length
+                ? columns.length
+                : `${columns.length} / ${source.columns.length}`}{" "}
+              个
+            </span>
+          </div>
         }
         title="字段"
       >
@@ -110,16 +130,28 @@ export function SourcePage({ id }: PageProps): ReactElement {
         {columns.length > 0 ? (
           <Table aria-label="数据源字段">
             <TableBody>
-              {columns.map((column) => (
-                <TableRow className="first:border-t-0" key={column.name}>
-                  <TableCell className="w-full max-w-0 py-2" title={column.name}>
-                    <RowTitle description={noteOf(column, source)} title={column.title} />
-                  </TableCell>
-                  <TableCell className="py-2 text-right text-secondary text-xs">
-                    {kindOf(column)}
-                  </TableCell>
-                </TableRow>
-              ))}
+              {columns.map(({ column, note, value }) => {
+                const hit = matches(keyword, column.title)
+                  ? undefined
+                  : value
+                    ? `取值含 ${value}`
+                    : (matchedDescription(keyword, note) ??
+                      matchedDescription(keyword, column.name));
+                const detail = showNotes && note ? note : hit;
+                return (
+                  <TableRow className="first:border-t-0 hover:bg-transparent" key={column.name}>
+                    <TableCell className="w-full max-w-0 py-2 align-top pointer-coarse:py-2.5 whitespace-normal wrap-anywhere">
+                      <span className="font-medium">{column.title}</span>
+                      {detail ? (
+                        <p className="mt-1 text-caption text-ink-2 whitespace-pre-wrap">{detail}</p>
+                      ) : null}
+                    </TableCell>
+                    <TableCell className="py-2 pointer-coarse:py-2.5 text-right align-top text-secondary text-caption leading-5">
+                      {kindOf(column)}
+                    </TableCell>
+                  </TableRow>
+                );
+              })}
             </TableBody>
           </Table>
         ) : (
