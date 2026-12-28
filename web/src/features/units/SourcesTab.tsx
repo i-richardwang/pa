@@ -63,10 +63,12 @@ export function SourcesTab({
                 description={
                   matches(frame.keyword, source.title)
                     ? undefined
-                    : source.columns
+                    : matchedDescription(frame.keyword, source.description) ||
+                      source.columns
                         .filter((c) => matches(frame.keyword, c.title))
                         .map((c) => c.title)
-                        .join("、") || matchedDescription(frame.keyword, source.id)
+                        .join("、") ||
+                      matchedDescription(frame.keyword, source.id)
                 }
               >
                 <TextCell className={WIDE_ONLY}>{source.columns.length} 个</TextCell>

@@ -19,7 +19,13 @@ export function isUnitsTab(value: unknown): value is UnitsTab {
 
 export function filterSources(sources: readonly WorkspaceSource[], keyword: string) {
   return sources.filter((source) =>
-    matches(keyword, source.title, source.id, ...source.columns.map((c) => c.title)),
+    matches(
+      keyword,
+      source.title,
+      source.id,
+      source.description,
+      ...source.columns.map((c) => c.title),
+    ),
   );
 }
 

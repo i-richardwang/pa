@@ -132,6 +132,7 @@ sources:
   employee_snapshot:
     id: employee_snapshot
     title: 员工月末快照
+    description: 在职员工月末状态，含组织、职级与司龄。
     role: entity_state
     table_ref: employee_month_snapshot_fact.parquet
     privacy_tier: governed_business
@@ -165,6 +166,7 @@ sources:
   employment_survival:
     id: employment_survival
     title: 全局在职存续流
+    description: 全公司在职月度存续流，供队列留存跨组织关联。
     role: entity_survival
     table_ref: employee_month_snapshot_fact.parquet
     privacy_tier: governed_business
@@ -259,6 +261,7 @@ sources:
   headcount_plan:
     id: headcount_plan
     title: 部门编制计划
+    description: 按月与部门汇总的计划编制原子量。
     role: org_aggregate
     table_ref: department_headcount_plan_fact.parquet
     privacy_tier: governed_business
@@ -287,6 +290,7 @@ sources:
   q12_survey:
     id: q12_survey
     title: Q12 员工敬业度调研
+    description: 匿名答卷明细，含 12 道 5 分量表题。
     role: anonymous_survey
     table_ref: q12_survey_response_fact.parquet
     privacy_tier: strict_anonymous
@@ -371,6 +375,7 @@ sources:
   q12_participation:
     id: q12_participation
     title: Q12 调研投放与应答
+    description: 匿名受邀与作答状态，用于统计应答率。
     role: anonymous_survey
     table_ref: q12_survey_participation_fact.parquet
     privacy_tier: strict_anonymous

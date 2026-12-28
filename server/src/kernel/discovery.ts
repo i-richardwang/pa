@@ -41,6 +41,7 @@ export function visibleSources(
   return ctx.projectCatalog().sources.map((s) => ({
     id: s.id,
     title: s.title,
+    ...(s.description !== undefined && { description: s.description }),
     role: s.role,
     privacy_tier: s.privacy_tier,
     ...(s.default_predicate !== undefined && { default_predicate: s.default_predicate }),

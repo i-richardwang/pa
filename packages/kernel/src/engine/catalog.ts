@@ -47,6 +47,7 @@ interface OrgScopeSpec {
 export interface SourceSpec {
   id: string;
   title: string;
+  description?: string;
   role: SourceRole;
   table_ref: string;
   /** Optional publication-relative table path recorded by the host loader for stable logic digests. */
@@ -116,6 +117,7 @@ const DimensionHierarchySpecSchema: z.ZodType<DimensionHierarchySpec> = z.strict
 const SourceSpecSchema: z.ZodType<SourceSpec> = z.strictObject({
   id: ident,
   title: z.string().min(1),
+  description: z.string().trim().min(1).optional(),
   role: z.enum(SOURCE_ROLES),
   table_ref: tableRefSchema,
   logical_table_ref: z.string().min(1).optional(),

@@ -8,6 +8,7 @@ import {
 } from "../src/engine/access.ts";
 import { defineCatalog, structuralColumns, type Catalog } from "../src/engine/catalog.ts";
 import { compileDrilldown } from "../src/engine/compiler.ts";
+import { sourceFingerprint } from "../src/engine/digest.ts";
 import { executeUnit } from "../src/engine/executor.ts";
 import { compileHybridUnit } from "../src/engine/hybrid.ts";
 import { UnitRegistry } from "../src/engine/lifecycle.ts";
@@ -1197,6 +1198,54 @@ describe("7 · policyMeet algebraic laws and schema rejection of legacy sensitiv
     assert.equal(allowed.ok, true);
     if (allowed.ok)
       assert.ok(allowed.checked.accessed_sources.staff_snapshot?.includes("perf_rating"));
+  });
+
+  test("source description validates non-empty text, stays out of sourceFingerprint, and projects only for authorized sources", () => {
+    const baseStaff = fx.catalog.sources.staff_snapshot!;
+    const basePlan = fx.catalog.sources.headcount_plan!;
+    const annotated = defineCatalog({
+      sources: {
+        ...fx.catalog.sources,
+        staff_snapshot: { ...baseStaff, description: "正式员工月末快照，不含实习生。" },
+        headcount_plan: { ...basePlan, description: "部门月度计划编制。" },
+      },
+    });
+    const reworded = defineCatalog({
+      sources: {
+        ...fx.catalog.sources,
+        staff_snapshot: { ...baseStaff, description: "全量正式员工的月末在职快照。" },
+      },
+    });
+    assert.equal(
+      sourceFingerprint(annotated, "staff_snapshot"),
+      sourceFingerprint(fx.catalog, "staff_snapshot"),
+    );
+    assert.equal(
+      sourceFingerprint(reworded, "staff_snapshot"),
+      sourceFingerprint(fx.catalog, "staff_snapshot"),
+    );
+    assert.throws(
+      () =>
+        defineCatalog({
+          sources: {
+            ...fx.catalog.sources,
+            staff_snapshot: { ...baseStaff, description: "   " },
+          },
+        }),
+      KernelError,
+    );
+
+    const viewer: AnalysisViewer = {
+      mode: "analysis",
+      viewer_id: "only_staff",
+      org_clauses: [],
+      sources: { staff_snapshot: ["org_name"] },
+    };
+    const projected = projectCatalogForViewer(annotated, extractPolicy(annotated), viewer);
+    assert.deepEqual(
+      projected.sources.map((s) => ({ id: s.id, description: s.description })),
+      [{ id: "staff_snapshot", description: "正式员工月末快照，不含实习生。" }],
+    );
   });
 });
 

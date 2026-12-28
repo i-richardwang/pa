@@ -36,6 +36,7 @@ export interface VisibleColumnCapabilities {
 export interface VisibleSourceProjection {
   id: string;
   title: string;
+  description?: string;
   role: SourceRole;
   privacy_tier: PrivacyTier;
   time_column: string;
@@ -138,6 +139,7 @@ export function projectCatalogForViewer(
     sources.push({
       id: source.id,
       title: source.title,
+      ...(source.description !== undefined && { description: source.description }),
       role: source.role,
       privacy_tier: p.privacy_tier,
       time_column: source.time_column,

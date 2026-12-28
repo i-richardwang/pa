@@ -34,6 +34,7 @@ interface WorkspaceColumn extends CardSourceColumn {
 
 export interface WorkspaceSource extends CardSourceMeta {
   title: string;
+  description?: string;
   time_grain: TimeGrain;
   watermark: string | null;
   hierarchies?: CardHierarchy[];
