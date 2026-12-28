@@ -78,6 +78,9 @@ export function SourcePage({ id }: PageProps): ReactElement {
   return (
     <PageBody link={assetLink("/sources", { source: id })}>
       <SheetSection>
+        {source.description ? (
+          <p className="text-pretty text-primary text-body">{source.description}</p>
+        ) : null}
         <MetaList
           items={[
             { label: "数据截至", value: source.watermark ? periodText(source.watermark) : "未知" },

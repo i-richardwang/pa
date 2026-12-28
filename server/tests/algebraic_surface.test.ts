@@ -144,6 +144,11 @@ test("catalog search expands term references, inspect is selective and lookup re
     assert.ok(!source?.columns.some((c) => c.name === "perf_rating"));
     assert.ok(!source?.columns.some((c) => c.name === "employee_name"));
     assert.equal("withheld_columns" in (source ?? {}), false);
+    assert.equal(
+      (await service.catalog.browseCatalog(admin)).sources.find((s) => s.id === "staff")
+        ?.description,
+      undefined,
+    );
     for (const inspect of [
       { metrics: ["missing"] },
       { sources: ["staff", "missing"] },

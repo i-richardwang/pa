@@ -176,6 +176,7 @@ describe("字典详情抽屉", () => {
           {
             id: "staff",
             title: "人员月快照",
+            description: "每名在职正式员工每月一条记录。",
             watermark: "2026-11",
             time_grain: "month",
             k_anonymity: 5,
@@ -534,5 +535,10 @@ describe("字典详情抽屉", () => {
     expect(page.queryByText("拆分与参数")).toBeNull();
     expect(page.queryByText("计算参数")).toBeNull();
     expect(page.getByText("计算方式").closest("section")!.textContent).toContain("按组织分别计算");
+  });
+
+  test("数据源详情页在元信息上方展示数据源说明", async () => {
+    const { page } = await openDetails({ kind: "source", id: "staff", title: "人员月快照" });
+    expect(page.getByText("每名在职正式员工每月一条记录。")).toBeTruthy();
   });
 });

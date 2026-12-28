@@ -1,6 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import type { ArtifactView } from "@pa/server/console-protocol";
-import { catalogNavigation, artifactLogicLabel, isUnitsTab, pinSummary } from "./units_model";
+import type { ArtifactView, WorkspaceSource } from "@pa/server/console-protocol";
+import {
+  catalogNavigation,
+  artifactLogicLabel,
+  filterSources,
+  isUnitsTab,
+  pinSummary,
+} from "./units_model";
 
 const artifact = {
   id: "a1",
@@ -91,5 +97,23 @@ describe("units_model", () => {
     expect(isUnitsTab("views")).toBe(false);
     expect(isUnitsTab("sources")).toBe(true);
     expect(isUnitsTab("catalog")).toBe(false);
+  });
+
+  test("filterSources 支持按数据源说明检索", () => {
+    const sources = [
+      {
+        id: "staff",
+        title: "员工月末快照",
+        description: "正式员工月度快照，不含历史已撤销组织。",
+        columns: [{ name: "org", title: "组织" }],
+      },
+      {
+        id: "plan",
+        title: "部门编制计划",
+        columns: [{ name: "hc", title: "编制" }],
+      },
+    ] as unknown as WorkspaceSource[];
+    expect(filterSources(sources, "已撤销").map((s) => s.id)).toEqual(["staff"]);
+    expect(filterSources(sources, "编制").map((s) => s.id)).toEqual(["plan"]);
   });
 });

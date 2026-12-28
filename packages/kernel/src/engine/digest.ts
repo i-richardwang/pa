@@ -66,7 +66,15 @@ function stableTableRef(ref: string): string {
 export function sourceFingerprint(catalog: Catalog, id: string): Fp {
   const spec = own(catalog.sources, id);
   if (!spec) return fingerprint([id, null]);
-  const { logical_table_ref, table_ref, columns, title: _, default_predicate, ...rest } = spec;
+  const {
+    logical_table_ref,
+    table_ref,
+    columns,
+    title: _,
+    description: _desc,
+    default_predicate,
+    ...rest
+  } = spec;
   const promised = Object.entries(columns).map(([name, column]) => {
     // Annotating an existing physical column must not invalidate every query on its source.
     const {

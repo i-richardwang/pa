@@ -351,10 +351,11 @@ export class CatalogService {
       })),
       metrics: select(workspace.certified_units, metricKeys, true).map(metricIndexItem),
       sources: select(workspace.sources, (s) => s.columns.flatMap((c) => [c.name, c.title])).map(
-        ({ id, title, role, privacy_tier, org_scope_level }) => ({
+        ({ id, title, description, role, privacy_tier, org_scope_level }) => ({
           ...(org_scope_level && { org_scope_level }),
           id,
           title,
+          ...(description !== undefined && { description }),
           role,
           privacy_tier,
         }),

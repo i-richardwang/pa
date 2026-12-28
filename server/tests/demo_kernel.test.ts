@@ -421,11 +421,33 @@ test(
       });
       assert.equal(adminWs.sources.length, 7);
       assert.equal(adminWs.certified_units.length, 31);
+      assert.ok(
+        adminWs.sources
+          .find((s) => s.id === "employee_snapshot")
+          ?.description?.includes("月末状态"),
+      );
+      const bySourceDesc = await service.catalog.browseCatalog(ADMIN, { search: "原子量" });
+      assert.deepEqual(
+        bySourceDesc.sources.map((s) => s.id),
+        ["headcount_plan"],
+      );
+      assert.equal(bySourceDesc.sources[0]?.description, "按月与部门汇总的计划编制原子量。");
+      const inspectedPlan = await service.catalog.inspectCatalog(ADMIN, {
+        inspect: { sources: ["headcount_plan"] },
+      });
+      assert.equal(
+        (inspectedPlan.sources as { description?: string }[])[0]?.description,
+        "按月与部门汇总的计划编制原子量。",
+      );
 
       const analystWs = await service.catalog.discoverWorkspace(ANALYST_ALL, {
         include_instructions: false,
       });
       assert.ok(!analystWs.sources.some((s) => s.id === "headcount_plan"));
+      assert.deepEqual(
+        (await service.catalog.browseCatalog(ANALYST_ALL, { search: "原子量" })).sources,
+        [],
+      );
       assert.ok(!analystWs.certified_units.some((u) => u.id === "year_end_plan_fulfillment"));
       assert.ok(!analystWs.certified_units.some((u) => u.id === "headcount_plan_gap"));
       assert.ok(analystWs.official_views.some((u) => u.id === "org_health_snapshot"));
