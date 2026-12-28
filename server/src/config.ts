@@ -56,6 +56,10 @@ export function readConfig(env: Record<string, string | undefined> = process.env
     ],
     authSecret,
     allowOpen,
+    oauthCimd:
+      z
+        .enum(["0", "1"], { error: "PA_OAUTH_CIMD must be 0 or 1" })
+        .parse(env.PA_OAUTH_CIMD ?? "0") === "1",
     packageDir: env.PA_SEMANTIC_PACKAGE_DIR || "demo",
     dataDir: env.PA_SEMANTIC_DATA_DIR || "data/demo_semantic_data",
     serverDataDir: env.PA_SERVER_DATA_DIR || "data/state",

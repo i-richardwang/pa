@@ -65,7 +65,9 @@ function authOptions(config: Config, db: SqliteDatabase): Options {
         clientRegistrationDefaultApplicationType: "infer",
         refreshTokenReuseInterval: 0,
       }),
-      cimd({ fetchClientMetadataResource, metadataProfile: "mcp-2026-07-28" }),
+      ...(config.oauthCimd
+        ? [cimd({ fetchClientMetadataResource, metadataProfile: "mcp-2026-07-28" })]
+        : []),
       admin(),
       apiKey({
         defaultPrefix: API_KEY_PREFIX,
