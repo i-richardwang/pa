@@ -197,7 +197,7 @@ export default function DocumentEditor({
   }
 
   useSetTitlebarActions(
-    <div className="flex items-center gap-1" data-titlebar="alone">
+    <div className="flex items-center gap-1">
       <SaveStatus busy={busy} dirty={sync.dirty} conflict={conflict} error={sync.error} />
       <Magpie.Toolbar aria-label="正文历史" className="mr-1 shadow-control">
         <Magpie.ToolbarButton

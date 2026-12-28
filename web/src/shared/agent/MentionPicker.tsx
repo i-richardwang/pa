@@ -34,7 +34,7 @@ export function MentionPicker({
   onPick: (mention: Mention) => void;
   /** The box the message is written in, which the list stands on rather than covers. */
   composer: RefObject<HTMLElement | null>;
-  returnFocus: RefObject<HTMLElement | null>;
+  returnFocus: RefObject<HTMLElement | null> | false;
 }): ReactElement {
   const { groups, loading, incomplete, retry, retrying } = useMentionables(open);
   return (

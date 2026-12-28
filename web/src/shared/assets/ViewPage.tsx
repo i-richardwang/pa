@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { ChevronRightIcon, PlayIcon, SparklesIcon } from "lucide-react";
+import { ChevronRightIcon, PlayIcon } from "lucide-react";
 import type { ReactElement } from "react";
 import {
   certifiedUnitsQueryOptions,
@@ -14,7 +14,7 @@ import { QueryState } from "./QueryState";
 import { UNSEEN_METRIC_TITLE } from "./units_model";
 
 /** An official view: what it is for and the metrics it puts side by side. */
-export function ViewPage({ id, open, navigation, ask }: PageProps): ReactElement {
+export function ViewPage({ id, open, navigation }: PageProps): ReactElement {
   const views = useQuery(officialViewsQueryOptions);
   const units = useQuery(certifiedUnitsQueryOptions);
   const sources = useQuery(workspaceQueryOptions).data?.sources ?? [];
@@ -28,19 +28,13 @@ export function ViewPage({ id, open, navigation, ask }: PageProps): ReactElement
   return (
     <PageBody
       actions={
-        <>
-          {ask ? (
-            <Button onClick={ask} variant="tertiary">
-              <SparklesIcon aria-hidden="true" />向 AI 提问
-            </Button>
-          ) : null}
-          <Button onClick={() => navigation.runView(id)} variant="primary">
-            <PlayIcon aria-hidden="true" />
-            打开视图
-          </Button>
-        </>
+        <Button onClick={() => navigation.runView(id)} variant="primary">
+          <PlayIcon aria-hidden="true" />
+          打开视图
+        </Button>
       }
-      link={assetLink("/views", { view: id })}
+      link={assetLink("/explore", { view: id })}
+      linkLabel="复制分析链接"
     >
       <SheetSection>
         {view.description ? (

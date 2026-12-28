@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { ArchiveIcon, BadgeCheckIcon, PlayIcon, SparklesIcon } from "lucide-react";
+import { ArchiveIcon, BadgeCheckIcon, PlayIcon } from "lucide-react";
 import { type ReactElement, useState } from "react";
 import { personalMetricsQueryOptions, sessionQueryOptions, useAssetMutation } from "#/queries";
 import { useAgentCopilot } from "#/shared/agent/copilot_context";
@@ -17,8 +17,8 @@ import {
   ControlCell,
 } from "#/ui/index";
 import { MetricBrowser } from "./MetricBrowser";
-import { AssetRow, MetricList, type TabFrame } from "./list_kit";
-import type { UnitsNavigation } from "./units_model";
+import { AssetRow, MetricList, type TabFrame } from "#/shared/assets/list_kit";
+import type { UnitsNavigation } from "#/shared/assets/units_model";
 
 type PersonalMetric = { id: string; version: string; title: string };
 
@@ -49,12 +49,14 @@ export function PersonalTab({
         navigation={navigation}
         empty={{
           text: "还没有自己的指标",
-          description: "在探索中派生或新建指标，保存后可在这里查看。",
-          action: (
-            <Button onClick={navigation.openStudio} variant="secondary">
-              打开探索
+          description: copilot.enabled
+            ? "在 AI 助手中派生或新建指标，确认保存后可在这里查看。"
+            : "通过已接入的 MCP 客户端派生或新建指标，保存后可在这里查看。",
+          action: copilot.enabled ? (
+            <Button onClick={copilot.openCopilot} variant="secondary">
+              打开 AI 助手
             </Button>
-          ),
+          ) : undefined,
         }}
         frame={frame}
         noun="指标"
@@ -66,7 +68,6 @@ export function PersonalTab({
           <MetricList>
             <TableBody>
               {rows.map((metric) => {
-                const mention = { kind: "metric", id: metric.id, title: metric.title } as const;
                 return (
                   <AssetRow
                     opener={opener}
@@ -85,17 +86,6 @@ export function PersonalTab({
                         <MenuItem onClick={() => navigation.runUnit(metric.id)} icon={<PlayIcon />}>
                           查看数据
                         </MenuItem>
-                        {copilot.enabled ? (
-                          <MenuItem
-                            onClick={() => {
-                              copilot.addMention(mention);
-                              copilot.openCopilot();
-                            }}
-                            icon={<SparklesIcon />}
-                          >
-                            向 AI 提问
-                          </MenuItem>
-                        ) : null}
                         {admin ? (
                           <MenuItem onClick={() => setCertifying(metric)} icon={<BadgeCheckIcon />}>
                             发布为官方指标

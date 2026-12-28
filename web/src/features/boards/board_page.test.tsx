@@ -47,7 +47,7 @@ type Save = {
 
 describe("看板编辑", () => {
   const boardsFnPath = resolve(import.meta.dir, "../../functions/boards.ts");
-  const studioFnPath = resolve(import.meta.dir, "../../functions/studio.ts");
+  const exploreFnPath = resolve(import.meta.dir, "../../functions/analysis.ts");
   const sessionFnPath = resolve(import.meta.dir, "../../functions/session.ts");
   const originals = new Map<string, Record<string, unknown>>();
   let teardown: () => Promise<void>;
@@ -67,17 +67,17 @@ describe("看板编辑", () => {
   const rerun = mock(async () => {
     throw new Error("阅读卡不应重算");
   });
-  const openStudio = mock(() => {});
+  const openExplore = mock(() => {});
   const runTile = mock(async (_request: { data: unknown }) => {
     if (tilePayload) return { payload: tilePayload };
     throw new Error("本测试不运行视图");
   });
 
   beforeAll(async () => {
-    for (const path of [boardsFnPath, studioFnPath, sessionFnPath])
+    for (const path of [boardsFnPath, exploreFnPath, sessionFnPath])
       originals.set(path, { ...(await import(path)) });
-    mock.module(studioFnPath, () => ({
-      ...originals.get(studioFnPath),
+    mock.module(exploreFnPath, () => ({
+      ...originals.get(exploreFnPath),
       listSourcesFn: async () => ({
         sources: [{ id: "staff", watermark: "2026-11" }],
         publication_version: "v2",
@@ -151,7 +151,7 @@ describe("看板编辑", () => {
     pickedView = null;
     pinRun.mockClear();
     rerun.mockClear();
-    openStudio.mockClear();
+    openExplore.mockClear();
     runTile.mockClear();
   });
 
@@ -178,7 +178,7 @@ describe("看板编辑", () => {
                 <BoardPage
                   boardId={board.id}
                   onNavigateList={onNavigateList}
-                  onOpenInStudio={openStudio}
+                  onOpenInExplore={openExplore}
                   onOpenBoard={() => {}}
                   onViewportChange={() => {}}
                   viewport={viewport}
@@ -292,7 +292,7 @@ describe("看板编辑", () => {
     await press("menuitem", "在探索中打开");
     await press("button", "放大查看：在职人数");
     await press("button", "在探索中打开");
-    expect(openStudio.mock.calls).toEqual(
+    expect(openExplore.mock.calls).toEqual(
       Array(2).fill([{ artifactId: "art_1", runId: "filtered_run" }]),
     );
     expect(card.querySelector('[aria-label="查询控件"],[aria-label="选择指标绘图"]')).toBeNull();
@@ -304,7 +304,7 @@ describe("看板编辑", () => {
     const { press } = await openBoard(boardOf(1, [viewTile]));
     await press("button", "卡片操作：在职人数");
     await press("menuitem", "在探索中打开");
-    expect(openStudio).toHaveBeenCalledWith({ artifactId: "art_1", runId: undefined });
+    expect(openExplore).toHaveBeenCalledWith({ artifactId: "art_1", runId: undefined });
   });
 
   test("演示和演示全屏均隐藏升级、实名明细、导出与探索", async () => {

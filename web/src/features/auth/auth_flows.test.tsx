@@ -316,7 +316,7 @@ describe("Auth / Consent / Account / API Keys 交互", () => {
     const { container } = renderWithQuery(
       <LoginPage
         onNavigate={(target) => navigated.push(target)}
-        redirect="/studio?unit=active_headcount"
+        redirect="/explore?unit=active_headcount"
       />,
     );
     const view = rtl.within(container);
@@ -336,7 +336,7 @@ describe("Auth / Consent / Account / API Keys 交互", () => {
     rtl.fireEvent.click(view.getByRole("button", { name: "登录" }));
 
     await rtl.waitFor(() => {
-      expect(navigated).toEqual(["/studio?unit=active_headcount"]);
+      expect(navigated).toEqual(["/explore?unit=active_headcount"]);
     });
     expect(fetchCalls).toHaveLength(1);
     expect(fetchCalls[0]?.url).toBe("/api/auth/sign-in/email");

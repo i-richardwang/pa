@@ -5,14 +5,14 @@ import {
   savedMetricLaunch,
   certifiable,
   extractableMetric,
-  studioTarget,
+  exploreTarget,
   targetKey,
   targetSearch,
   parseMetricsParam,
   resolvedPinsBadge,
-  studioLedger,
-  validateStudioSearch,
-} from "./studio_model";
+  rememberRun,
+  validateExploreSearch,
+} from "./explore_model";
 
 const payload = {
   run_id: "run_1",
@@ -44,59 +44,57 @@ const payload = {
   ],
 } as unknown as CrystalBoxPayload;
 
-describe("studio_model", () => {
-  test("validateStudioSearch 只保留非空字符串参数并支持 view 与 metrics", () => {
+describe("explore_model", () => {
+  test("validateExploreSearch 只保留非空字符串参数并支持 view、metrics 与 saved 页签", () => {
     expect(
-      validateStudioSearch({
+      validateExploreSearch({
         unit: " active_headcount ",
         view: " org_health_snapshot ",
         metrics: "active_headcount,active_fte",
         artifact: 3,
-        fork: "",
+        tab: "saved",
+        irrelevant: "ignored",
       }),
     ).toEqual({
       unit: "active_headcount",
       view: "org_health_snapshot",
       metrics: "active_headcount,active_fte",
+      tab: "saved",
     });
+    expect(validateExploreSearch({ tab: "other" })).toEqual({ tab: undefined });
+    expect(exploreTarget({ tab: "saved" })).toBeNull();
     expect(parseMetricsParam("active_headcount, active_fte, active_headcount, BAD!")).toEqual([
       "active_headcount",
       "active_fte",
     ]);
   });
 
-  test("地址只指向一个目标：运行优先，其后依次为已存视图、官方视图、指标组合、单指标与派生", () => {
-    expect(studioTarget({})).toBeNull();
-    expect(studioTarget({ session: "s1" })).toBeNull();
-    expect(studioTarget({ run: "r1", view: "v1" })).toEqual({ kind: "run", id: "r1" });
-    expect(studioTarget({ artifact: "a1", view: "v1" })).toEqual({ kind: "artifact", id: "a1" });
-    expect(studioTarget({ view: "v1", unit: "u1" })).toEqual({ kind: "view", id: "v1" });
-    expect(studioTarget({ metrics: "a_b,c_d", unit: "u1" })).toEqual({
+  test("地址只指向一个目标：运行优先，其后依次为已存视图、官方视图、指标组合、单指标", () => {
+    expect(exploreTarget({})).toBeNull();
+
+    expect(exploreTarget({ run: "r1", view: "v1" })).toEqual({ kind: "run", id: "r1" });
+    expect(exploreTarget({ artifact: "a1", view: "v1" })).toEqual({ kind: "artifact", id: "a1" });
+    expect(exploreTarget({ view: "v1", unit: "u1" })).toEqual({ kind: "view", id: "v1" });
+    expect(exploreTarget({ metrics: "a_b,c_d", unit: "u1" })).toEqual({
       kind: "metrics",
       ids: ["a_b", "c_d"],
     });
-    expect(studioTarget({ metrics: "BAD!", unit: "u1" })).toEqual({ kind: "unit", id: "u1" });
-    expect(studioTarget({ fork: "u1" })).toEqual({ kind: "fork", id: "u1" });
-    expect(studioTarget({ fork: "u1@2" })).toEqual({ kind: "fork", id: "u1", version: "2" });
+    expect(exploreTarget({ metrics: "BAD!", unit: "u1" })).toEqual({ kind: "unit", id: "u1" });
   });
 
-  test("目标地址保留当前会话，并可往返解析为同一目标", () => {
+  test("独立目标地址往返解析为同一目标", () => {
     const run = { kind: "run" as const, id: "r1" };
-    expect(targetSearch({ kind: "view", id: "v1" }, "s1")).toEqual({ session: "s1", view: "v1" });
-    expect(targetSearch({ kind: "metrics", ids: ["a", "b"] }, undefined)).toEqual({
+    expect(targetSearch({ kind: "view", id: "v1" })).toEqual({ view: "v1" });
+    expect(targetSearch({ kind: "metrics", ids: ["a", "b"] })).toEqual({
       metrics: "a,b",
     });
-    expect(targetSearch(run, "s1")).toEqual({ session: "s1", run: "r1" });
-    expect(studioTarget(targetSearch(run, "s1"))).toEqual(run);
+    expect(targetSearch(run)).toEqual({ run: "r1" });
+    expect(exploreTarget(targetSearch(run))).toEqual(run);
     expect(targetKey(run)).toBe("run:r1");
-    const fork = { kind: "fork" as const, id: "u1", version: "2" };
-    expect(studioTarget(targetSearch(fork, "s1"))).toEqual(fork);
-    expect(targetKey(fork)).not.toBe(targetKey({ kind: "fork", id: "u1" }));
     expect(targetKey({ kind: "metrics", ids: ["a", "b"] })).toBe("metrics:a,b");
   });
 
-  test("独立打开按资产定义查询，只有显式指定的范围才传给新查询", () => {
-    const org = [{ kind: "scoped" as const, organizations: ["产品与技术事业部"] }];
+  test("独立打开按资产定义构造对应的查询启动参数", () => {
     expect(cardLaunch({ kind: "unit", id: "u1" })).toEqual({
       kind: "query",
       input: { metrics: ["u1"] },
@@ -105,30 +103,14 @@ describe("studio_model", () => {
       kind: "artifact",
       input: { artifact_id: "a1" },
     });
-    expect(cardLaunch({ kind: "run", id: "r1" }, org)).toEqual({ kind: "run", run_id: "r1" });
-    expect(cardLaunch({ kind: "artifact", id: "a1" }, org)).toEqual({
-      kind: "artifact",
-      input: { artifact_id: "a1", org_scope: org },
-    });
-    expect(cardLaunch({ kind: "view", id: "v1" }, null)).toEqual({
+    expect(cardLaunch({ kind: "run", id: "r1" })).toEqual({ kind: "run", run_id: "r1" });
+    expect(cardLaunch({ kind: "view", id: "v1" })).toEqual({
       kind: "query",
       input: { from: "v1" },
     });
-    expect(cardLaunch({ kind: "metrics", ids: ["a", "b"] }, null)).toEqual({
+    expect(cardLaunch({ kind: "metrics", ids: ["a", "b"] })).toEqual({
       kind: "query",
       input: { metrics: [{ unit_id: "a" }, { unit_id: "b" }] },
-    });
-    expect(cardLaunch({ kind: "unit", id: "u1" }, org)).toEqual({
-      kind: "query",
-      input: { metrics: ["u1"], org_scope: org },
-    });
-    expect(cardLaunch({ kind: "fork", id: "u1" }, org)).toEqual({
-      kind: "query",
-      input: { metrics: [{ unit_id: "u1" }], org_scope: org },
-    });
-    expect(cardLaunch({ kind: "fork", id: "u1", version: "2" }, null)).toEqual({
-      kind: "query",
-      input: { metrics: [{ unit_id: "u1", version: "2" }] },
     });
   });
 
@@ -322,49 +304,18 @@ describe("studio_model", () => {
     ).toBeUndefined();
   });
 
-  test("账本把手动打开的卡片与对话中的卡片并成一列：按时间倒序，同一次运行只列一行并仍算对话中的", () => {
-    const opened = (run_id: string, at: number) => ({
-      at,
-      card: {
-        ...payload,
-        run_id,
-        title: `手动 ${run_id}`,
-        meta: { ...payload.meta, clock_points: ["2026-11"] },
-      },
-    });
-    const shown = (run_id: string, at: number) => ({
+  test("最近打开按运行去重并限定为最新二十项", () => {
+    const card = (run_id: string) => ({
+      ...payload,
       run_id,
-      at: new Date(at).toISOString(),
-      title: `对话 ${run_id}`,
-      trust_badge: "certified" as const,
-      row_count: 1,
+      meta: { ...payload.meta, clock_points: ["2026-11"] },
     });
-    const items = studioLedger(
-      [opened("run_a", 1_000), opened("run_b", 3_000), opened("run_c", 9_000)],
-      [shown("run_c", 2_000), shown("run_d", 4_000)],
-    );
-    expect(items.map((i) => [i.run_id, i.shown, i.point, i.title])).toEqual([
-      ["run_d", true, undefined, "对话 run_d"],
-      ["run_b", false, "2026-11", "手动 run_b"],
-      ["run_c", true, "2026-11", "手动 run_c"],
-      ["run_a", false, "2026-11", "手动 run_a"],
-    ]);
-  });
-
-  test("归因在账本中自成一条，并记下打开时应显示的卡片", () => {
-    const [item] = studioLedger(
-      [],
-      [
-        {
-          run_id: "attr_a",
-          base_run_id: "run_a",
-          title: "在职人数 · 归因拆解",
-          trust_badge: "certified",
-          row_count: 2,
-          at: new Date(1_000).toISOString(),
-        },
-      ],
-    );
-    expect(item).toMatchObject({ run_id: "attr_a", base_run_id: "run_a", shown: true });
+    let runs = rememberRun([], card("a"));
+    for (let i = 0; i < 21; i++) runs = rememberRun(runs, card(String(i)));
+    runs = rememberRun(runs, card("12"));
+    expect(runs).toHaveLength(20);
+    expect(runs.filter((r) => r.run_id === "12")).toHaveLength(1);
+    expect(runs[0]).toMatchObject({ run_id: "12", point: "2026-11" });
+    expect(runs.at(-1)?.run_id).toBe("1");
   });
 });

@@ -10,6 +10,7 @@ import {
 } from "@tanstack/react-router";
 import { type ReactElement, useCallback, useEffect, useMemo, useState } from "react";
 import { AccountDialog, ApiKeysDialog } from "#/features/auth";
+import { type ExploreSearch, exploreTarget } from "#/features/explore";
 import {
   artifactsQueryOptions,
   boardsQueryOptions,
@@ -20,12 +21,13 @@ import {
   queryKeys,
   queryRoots,
   sessionQueryOptions,
-  studioContextQueryOptions,
+  agentConfigQueryOptions,
   visibleTermsQueryOptions,
   workspaceQueryOptions,
 } from "#/queries";
 import { AgentCopilotProvider, useAgentCopilot } from "#/shared/agent/copilot_context";
-import { GlobalCopilotDrawer } from "#/shared/agent/GlobalCopilotDrawer";
+import { useWorkspaceLayout, type WorkspaceNavState } from "#/shared/agent/use_workspace_layout";
+import { AgentWorkspace } from "#/shared/agent/AgentWorkspace";
 import {
   AppShell,
   PageFailure,
@@ -61,25 +63,71 @@ function AppFailure({ error }: ErrorComponentProps): ReactElement {
 /** List pages own a fixed control bar and scroll their body themselves. */
 const LIST_CHROME_PATHS = new Set<string>([
   SHELL_PATHS.boards,
-  SHELL_PATHS.studio,
+  SHELL_PATHS.explore,
   SHELL_PATHS.units,
   SHELL_PATHS.admin,
   SHELL_PATHS.terms,
-  SHELL_PATHS.views,
   SHELL_PATHS.sources,
 ]);
 
 /** Holds the conversation above every page, so that it outlives going from one to another. */
 function AppRoute(): ReactElement {
-  const studio = useQuery(studioContextQueryOptions);
+  const config = useQuery(agentConfigQueryOptions);
+  const router = useRouter();
+  const chatId = useRouterState({
+    select: (state) => {
+      const match = state.matches.at(-1);
+      if (match?.routeId === "/_app/chat/") return null;
+      if (match?.routeId === "/_app/chat/$sessionId") return match.params.sessionId;
+      return undefined;
+    },
+  });
+  const chatOrigin = useRouterState({
+    select: (state) => (state.resolvedLocation ?? state.location).state.chatOrigin,
+  });
+  const copilotNav = useRouterState({
+    select: (state) => (state.resolvedLocation ?? state.location).state.copilotNav,
+  });
+  const navState = useMemo<WorkspaceNavState>(
+    () => ({ chatOrigin, copilotNav }),
+    [chatOrigin, copilotNav],
+  );
+  const onChatChange = useCallback(
+    (id: string | undefined, replace: boolean, fromId?: string) => {
+      const currentPath = router.state.location.pathname.replace(/\/$/, "");
+      if (replace && currentPath !== chatHref(fromId)) return;
+      const origin = (router.state.resolvedLocation ?? router.state.location).state.chatOrigin;
+      void router.navigate({
+        href: chatHref(id),
+        replace,
+        ...(origin && { state: { chatOrigin: origin } }),
+      });
+    },
+    [router],
+  );
   return (
-    <AgentCopilotProvider enabled={studio.data?.agent_enabled === true}>
-      <AppLayout />
+    <AgentCopilotProvider
+      enabled={config.data?.agent_enabled === true}
+      chatId={chatId}
+      expandSlot={copilotNav?.kind === "expand" ? copilotNav : undefined}
+      onChatChange={onChatChange}
+    >
+      <AppLayout isChat={chatId !== undefined} navState={navState} />
     </AgentCopilotProvider>
   );
 }
 
-function AppLayout(): ReactElement | null {
+function chatHref(id?: string) {
+  return id ? `/chat/${encodeURIComponent(id)}` : "/chat";
+}
+
+function AppLayout({
+  isChat,
+  navState,
+}: {
+  isChat: boolean;
+  navState: WorkspaceNavState;
+}): ReactElement | null {
   const copilot = useAgentCopilot();
   const routeContext = Route.useRouteContext();
   const router = useRouter();
@@ -88,6 +136,13 @@ function AppLayout(): ReactElement | null {
   const shownPathname = useRouterState({
     // An index route ends in a slash that its address does not have.
     select: (state) => state.matches.at(-1)?.pathname.replace(/(.)\/$/, "$1") ?? pathname,
+  });
+  const exploreHasTarget = useRouterState({
+    select: (state) => {
+      const match = state.matches.at(-1);
+      if (match?.routeId !== "/_app/explore") return false;
+      return exploreTarget(match.search as ExploreSearch) !== null;
+    },
   });
 
   const sessionQuery = useQuery(sessionQueryOptions);
@@ -122,8 +177,8 @@ function AppLayout(): ReactElement | null {
   const directoryQuery = useQuery({ ...orgDirectoryQueryOptions, enabled: accountOpen });
 
   const navigate = useCallback(
-    (path: string) => {
-      void router.navigate({ href: path });
+    (path: string, state?: WorkspaceNavState) => {
+      void router.navigate({ href: path, ...(state && { state }) });
     },
     [router],
   );
@@ -196,11 +251,25 @@ function AppLayout(): ReactElement | null {
     artifactsQuery.isPending,
   ]);
 
+  const { enabled, isRunning, toggleCopilot, focusComposer } = copilot;
+  const {
+    workspaceRef,
+    bounds,
+    overlay,
+    presentation,
+    finished,
+    openObject,
+    expand,
+    dock,
+    mounted,
+    hasOrigin,
+  } = useWorkspaceLayout(copilot, isChat, navigate, navState);
+  const chat = chatHref(copilot.sessionId);
+  const goTo = useCallback(
+    (path: string) => navigate(path === "/chat" ? chat : path),
+    [chat, navigate],
+  );
   if (!principal) return null;
-
-  // The studio shows the conversation itself, so asking for it there means its composer.
-  const inStudio = shownPathname === SHELL_PATHS.studio;
-  const { enabled, open, isRunning, toggleCopilot, focusComposer } = copilot;
 
   const user: ShellUser = {
     name: principal.name,
@@ -212,20 +281,41 @@ function AppLayout(): ReactElement | null {
   return (
     <>
       <AppShell
-        aside={enabled && open && !inStudio ? <GlobalCopilotDrawer onNavigate={navigate} /> : null}
+        aside={
+          mounted ? (
+            <AgentWorkspace
+              presentation={presentation}
+              overlay={overlay}
+              bounds={bounds ?? undefined}
+              onNavigate={openObject}
+              hasOrigin={hasOrigin}
+              onExpand={() =>
+                expand((router.state.resolvedLocation ?? router.state.location).href, chat)
+              }
+              onDock={() => dock(SHELL_PATHS.boards)}
+            />
+          ) : null
+        }
         copilot={
           enabled
             ? {
-                open: open && !inStudio,
+                workspaceRef,
+                chatHref: chat,
+                open: presentation === "docked",
+                covering: presentation === "docked" && overlay,
                 running: isRunning,
-                onPage: inStudio,
-                onToggle: inStudio ? focusComposer : toggleCopilot,
+                finished,
+                onPage: presentation === "full",
+                onToggle: isChat ? focusComposer : toggleCopilot,
               }
             : undefined
         }
         listChrome={LIST_CHROME_PATHS.has(shownPathname) || shownPathname.startsWith("/admin/")}
-        tabbed={shownPathname === SHELL_PATHS.units || shownPathname === SHELL_PATHS.views}
-        onNavigate={navigate}
+        tabbed={
+          shownPathname === SHELL_PATHS.units ||
+          (shownPathname === SHELL_PATHS.explore && !exploreHasTarget)
+        }
+        onNavigate={goTo}
         onOpenAccount={() => setAccountOpen(true)}
         onOpenKeys={() => setKeysOpen(true)}
         onPaletteOpenChange={setPaletteOpen}

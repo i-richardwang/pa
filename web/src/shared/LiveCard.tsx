@@ -1,4 +1,4 @@
-import { hasDrilldown, type CrystalAgentHandoff } from "@pa/kernel/protocol";
+import { hasDrilldown } from "@pa/kernel/protocol";
 import {
   type CardHost,
   CardSearchInput,
@@ -30,7 +30,6 @@ export function LiveCard({
   visit,
   onVisitChange,
   busy: busyExternal = false,
-  onAskAgent,
   onSaveView,
   onPinToBoard,
   onSaveMetric,
@@ -41,7 +40,6 @@ export function LiveCard({
   onVisitChange: (visit: CardVisit) => void;
   /** The surface is opening another card in place of this one. */
   busy?: boolean;
-  onAskAgent?: (handoff: CrystalAgentHandoff) => void;
   onSaveView?: CardHost["saveView"];
   onPinToBoard?: CardHost["pinToBoard"];
   onSaveMetric?: () => void;
@@ -128,7 +126,6 @@ export function LiveCard({
     ...definitionHost(payload.run_id),
     compareBaseline: (signal) => fetchBaseline(payload.run_id, signal),
     explain: (input, signal) => fetchAttribution({ run_id: payload.run_id, ...input }, signal),
-    handoff: onAskAgent,
     drilldown: hasDrilldown(payload) ? (cell) => setDrill({ payload, cell }) : undefined,
     saveView: onSaveView,
     pinToBoard: onPinToBoard,

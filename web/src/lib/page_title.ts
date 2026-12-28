@@ -1,16 +1,49 @@
 import { useEffect } from "react";
 
 const SITE = " · PA 人员分析";
+let baseTitle: string | undefined;
+let fallbackTitle: string | undefined;
+const overrides = new Map<symbol, string>();
+
+function syncDocumentTitle(): void {
+  if (typeof document === "undefined") return;
+  let active: string | undefined;
+  for (const title of overrides.values()) active = title;
+  if (active) {
+    document.title = `${active}${SITE}`;
+  } else if (baseTitle) {
+    document.title = `${baseTitle}${SITE}`;
+  } else if (fallbackTitle !== undefined) {
+    document.title = fallbackTitle;
+    fallbackTitle = undefined;
+  }
+}
+
+/** Names the browser tab after the active route when no specific object overrides it. */
+export function useRoutePageTitle(title: string | undefined): void {
+  useEffect(() => {
+    baseTitle = title;
+    fallbackTitle = undefined;
+    syncDocumentTitle();
+    return () => {
+      if (baseTitle === title) baseTitle = undefined;
+    };
+  }, [title]);
+}
 
 /** Names the browser tab after what the page shows, over the name of its route, while it shows it. */
 export function usePageTitle(title: string | undefined): void {
   useEffect(() => {
     if (!title) return;
-    const route = document.title;
-    document.title = `${title}${SITE}`;
+    if (baseTitle === undefined && overrides.size === 0 && typeof document !== "undefined") {
+      fallbackTitle = document.title;
+    }
+    const owner = Symbol();
+    overrides.set(owner, title);
+    syncDocumentTitle();
     return () => {
-      // Another page may have named the tab already.
-      if (document.title === `${title}${SITE}`) document.title = route;
+      overrides.delete(owner);
+      syncDocumentTitle();
     };
   }, [title]);
 }

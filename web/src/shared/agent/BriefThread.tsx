@@ -68,13 +68,10 @@ function StarterQuestions({
  */
 export function BriefThread({
   host,
-  empty: start,
   composer,
   className,
 }: {
   host: BriefHost;
-  /** What a conversation offers beside its first questions, before anything is asked. */
-  empty?: ReactNode;
   composer?: (jumpToEnd?: () => void) => ReactNode;
   /** Column of the turns within the scrolling area. */
   className?: string;
@@ -99,9 +96,7 @@ export function BriefThread({
   const { unopened, locked } = copilot;
   const empty = turns.length === 0 && asking === undefined && !loading;
   const welcome = empty && !locked && !unopened && !failure;
-  const contextual = Boolean(
-    copilot.handoff || (!copilot.pageExcluded && (copilot.page?.board_id || copilot.page?.unit_id)),
-  );
+  const contextual = copilot.mentions.some((m) => ["card", "board", "metric"].includes(m.kind));
   const views = useQuery({ ...officialViewsQueryOptions, enabled: welcome && !contextual });
   const opening = openingOf(
     copilot,
@@ -162,7 +157,7 @@ export function BriefThread({
     if (last.error?.code === "CONTEXT_OVERFLOW")
       return { label: "开始新对话", onClick: beginConversation };
     // Asked the same way it would end the same way, or its reader has thought better of it.
-    return last.status === "cancelled" || REVISED.has(last.error?.code ?? "")
+    return !copilot.retryTurn || last.status === "cancelled" || REVISED.has(last.error?.code ?? "")
       ? {
           label: "修改问题",
           onClick: () => {
@@ -170,7 +165,7 @@ export function BriefThread({
             copilot.focusComposer();
           },
         }
-      : { label: "重试", onClick: () => copilot.retryTurn(question) };
+      : { label: "重试", onClick: copilot.retryTurn };
   }
   return (
     <div
@@ -275,7 +270,6 @@ export function BriefThread({
             questions={opening.questions}
             pending={!contextual && views.isPending}
           />
-          {!copilot.handoff && start}
         </div>
       )}
     </div>

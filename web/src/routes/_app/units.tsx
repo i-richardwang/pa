@@ -13,13 +13,6 @@ export const Route = createFileRoute("/_app/units")({
     term: typeof search.term === "string" ? search.term : undefined,
   }),
   beforeLoad: ({ search: { tab, term } }) => {
-    // 已分享的字典地址仍能打开同一个对象。
-    if (tab === "views" || tab === "artifacts")
-      throw redirect({
-        to: "/views",
-        search: { saved: tab === "artifacts" || undefined },
-        replace: true,
-      });
     if (tab === "terms") throw redirect({ to: "/terms", search: { term }, replace: true });
     if (tab === "sources") throw redirect({ to: "/sources", replace: true });
   },

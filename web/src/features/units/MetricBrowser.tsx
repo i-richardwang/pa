@@ -13,9 +13,9 @@ import {
   SplitLayout,
   useSplitLayout,
 } from "#/ui/index";
-import { AssetSheet } from "./AssetSheet";
-import { type ListContent, listState } from "./list_kit";
-import { pageKey, type UnitsNavigation } from "./units_model";
+import { AssetSheet } from "#/shared/assets/AssetSheet";
+import { type ListContent, listState } from "#/shared/assets/list_kit";
+import { pageKey, type UnitsNavigation } from "#/shared/assets/units_model";
 
 type Candidate = { id: string; title: string; version: string };
 

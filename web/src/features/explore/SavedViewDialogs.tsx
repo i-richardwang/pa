@@ -20,7 +20,7 @@ import {
   toastManager,
   toastMutationFailure,
 } from "#/ui/index";
-import { QueryState } from "./QueryState";
+import { QueryState } from "#/shared/assets/QueryState";
 
 export function SavedViewEditor({
   artifact,

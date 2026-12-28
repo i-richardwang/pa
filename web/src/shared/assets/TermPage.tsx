@@ -1,5 +1,4 @@
 import { useQuery } from "@tanstack/react-query";
-import { SparklesIcon } from "lucide-react";
 import { type ReactElement, useMemo } from "react";
 import {
   certifiedUnitsQueryOptions,
@@ -12,14 +11,14 @@ import {
   TERM_MEMBER_KIND_LABELS,
   type TermMemberKind,
 } from "#/shared/terms";
-import { Button, Magpie, MetaList, SheetSection } from "#/ui/index";
+import { Magpie, MetaList, SheetSection } from "#/ui/index";
 import { assetLink, InlineLink, PageBody, type PageProps } from "./asset_page";
 import { QueryState } from "./QueryState";
 
 const MEMBER_KINDS = ["unit", "source", "column"] as const satisfies readonly TermMemberKind[];
 
 /** A business term: its definition and the metrics and data it explains. */
-export function TermPage({ id, open, ask }: PageProps): ReactElement {
+export function TermPage({ id, open }: PageProps): ReactElement {
   const terms = useQuery(visibleTermsQueryOptions);
   const workspace = useQuery(workspaceQueryOptions);
   const metrics = useQuery(certifiedUnitsQueryOptions);
@@ -39,16 +38,7 @@ export function TermPage({ id, open, ask }: PageProps): ReactElement {
     );
   const members = term.members.flatMap((member) => options.get(member) ?? []);
   return (
-    <PageBody
-      actions={
-        ask ? (
-          <Button onClick={ask} variant="secondary">
-            <SparklesIcon aria-hidden="true" />向 AI 提问
-          </Button>
-        ) : null
-      }
-      link={assetLink("/terms", { term: id })}
-    >
+    <PageBody link={assetLink("/terms", { term: id })}>
       <SheetSection>
         <p className="text-pretty text-primary text-body">{term.definition}</p>
         {term.context ? (

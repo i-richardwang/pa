@@ -1,4 +1,4 @@
-import { agentHandoff, canExportResult, type CrystalBoxPayload } from "@pa/kernel/protocol";
+import { canExportResult, type CrystalBoxPayload } from "@pa/kernel/protocol";
 import type { BoardTileView } from "@pa/server/console-protocol";
 import { clockSummary, TileCaliber, TRUST } from "@pa/result-view";
 import { useQuery } from "@tanstack/react-query";
@@ -34,7 +34,7 @@ const NARROW_VIEW =
 
 const REPORT_VIEW = "max-h-[min(48rem,80svh)] not-has-[[data-stage]]:h-[var(--ready-height,16rem)]";
 
-export type StudioTarget = { artifactId: string; runId?: string };
+export type ExploreTarget = { artifactId: string; runId?: string };
 
 type BoardTileProps = {
   presenting: boolean;
@@ -49,11 +49,11 @@ type BoardTileProps = {
   /** Rewrites a text; absent for anyone who may not change the board. */
   onRewrite?: (tile: TextTile) => void;
 } & (
-  | { preview: true; presenting: false; onCompare?: never; onOpenInStudio?: never }
+  | { preview: true; presenting: false; onCompare?: never; onOpenInExplore?: never }
   | {
       preview?: false;
       onCompare: (tile: ViewTile) => void;
-      onOpenInStudio: (target: StudioTarget) => void;
+      onOpenInExplore: (target: ExploreTarget) => void;
     }
 );
 
@@ -198,8 +198,8 @@ function TileHeader({
 function AskAboutView({ payload }: { payload: CrystalBoxPayload }) {
   const ask = useCardQuestion();
   return ask ? (
-    <MenuItem icon={<SparklesIcon />} onClick={() => ask(agentHandoff(payload))}>
-      向 AI 询问这张视图
+    <MenuItem icon={<SparklesIcon />} onClick={() => ask(payload)}>
+      引用到对话
     </MenuItem>
   ) : null;
 }
@@ -212,7 +212,7 @@ function ViewTileContent({
   preview,
   flow,
   onCompare,
-  onOpenInStudio,
+  onOpenInExplore,
 }: BoardTileProps & { tile: ViewTile; tileInput: ReturnType<typeof tileRunInput> }): ReactElement {
   const run = useQuery(tileRunQueryOptions(tileInput));
   const { exporting, exportCsv } = useReadingExport();
@@ -222,8 +222,8 @@ function ViewTileContent({
   const [pickerSlot, setPickerSlot] = useState<HTMLElement | null>(null);
   const error = errorText(run.error);
   const payload = run.error ? undefined : run.data?.payload;
-  const openInStudio = () =>
-    onOpenInStudio?.({ artifactId: tile.artifact.id, runId: payload?.run_id });
+  const openInExplore = () =>
+    onOpenInExplore?.({ artifactId: tile.artifact.id, runId: payload?.run_id });
   const interactive = !presenting && !preview && !editing;
   const exportable = useMemo(() => (payload ? canExportResult(payload) : false), [payload]);
   const { title } = tile.artifact;
@@ -290,7 +290,7 @@ function ViewTileContent({
                     放大查看
                   </MenuItem>
                 ) : null}
-                {payload && exportable ? <AskAboutView payload={payload} /> : null}
+                {payload ? <AskAboutView payload={payload} /> : null}
                 {payload && exportable ? (
                   <MenuItem
                     disabled={exporting}
@@ -300,7 +300,7 @@ function ViewTileContent({
                     导出 CSV
                   </MenuItem>
                 ) : null}
-                <MenuItem onClick={openInStudio} icon={<ExternalLinkIcon />}>
+                <MenuItem onClick={openInExplore} icon={<ExternalLinkIcon />}>
                   在探索中打开
                 </MenuItem>
               </RowMenu>
@@ -335,7 +335,7 @@ function ViewTileContent({
             allowDrilldown={interactive}
             expanded={expanded}
             onExpandedChange={setExpanded}
-            onExplore={interactive ? openInStudio : undefined}
+            onExplore={interactive ? openInExplore : undefined}
             exportCsv={interactive && exportable ? () => exportCsv(payload.run_id) : undefined}
             {...(editing || preview ? { tools: null } : { tools, pickerSlot })}
             frame="standard"

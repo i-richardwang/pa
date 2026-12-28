@@ -74,11 +74,11 @@ const INITIAL_TERM: BusinessTerm = {
 
 describe("零权限包管理员控制面完全解耦测试", () => {
   const adminFnPath = resolve(import.meta.dir, "../../functions/admin.ts");
-  const studioFnPath = resolve(import.meta.dir, "../../functions/studio.ts");
+  const exploreFnPath = resolve(import.meta.dir, "../../functions/analysis.ts");
   const boardsFnPath = resolve(import.meta.dir, "../../functions/boards.ts");
 
   let originalAdminExports: Record<string, unknown>;
-  let originalStudioExports: Record<string, unknown>;
+  let originalExploreExports: Record<string, unknown>;
   let originalBoardsExports: Record<string, unknown>;
   let teardown: () => Promise<void>;
   let rtl: typeof import("@testing-library/react/pure");
@@ -106,7 +106,7 @@ describe("零权限包管理员控制面完全解耦测试", () => {
 
   beforeAll(async () => {
     originalAdminExports = { ...(await import(adminFnPath)) };
-    originalStudioExports = { ...(await import(studioFnPath)) };
+    originalExploreExports = { ...(await import(exploreFnPath)) };
     originalBoardsExports = { ...(await import(boardsFnPath)) };
 
     mock.module(adminFnPath, () => ({
@@ -157,8 +157,8 @@ describe("零权限包管理员控制面完全解耦测试", () => {
       listAccessPacksFn: forbid("listAccessPacksFn"),
     }));
 
-    mock.module(studioFnPath, () => ({
-      ...originalStudioExports,
+    mock.module(exploreFnPath, () => ({
+      ...originalExploreExports,
       listSourcesFn: forbid("listSourcesFn"),
       listCertifiedUnitsFn: forbid("listCertifiedUnitsFn"),
       listOfficialViewsFn: forbid("listOfficialViewsFn"),
@@ -194,7 +194,7 @@ describe("零权限包管理员控制面完全解耦测试", () => {
 
   afterAll(async () => {
     mock.module(adminFnPath, () => originalAdminExports);
-    mock.module(studioFnPath, () => originalStudioExports);
+    mock.module(exploreFnPath, () => originalExploreExports);
     mock.module(boardsFnPath, () => originalBoardsExports);
     await teardown();
   });

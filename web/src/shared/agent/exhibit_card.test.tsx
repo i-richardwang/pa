@@ -60,19 +60,19 @@ const CARD_PAYLOAD: CrystalBoxPayload = {
 } as unknown as CrystalBoxPayload;
 
 describe("ExhibitCard 只读简报", () => {
-  const studioFnPath = resolve(import.meta.dir, "../../functions/studio.ts");
-  let originalStudioExports: Record<string, unknown>;
+  const exploreFnPath = resolve(import.meta.dir, "../../functions/analysis.ts");
+  let originalExploreExports: Record<string, unknown>;
   let teardown: () => Promise<void>;
   let rtl: typeof import("@testing-library/react/pure");
   let ExhibitCard: typeof import("./ExhibitCard").ExhibitCard;
   let fetchCard: () => Promise<{ payload: CrystalBoxPayload; stale: boolean }>;
 
   beforeAll(async () => {
-    originalStudioExports = { ...(await import(studioFnPath)) };
+    originalExploreExports = { ...(await import(exploreFnPath)) };
     fetchCard = async () => ({ payload: CARD_PAYLOAD, stale: false });
 
-    mock.module(studioFnPath, () => ({
-      ...originalStudioExports,
+    mock.module(exploreFnPath, () => ({
+      ...originalExploreExports,
       getShownCardFn: () => fetchCard(),
     }));
 
@@ -87,7 +87,7 @@ describe("ExhibitCard 只读简报", () => {
   });
 
   afterAll(async () => {
-    mock.module(studioFnPath, () => originalStudioExports);
+    mock.module(exploreFnPath, () => originalExploreExports);
     await teardown();
   });
 
@@ -127,10 +127,8 @@ describe("ExhibitCard 只读简报", () => {
     }
     await press("在探索中打开");
     expect(view.queryByRole("dialog")).toBeNull();
-    await press("调整");
-    expect(inspect.mock.calls).toEqual(
-      Array(2).fill([run_id, { payload: CARD_PAYLOAD, drillPath: [] }]),
-    );
+    await press("在探索中调整");
+    expect(inspect.mock.calls).toEqual(Array(2).fill([run_id]));
   });
 
   test("已有 data 的卡片在重拉返回 403 后立即隐藏旧卡片内容并展示错误", async () => {

@@ -74,9 +74,9 @@ function BoardDetailRoute(): ReactElement {
         boardId={boardId}
         key={boardId}
         onNavigateList={toList}
-        onOpenInStudio={({ runId, artifactId }) =>
+        onOpenInExplore={({ runId, artifactId }) =>
           void navigate({
-            to: "/studio",
+            to: "/explore",
             search: runId ? { run: runId } : { artifact: artifactId },
           })
         }

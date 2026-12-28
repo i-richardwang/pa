@@ -1295,7 +1295,7 @@ function runSelfTest(): void {
       clean("web/src/shared/Panel.tsx", `import { x } from "${target}";`),
       `shared -> ${target} allowed`,
     );
-  for (const target of ["#/features/studio", "../features/studio/model", "#/routes/login"])
+  for (const target of ["#/features/explore", "../features/explore/model", "#/routes/login"])
     for (const code of [`import { x } from "${target}";`, `import type { X } from "${target}";`])
       assertSelfTest(
         flags("web/src/shared/Panel.tsx", code, "layer-dag"),
@@ -1328,18 +1328,18 @@ function runSelfTest(): void {
     `import { x } from "..";`,
   ])
     assertSelfTest(
-      flags("web/src/features/studio/Page.tsx", code, "no-cross-feature-import"),
+      flags("web/src/features/explore/Page.tsx", code, "no-cross-feature-import"),
       `cross-feature import rejected: ${code}`,
     );
   for (const specifier of [
     "./chart",
     "..",
-    "../studio_model",
-    "../../studio/studio_model",
-    "#/features/studio/studio_model",
+    "../explore_model",
+    "../../explore/explore_model",
+    "#/features/explore/explore_model",
   ])
     assertSelfTest(
-      clean("web/src/features/studio/cards/Page.tsx", `import { x } from "${specifier}";`),
+      clean("web/src/features/explore/cards/Page.tsx", `import { x } from "${specifier}";`),
       `import within one feature allowed: ${specifier}`,
     );
   assertSelfTest(

@@ -4,9 +4,16 @@ import { type ReactElement, useMemo, useState } from "react";
 import { TIME_GRAIN_LABELS } from "#/lib/governance";
 import { workspaceQueryOptions } from "#/queries";
 import { ListTable, TableBody, TableHead, TableHeader, TableRow } from "#/ui/index";
-import { AssetSheet } from "./AssetSheet";
-import { ListTab, NameHead, AssetRow, type TabFrame, TextCell, WIDE_ONLY } from "./list_kit";
-import { type AssetPage, filterSources, type UnitsNavigation } from "./units_model";
+import { AssetSheet } from "#/shared/assets/AssetSheet";
+import {
+  ListTab,
+  NameHead,
+  AssetRow,
+  type TabFrame,
+  TextCell,
+  WIDE_ONLY,
+} from "#/shared/assets/list_kit";
+import { type AssetPage, filterSources, type UnitsNavigation } from "#/shared/assets/units_model";
 
 export function SourcesTab({
   frame,

@@ -17,7 +17,7 @@ import type {
   TurnCard,
 } from "@pa/server/console-protocol";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import type { ReactNode } from "react";
+import type { ComponentProps, ReactNode } from "react";
 import type { AgentTurnRequest } from "../src/lib/agent_stream";
 import { UNTOLD } from "./definitions";
 import { installHappyDom } from "./happy_dom";
@@ -231,7 +231,7 @@ type Answers = Record<string, (data: never) => unknown>;
  */
 export async function agentHarness() {
   const file = (path: string) => resolve(import.meta.dir, "../src", path);
-  const served = ["studio", "boards", "session"].map((name) => file(`functions/${name}.ts`));
+  const served = ["analysis", "boards", "session"].map((name) => file(`functions/${name}.ts`));
   const stream = file("lib/agent_stream.ts");
   const originals = new Map<string, Record<string, unknown>>();
   for (const path of [...served, stream]) originals.set(path, { ...(await import(path)) });
@@ -241,13 +241,13 @@ export async function agentHarness() {
     calls: [] as { fn: string; data: unknown }[],
     answers: {} as Answers,
     started: [] as AgentTurnRequest[],
-    receipt: undefined as AgentTurnReceipt | Error | undefined,
+    receipt: undefined as AgentTurnReceipt | Promise<AgentTurnReceipt> | Error | undefined,
     cancelled: [] as number[],
     followed: [] as Followed[],
   };
   const defaults: Answers = {
     getSessionFn: () => ({ principal: null }),
-    getStudioContextFn: () => ({ agent_enabled: true }),
+    getAgentConfigFn: () => ({ agent_enabled: true }),
     listAgentSessionsFn: () => server.sessions.map(({ turns: _, ...record }) => record),
     getAgentSessionFn: ({ id }: { id: string }) => {
       const session = server.sessions.find((s) => s.id === id);
@@ -320,25 +320,33 @@ export async function agentHarness() {
   const ui = await import("../src/ui/index");
   const { AgentCopilotProvider } = await import("../src/shared/agent/copilot_context");
 
-  async function mount(children: ReactNode, enabled = true) {
+  type ChatRoute = Pick<
+    ComponentProps<typeof AgentCopilotProvider>,
+    "chatId" | "expandSlot" | "onChatChange"
+  >;
+  async function mount(children: ReactNode, enabled = true, route?: ChatRoute) {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const tree = (content: ReactNode) => (
+    const tree = (content: ReactNode, address = route) => (
       <QueryClientProvider client={client}>
         <ui.Magpie.UiScope labels={ui.Magpie.CHINESE}>
           <ui.TooltipProvider>
             <ui.ToastProvider>
-              <AgentCopilotProvider enabled={enabled}>{content}</AgentCopilotProvider>
+              <AgentCopilotProvider enabled={enabled} {...address}>
+                {content}
+              </AgentCopilotProvider>
             </ui.ToastProvider>
           </ui.TooltipProvider>
         </ui.Magpie.UiScope>
       </QueryClientProvider>
     );
-    const { rerender } = await rtl.act(async () => rtl.render(tree(children)));
+    const { rerender, unmount } = await rtl.act(async () => rtl.render(tree(children)));
     const view = rtl.within(document.body);
     return {
       client,
       view,
-      show: (content: ReactNode) => rtl.act(async () => rerender(tree(content))),
+      unmount: () => rtl.act(async () => unmount()),
+      show: (content: ReactNode, address?: ChatRoute) =>
+        rtl.act(async () => rerender(tree(content, address))),
       click: (target: Element) =>
         rtl.act(async () => {
           rtl.fireEvent.click(target);

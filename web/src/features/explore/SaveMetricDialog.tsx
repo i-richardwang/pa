@@ -10,7 +10,7 @@ import {
   useOpenCardMutation,
 } from "#/queries";
 import { Magpie, Alert, AlertTitle, DialogClose, Input, Textarea, toastManager } from "#/ui/index";
-import { savedMetricLaunch } from "./studio_model";
+import { savedMetricLaunch } from "./explore_model";
 
 /** Saves a card's single run-local metric into "My Metrics" so it can be reused or certified. */
 export function SaveMetricDialog({

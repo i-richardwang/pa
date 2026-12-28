@@ -314,7 +314,7 @@ function CertifyForm({
           ) : null}
           <Hint>
             {params.length > 0 ? "" : "这个指标没有可调参数。"}
-            需要新增参数时，请先在探索中修订指标。
+            需要新增参数时，请先在 AI 助手中修订指标。
           </Hint>
         </SheetSection>
         <SheetSection title="发布设置">

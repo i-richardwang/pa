@@ -483,7 +483,7 @@ test("a session opens with the directory, which the host asks for once in the mo
     const directory = JSON.parse(requests[2]!.messages[3]!.content) as Record<string, unknown>;
     for (const part of ["publication_version", "viewer", "metrics", "sources"])
       assert.ok(directory[part], part);
-    assert.match(conversationOf(requests[2]!).at(-1)!.content, /当前页面：指标「.+」/);
+    assert.match(conversationOf(requests[2]!).at(-1)!.content, /用户引用：指标「.+」/);
     assert.deepEqual(
       db
         .prepare("SELECT action, channel, source FROM kernel_audit_log ORDER BY id")
@@ -511,7 +511,7 @@ test("the page a question comes from is described only as far as its user may se
       unit_id: "headcount_by_org",
       mentions: [{ kind: "source", id: "staff" }],
     });
-    assert.ok(own.sent.includes(`run_id=${run.payload.run_id}`));
+    assert.ok(own.sent.includes(JSON.stringify(run.payload.run_id)));
     assert.ok(own.sent.includes("metric_id=headcount_by_org"));
     assert.ok(own.sent.includes("source_id=staff"));
     const attached = async (id: string) =>
@@ -519,14 +519,18 @@ test("the page a question comes from is described only as far as its user may se
     const labels = await attached(own.session_id);
     assert.equal(labels?.length, 3);
     assert.doesNotMatch(JSON.stringify(labels), /run_id|metric_id|source_id/);
+    await assert.rejects(ask({ run_id: foreign.payload.run_id }), AgentRequestError);
+    await assert.rejects(
+      ask({ cards: [run.payload.run_id, foreign.payload.run_id] }),
+      AgentRequestError,
+    );
     const hidden = await ask({
-      run_id: foreign.payload.run_id,
       board_id: "secret_board",
       unit_id: "secret_metric",
       mentions: [{ kind: "view", id: "secret_view" }],
     });
     assert.equal(await attached(hidden.session_id), undefined);
-    assert.doesNotMatch(hidden.sent, /secret|当前页面|提及/);
+    assert.doesNotMatch(hidden.sent, /secret|用户引用|提及/);
     assert.equal(hidden.sent.includes(foreign.payload.run_id), false);
 
     // A version is named only where there is one the user may use.
@@ -536,17 +540,27 @@ test("the page a question comes from is described only as far as its user may se
     const versioned = await ask({
       unit_id: HEADCOUNT_UNIT.id,
       unit_version: version,
-      mentions: versions(version, "99"),
+      mentions: versions(version),
     });
-    const line = `（metric_id=${HEADCOUNT_UNIT.id}，version=${version}）`;
+    const line = `（metric_id=${HEADCOUNT_UNIT.id}，version=${version}，catalog(`;
     assert.equal(versioned.sent.split(line).length, 3);
     assert.doesNotMatch(versioned.sent, /99/);
     const named = await attached(versioned.session_id);
     assert.equal(named?.length, 1);
     assert.ok(named?.[0]?.endsWith(` v${version}`));
-    const missing = await ask({ unit_id: HEADCOUNT_UNIT.id, unit_version: "99" });
-    assert.doesNotMatch(missing.sent, /当前页面/);
-
+    await assert.rejects(
+      ask({ unit_id: HEADCOUNT_UNIT.id, unit_version: "99" }),
+      AgentRequestError,
+    );
+    await assert.rejects(ask({ mentions: versions(version, "99") }), AgentRequestError);
+    await assert.rejects(
+      ask({
+        cards: [run.payload.run_id],
+        mentions: Array.from({ length: 10 }, (_, i) => ({ kind: "source", id: `s_${i}` })),
+      }),
+      (err: unknown) => err instanceof AgentRequestError && err.status === 400,
+    );
+    assert.equal(requests.length, 3);
     // The card asked about is a dependency of the turn from then on.
     db.prepare(REVOKE_RUN).run(run.payload.run_id);
     assert.equal((await agent.getSession(analystA, own.session_id))?.locked, true);

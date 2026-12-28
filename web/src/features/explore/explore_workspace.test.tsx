@@ -1,40 +1,50 @@
 import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
 import { StrictMode, useState } from "react";
-import { agentHarness, answered, asked, cardOf, sessionOf } from "../../../tests/agent_harness";
+import { agentHarness, cardOf } from "../../../tests/agent_harness";
 import { countOf } from "../../../tests/definitions";
 import { AppClientError } from "#/lib/errors";
 import type { AgentCopilot } from "#/shared/agent/copilot_context";
-import type { StudioSearch } from "./studio_model";
+import type { ExploreSearch } from "./explore_model";
 
 let harness: Awaited<ReturnType<typeof agentHarness>>;
-let modules: typeof import("./StudioPage") &
+let modules: typeof import("./ExplorePage") &
   typeof import("#/shared/agent/copilot_context") &
-  typeof import("#/shared/agent/GlobalCopilotDrawer") &
+  typeof import("#/shared/agent/AgentWorkspace") &
   typeof import("../../../tests/shell_chrome");
 let copilot: AgentCopilot;
-let address: StudioSearch;
-let follow: (search: StudioSearch) => Promise<void>;
+let address: ExploreSearch;
+let follow: (search: ExploreSearch) => Promise<void>;
 
 beforeAll(async () => {
   harness = await agentHarness();
   modules = {
-    ...(await import("./StudioPage")),
+    ...(await import("./ExplorePage")),
     ...(await import("#/shared/agent/copilot_context")),
-    ...(await import("#/shared/agent/GlobalCopilotDrawer")),
+    ...(await import("#/shared/agent/AgentWorkspace")),
     ...(await import("../../../tests/shell_chrome")),
   };
 });
 afterEach(() => harness.reset());
 afterAll(() => harness.close());
 
-function Studio({ initial, visited }: { initial: StudioSearch; visited: string[] }) {
+function Explore({ initial, visited }: { initial: ExploreSearch; visited: string[] }) {
   const [search, setSearch] = useState(initial);
   copilot = modules.useAgentCopilot();
   address = search;
   follow = (next) => harness.rtl.act(async () => setSearch(next));
   return (
     <modules.ShellChrome>
-      <modules.StudioPage
+      {copilot.open && (
+        <modules.AgentWorkspace
+          presentation="docked"
+          overlay={false}
+          onExpand={() => {}}
+          onDock={() => {}}
+          hasOrigin={false}
+          onNavigate={() => {}}
+        />
+      )}
+      <modules.ExplorePage
         onNavigate={(href) => visited.push(href)}
         onSearchChange={(update) => setSearch(update)}
         search={search}
@@ -43,26 +53,11 @@ function Studio({ initial, visited }: { initial: StudioSearch; visited: string[]
   );
 }
 
-async function openStudio(initial: StudioSearch, enabled = true, strict = false) {
-  harness.server.answers.getStudioContextFn = () => ({ agent_enabled: enabled });
+async function openExplore(initial: ExploreSearch, enabled = true, strict = false) {
   harness.server.answers.getCardFn ??= ({ run_id }: { run_id: string }) => cardOf(run_id);
   const visited: string[] = [];
-  const studio = <Studio initial={initial} visited={visited} />;
-  const page = await harness.mount(strict ? <StrictMode>{studio}</StrictMode> : studio, enabled);
-  const focus = () =>
-    page.view.queryByRole("region", { name: "AI 对话" })
-      ? "brief"
-      : page.view.queryByRole("region", { name: "探索结果" })
-        ? "inspect"
-        : undefined;
-  /** The cards of the workspace by group, from whichever menu of the title bar lists them. */
-  const ledger = async (trigger: string | RegExp) => {
-    await page.press(trigger);
-    return [...document.querySelectorAll('[data-slot="popup-section"]')].map((group) => [
-      group.querySelector('[data-slot="popup-group-label"]')?.textContent,
-      ...[...group.querySelectorAll('[role="menuitem"]')].map((item) => item.textContent),
-    ]);
-  };
+  const explore = <Explore initial={initial} visited={visited} />;
+  const page = await harness.mount(strict ? <StrictMode>{explore}</StrictMode> : explore, enabled);
   const choose = (name: string | RegExp) => page.click(page.view.getByRole("menuitem", { name }));
   const press = async (name: string | RegExp) => {
     if (name === "存为视图" || name === "添加到看板" || name === "显示差值") {
@@ -71,131 +66,42 @@ async function openStudio(initial: StudioSearch, enabled = true, strict = false)
     }
     return page.press(name);
   };
-  return { ...page, press, visited, focus, ledger, choose };
+  return { ...page, press, visited, choose };
 }
 
-const conversation = () => sessionOf("s1", [asked(1, "人数如何"), answered(2, [cardOf("run_a")])]);
-
-test("地址只有会话时读简报，指明卡片时进入精调，两者之间可来回切换", async () => {
-  harness.server.sessions = [conversation()];
-  const { focus, press, view, ledger, choose } = await openStudio({ session: "s1" });
-  expect(focus()).toBe("brief");
-  expect(view.getByRole("region", { name: "卡片 · 卡片 run_a" })).toBeTruthy();
-
-  await press("调整");
-  expect(focus()).toBe("inspect");
-  expect(address).toEqual({ session: "s1", run: "run_a" });
-  await press("返回对话");
-  expect(focus()).toBe("brief");
-  expect(address).toEqual({ session: "s1" });
-  expect(await ledger("用到的卡片（1）")).toEqual([["对话引用", "卡片 run_a2026年11月"]]);
-  await choose(/卡片 run_a/);
-  expect(address).toEqual({ session: "s1", run: "run_a" });
-  // The conversation already opened its card, so nothing was fetched again.
-  expect(harness.called("getCardFn")).toEqual([]);
-});
-
-test("返回简报后卡片不再是当前页面，此后的提问不带上它；再次精调时恢复", async () => {
-  harness.server.sessions = [conversation()];
-  harness.server.receipt = { session_id: "s1", title: "", turn_id: 4, status: "running" };
-  const { press, type, view, choose } = await openStudio({ session: "s1", run: "run_b" });
-  expect(copilot.page).toMatchObject({ label: "卡片「卡片 run_b」", run_id: "run_b" });
-  await press("返回对话");
-  expect(copilot.page).toBeUndefined();
-  expect(document.body.textContent).not.toContain("当前页面");
-  await press(/^用到的卡片/);
-  await choose(/卡片 run_b/);
-  expect(copilot.page?.run_id).toBe("run_b");
-  await press("返回对话");
-  await type(view.getByRole("textbox", { name: "向 AI 助手提问" }), "另一个问题");
-  await press("发送");
-  expect(harness.server.started).toHaveLength(1);
-  expect(harness.server.started[0]).not.toHaveProperty("context");
-});
-
-test("点击下一步建议在原对话提问并保留当前卡片", async () => {
-  harness.server.sessions = [conversation()];
-  harness.server.receipt = { session_id: "s1", title: "", turn_id: 4, status: "running" };
-  const turn = harness.server.sessions[0]!.turns[1]!;
-  turn.followups = [
-    { kind: "compare_to", compare_to: "yoy", run_id: "run_a", label: "看同比", prompt: "同比如何" },
-  ];
-  const { press, view } = await openStudio({ session: "s1" });
-  expect(view.queryByRole("button", { name: /只看卡片/ })).toBeNull();
-  await press("看同比");
-  expect(harness.server.started).toMatchObject([{ session_id: "s1", message: "同比如何" }]);
-  expect(harness.called("rerunCardFn")).toEqual([]);
-  expect(address).toEqual({ session: "s1" });
-  expect(view.getByRole("region", { name: "卡片 · 卡片 run_a" })).toBeTruthy();
-});
-
-test("从卡片请 AI 调整：带上这张卡片回到简报并可直接输入，发送后上下文只用一次", async () => {
-  harness.server.sessions = [conversation()];
-  harness.server.receipt = { session_id: "s1", title: "", turn_id: 4, status: "running" };
-  const { press, focus, view, type } = await openStudio({ session: "s1", run: "run_b" });
-  expect(focus()).toBe("inspect");
-  await press(/让 AI 调整/);
-  expect(focus()).toBe("brief");
-  const input = view.getByRole("textbox", { name: "向 AI 助手提问" });
-  expect(document.activeElement).toBe(input);
-  expect(copilot.handoff?.run_id).toBe("run_b");
-  await type(input, "按职级拆分");
-  await press("发送");
-  expect(harness.server.started).toMatchObject([
-    { session_id: "s1", message: "按职级拆分", handoff: { run_id: "run_b" } },
-  ]);
-  expect(copilot.handoff).toBeUndefined();
-});
-
-test("会话与地址互相跟随：新会话写入地址，外部地址切换会话，只指明卡片的地址保留会话", async () => {
-  harness.server.sessions = [conversation(), sessionOf("s2", [asked(5, "另一段")])];
-  const { focus, view, press } = await openStudio({});
-  expect(focus()).toBe("brief");
-  await harness.rtl.act(async () => copilot.selectSession("s1"));
-  expect(address).toEqual({ session: "s1" });
-  await follow({ session: "s2" });
-  expect(copilot.sessionId).toBe("s2");
+test("探索图表和助手并列，引用当前运行不改变分析地址", async () => {
+  const { view, press } = await openExplore({ run: "run_a" });
+  await harness.rtl.act(async () => copilot.openCopilot());
+  expect(view.getByRole("region", { name: "探索结果" })).toBeTruthy();
+  expect(view.getByRole("textbox", { name: "向 AI 助手提问" })).toBeTruthy();
+  expect(copilot.mentions).toMatchObject([{ kind: "card", id: "run_a" }]);
   await follow({ run: "run_b" });
-  expect(address).toEqual({ run: "run_b", session: "s2" });
-  await press("新对话");
-  expect(copilot.sessionId).toBeUndefined();
+  expect(copilot.mentions).toMatchObject([{ kind: "card", id: "run_a" }]);
+  await press("引用当前页");
+  expect(copilot.mentions.map((m) => m.id)).toEqual(["run_a", "run_b"]);
+  await press("最近打开");
+  expect(view.getAllByRole("menuitem").map((m) => m.textContent)).toEqual([
+    "卡片 run_b2026-11",
+    "卡片 run_a2026-11",
+  ]);
+  await press("返回探索");
   expect(address).toEqual({});
-  expect(view.getByRole("heading", { level: 1 }).textContent).toBe("新对话");
+  expect(copilot.page).toBeUndefined();
+  expect(copilot.open).toBe(true);
 });
-
-test("快捷键要求输入框时从精调回到简报", async () => {
-  const { focus, view } = await openStudio({ run: "run_b" });
-  expect(focus()).toBe("inspect");
-  await harness.rtl.act(async () => copilot.focusComposer());
-  expect(focus()).toBe("brief");
-  expect(document.activeElement).toBe(view.getByRole("textbox", { name: "向 AI 助手提问" }));
-});
-
-test("地址里的卡片或对话已不存在时说明原因并给出去处，提问则开始新对话", async () => {
+test("地址里的卡片不存在时可选择指标分析", async () => {
   const gone = (what: string) => {
     throw new AppClientError({ code: "NOT_FOUND", message: `${what}不存在` });
   };
   harness.server.answers.getCardFn = () => gone("分析结果");
-  const card = await openStudio({ run: "run_gone" });
+  const card = await openExplore({ run: "run_gone" });
   expect(card.view.getByRole("alert").textContent).toContain("找不到这张卡片");
-  await card.press("打开指标目录");
+  await card.click(card.view.getByRole("button", { name: "选择指标分析" }));
   expect(card.view.getByRole("region", { name: "指标目录" })).toBeTruthy();
-  await harness.reset();
-
-  harness.server.answers.getAgentSessionFn = () => gone("会话");
-  harness.server.receipt = { session_id: "s2", title: "", turn_id: 4, status: "running" };
-  const { view, press, type } = await openStudio({ session: "s_gone" });
-  expect(view.getByRole("alert").textContent).toContain("找不到这段对话");
-  expect(view.queryByRole("button", { name: "对话操作" })).toBeNull();
-  await type(view.getByRole("textbox", { name: "向 AI 助手提问" }), "上海有多少人");
-  await press("发送");
-  expect(harness.server.started[0]).not.toHaveProperty("session_id");
-  expect(copilot.sessionId).toBe("s2");
 });
-
 test("存为视图带上当时选定的展示方式；没选过则由结果决定", async () => {
   harness.server.answers.saveArtifactFn = () => ({ title: "视图" });
-  const { press, view } = await openStudio({ run: "run_a" }, false);
+  const { press, view } = await openExplore({ run: "run_a" }, false);
   const reads = harness.called("listPersonalMetricsFn").length;
   const save = async () => {
     await press("存为视图");
@@ -303,7 +209,7 @@ test("对比差值卡片存为视图时在弹窗内展示单侧保存选项并�
   };
   harness.server.answers.getCardFn = () => deltaCard;
   harness.server.answers.saveArtifactFn = () => ({ title: "视图" });
-  const { press, view } = await openStudio({ run: "run_delta" }, false);
+  const { press, view } = await openExplore({ run: "run_delta" }, false);
 
   await press("显示差值");
   await press("存为视图");
@@ -345,7 +251,7 @@ test("保存视图与添加到看板弹窗严格绑定发起运行，导航切�
       revision: 1,
     },
   ];
-  const { press, view } = await openStudio({ run: "run_a" }, false);
+  const { press, view } = await openExplore({ run: "run_a" }, false);
 
   // 1. 存为视图弹窗打开期间地址切到 run_b：立即关闭，回到 run_a 也不会陈旧重开
   await press("存为视图");
@@ -364,124 +270,36 @@ test("保存视图与添加到看板弹窗严格绑定发起运行，导航切�
   expect(harness.called("pinRunFn")).toHaveLength(0);
 });
 
-test("卡片清单与浏览器地址都可切换卡片，切换后回到顶部", async () => {
-  harness.server.sessions = [conversation()];
-  const { press, view, choose } = await openStudio({ session: "s1", run: "run_b" });
-  expect(view.queryByRole("button", { name: /^(后退|前进)$/ })).toBeNull();
-  await harness.rtl.act(async () => copilot.focusComposer());
-  await press("调整");
-  expect(address.run).toBe("run_a");
-  const stage = () => view.getByRole("region", { name: "探索结果" });
-  stage().scrollTop = 400;
-  await press(/^切换卡片/);
-  await choose(/卡片 run_b/);
-  expect(address.run).toBe("run_b");
-  expect(stage().scrollTop).toBe(0);
-  await follow({ session: "s1", run: "run_a" });
-  expect(copilot.page?.run_id).toBe("run_a");
-});
-
 test("目录在侧边打开：勾选在收起后保留，组合查看后目录收起并打开卡片", async () => {
   harness.server.answers.listCertifiedUnitsFn = () => [
     { id: "headcount", title: "在职人数", domain: "人员规模" },
     { id: "leave_rate", title: "离职率", domain: "人员流动" },
   ];
   harness.server.answers.queryCardFn = () => ({ payload: cardOf("run_both"), pins: null });
-  const { press, view, click, focus } = await openStudio({});
-  await press("指标目录");
-  await click(view.getByRole("tab", { name: "指标" }));
+  const { press, view, click } = await openExplore({});
+  await press("选择指标分析");
   await click(view.getByRole("checkbox", { name: "勾选组合指标 在职人数" }));
   await press("关闭");
-  await press("指标目录");
+  await press("选择指标分析");
   await click(view.getByRole("checkbox", { name: "勾选组合指标 离职率" }));
   await press("组合查看（2 项）");
   expect(address).toEqual({ metrics: "headcount,leave_rate" });
   expect(view.queryByRole("region", { name: "指标目录" })).toBeNull();
-  expect(focus()).toBe("inspect");
+  expect(view.getByRole("region", { name: "探索结果" })).toBeTruthy();
 });
 
-test("首页可继续最近的对话，保留正在写的问题", async () => {
-  harness.server.sessions = [conversation(), sessionOf("s2", [asked(5, "另一段")])];
-  const { view, press, type } = await openStudio({});
-  await type(view.getByRole("textbox", { name: "向 AI 助手提问" }), "查看近半年变化");
-  await press("继续分析：对话 s1");
-  expect(address).toEqual({ session: "s1" });
-  expect(copilot.draft).toBe("查看近半年变化");
-  expect(view.queryByRole("button", { name: /^继续分析：/ })).toBeNull();
-});
-
-test("无 AI 时从结果返回目录仍保留搜索条件", async () => {
+test("探索首页按行打开视图，定义通过菜单阅读", async () => {
   harness.server.answers.listOfficialViewsFn = () => [
-    { id: "v1", title: "人员结构" },
-    { id: "v2", title: "人员流动" },
+    { id: "v", title: "经营概览", metrics: [], domain: "规模" },
   ];
-  harness.server.answers.queryCardFn = () => ({ payload: cardOf("run_view"), pins: null });
-  const { view, press, type } = await openStudio({}, false);
-  const search = () => view.getByRole("searchbox", { name: "搜索视图或指标" }) as HTMLInputElement;
-  await type(search(), "流动");
-  await press("人员流动");
-  await press("返回目录");
-  expect(search().value).toBe("流动");
-  expect(view.queryByRole("button", { name: "人员结构" })).toBeNull();
-});
-
-test("从官方视图返回探索时，草稿和焦点回到提问框", async () => {
-  harness.server.answers.listOfficialViewsFn = () => [{ id: "v1", title: "人员结构" }];
-  harness.server.answers.queryCardFn = () => ({ payload: cardOf("run_view"), pins: null });
-  const { view, press, type } = await openStudio({});
-  const composer = () =>
-    view.getByRole("textbox", { name: "向 AI 助手提问" }) as HTMLTextAreaElement;
-  await type(composer(), "查看近半年变化");
-  await press("浏览官方视图");
-  await press("人员结构");
-  await press("返回探索");
-  expect(composer().value).toBe("查看近半年变化");
-  expect(document.activeElement).toBe(composer());
-});
-
-test("首屏不重复平铺视图，浏览时打开完整目录且保留草稿", async () => {
-  harness.server.answers.listOfficialViewsFn = () =>
-    Array.from({ length: 8 }, (_, index) => ({ id: `v_${index}`, title: `人员视图 ${index}` }));
-  const { view, press, type } = await openStudio({});
-  const composer = view.getByRole("textbox", { name: "向 AI 助手提问" }) as HTMLTextAreaElement;
-  await type(composer, "查看近半年变化");
-  const preview = harness.rtl.within(view.getByRole("region", { name: "官方视图" }));
-  expect(preview.queryByRole("button", { name: /^人员视图/ })).toBeNull();
-  await press("浏览官方视图");
-  const catalog = harness.rtl.within(view.getByRole("region", { name: "指标目录" }));
-  expect(catalog.getAllByRole("button", { name: /^人员视图/ })).toHaveLength(8);
+  const { view, press, visited, choose } = await openExplore({}, false);
+  await press("视图操作：经营概览");
+  await choose("查看定义");
+  expect(view.getByRole("dialog")).toBeTruthy();
   await press("关闭");
-  expect(composer.value).toBe("查看近半年变化");
+  await press("经营概览");
+  expect(visited).toEqual(["/explore?view=v"]);
 });
-
-test("目录只在失败的页签报错，重试后在原处恢复列表", async () => {
-  harness.server.answers.listOfficialViewsFn = () => [{ id: "v1", title: "人员结构" }];
-  harness.server.answers.listCertifiedUnitsFn = () => {
-    throw new Error("指标读取失败");
-  };
-  const { view, click, press } = await openStudio({}, false);
-  expect(view.getByRole("button", { name: "人员结构" })).toBeTruthy();
-  expect(view.queryByRole("alert")).toBeNull();
-  await click(view.getByRole("tab", { name: "指标" }));
-  expect(view.getByRole("alert").textContent).toContain("指标读取失败");
-  expect(view.queryByText("还没有指标")).toBeNull();
-  harness.server.answers.listCertifiedUnitsFn = () => [{ id: "headcount", title: "在职人数" }];
-  await press("重试");
-  expect(view.getByRole("button", { name: "在职人数" })).toBeTruthy();
-  expect(view.queryByRole("alert")).toBeNull();
-});
-
-test("未配置内置 AI 时只有目录与卡片，没有对话入口", async () => {
-  const { focus, view, press } = await openStudio({ run: "run_b" }, false);
-  expect(focus()).toBe("inspect");
-  for (const name of ["返回对话", "新对话", "对话操作", /让 AI 调整/])
-    expect(view.queryByRole("button", { name })).toBeNull();
-  await press("返回目录");
-  expect(address).toEqual({});
-  expect(view.getByRole("region", { name: "指标目录" })).toBeTruthy();
-  expect(view.queryByRole("textbox", { name: "向 AI 助手提问" })).toBeNull();
-});
-
 test("CardVisit 统一同 run_id 多次访问的下钻路径与在途请求取消：下钻返回恢复原筛选，菜单切到同 run_id 立即作废旧请求", async () => {
   const dims = [
     { key: "organization_name", title: "事业部", scalar: "string" as const, groupable: true },
@@ -582,7 +400,7 @@ test("CardVisit 统一同 run_id 多次访问的下钻路径与在途请求取�
   );
 
   harness.server.answers.getCardFn = ({ run_id }: { run_id: string }) =>
-    run_id === "run_in" ? cardIn : cardAll;
+    run_id === "run_in" ? cardIn : run_id === "run_dedup_R" ? sharedDedupR : cardAll;
 
   let pendingBackResolve: ((value: unknown) => void) | undefined;
   let holdNextBack = false;
@@ -598,7 +416,7 @@ test("CardVisit 统一同 run_id 多次访问的下钻路径与在途请求取�
     return cardIn;
   };
 
-  const { view, press, choose } = await openStudio({ run: "run_in" });
+  const { view, press, choose } = await openExplore({ run: "run_in" });
   const drillCell = (name: string) =>
     harness.rtl.act(async () => {
       const table = document.querySelector('[data-stage="table"]') as HTMLElement;
@@ -626,7 +444,7 @@ test("CardVisit 统一同 run_id 多次访问的下钻路径与在途请求取�
   expect(address.run).toBe("run_dedup_R");
 
   // Recreate the filtered drill before switching to the same run without a drill path.
-  await press("切换卡片，当前为卡片 run_dedup_R");
+  await press("最近打开");
   await choose(/卡片 run_in/);
   await drillCell("甲");
   holdNextBack = true;
@@ -635,8 +453,8 @@ test("CardVisit 统一同 run_id 多次访问的下钻路径与在途请求取�
     group_by: ["organization_name"],
     filters: inFilters,
   });
-  // Switch via card ledger menu to latest stateless visit of `run_dedup_R` while Visit 1's request is still in flight.
-  await press("切换卡片，当前为卡片 run_dedup_R");
+  // Switch via recent runs to latest stateless visit of `run_dedup_R` while Visit 1's request is still in flight.
+  await press("最近打开");
   await choose(/卡片 run_dedup_R/);
   // Late response from Visit 1 resolves now — must be ignored and MUST NOT overwrite Visit 2.
   await harness.rtl.act(async () => {
@@ -646,213 +464,6 @@ test("CardVisit 统一同 run_id 多次访问的下钻路径与在途请求取�
 
   // 4. On Visit 2 (stateless `run_dedup_R`), clicking 返回事业部 sends `filters: []`, NOT Visit 1's `in [甲, 乙]`.
   await press("返回事业部");
-  expect(harness.called("rerunCardFn").at(-1)).toMatchObject({
-    group_by: ["organization_name"],
-    filters: [],
-  });
-});
-
-test("全局 AI 抽屉只读，调整后在探索页下钻保留原 in 筛选，后续裸链接仍无状态（StrictMode）", async () => {
-  const dims = [
-    { key: "organization_name", title: "事业部", scalar: "string" as const, groupable: true },
-    { key: "department_name", title: "部门", scalar: "string" as const, groupable: true },
-  ];
-  const hierarchies = [
-    { id: "org", title: "组织架构", levels: ["organization_name", "department_name"] },
-  ];
-  const inFilters = [{ column: "organization_name", op: "in" as const, values: ["甲", "乙"] }];
-  const makeDrillable = (
-    runId: string,
-    groupBy: string[],
-    filters: { column: string; op: "in" | "eq"; value?: string; values?: string[] }[],
-    rows: Record<string, { value: string | number }>[],
-  ) => {
-    const def = countOf("在职人数", "员工快照", "headcount");
-    return cardOf(runId, {
-      title: `卡片 ${runId}`,
-      view_spec: {
-        id: "view_00000000",
-        title: `卡片 ${runId}`,
-        space: "official",
-        group_by: groupBy,
-        filters: filters as never,
-        metrics: [{ unit_id: "headcount", version: "1" }],
-        presentation: { default_view: "table" },
-      },
-      columns: [
-        ...groupBy.map((key) => ({
-          key,
-          title: dims.find((d) => d.key === key)!.title,
-          scalar: "string" as const,
-          role: "dimension" as const,
-          suppressible: false,
-        })),
-        {
-          key: "headcount",
-          title: "在职人数",
-          scalar: "number",
-          role: "measure",
-          quantity: "stock",
-          suppressible: true,
-        },
-      ],
-      rows,
-      reading: {
-        ...def,
-        uses: {
-          headcount: {
-            key: "headcount",
-            site: { step: "headcount", title: "在职人数" },
-            unit_id: "headcount",
-            measure_key: "headcount",
-            title: "在职人数",
-            version: "1",
-            status: "certified",
-            by: groupBy.map((column) => ({
-              column,
-              title: dims.find((d) => d.key === column)!.title,
-            })),
-            grouping: { value: groupBy },
-            bound_args: {},
-            reading: def,
-          },
-        },
-      },
-      controls: {
-        dimensions: dims,
-        hierarchies,
-        org_hierarchy: ["organization_name", "department_name"],
-        membership_only: false,
-      },
-    });
-  };
-
-  const exhibitCard = makeDrillable("run_drawer_0", ["organization_name"], inFilters, [
-    { organization_name: { value: "甲" }, headcount: { value: 120 } },
-    { organization_name: { value: "乙" }, headcount: { value: 80 } },
-  ]);
-  const drilledCard = makeDrillable(
-    "run_drawer_R",
-    ["department_name"],
-    [{ column: "organization_name", op: "eq", value: "甲" }],
-    [{ department_name: { value: "研发一部" }, headcount: { value: 120 } }],
-  );
-
-  const returnedCardB = makeDrillable("run_drawer_B", ["organization_name"], inFilters, [
-    { organization_name: { value: "甲" }, headcount: { value: 120 } },
-    { organization_name: { value: "乙" }, headcount: { value: 80 } },
-  ]);
-  const otherCardC = makeDrillable(
-    "run_drawer_C",
-    ["organization_name"],
-    [],
-    [{ organization_name: { value: "丙" }, headcount: { value: 50 } }],
-  );
-
-  harness.server.sessions = [sessionOf("s1", [asked(1, "人数"), answered(2, [exhibitCard])])];
-  harness.server.answers.getStudioContextFn = () => ({ agent_enabled: true });
-  harness.server.answers.getCardFn = ({ run_id }: { run_id: string }) => {
-    if (run_id === "run_drawer_B") return returnedCardB;
-    if (run_id === "run_drawer_C") return otherCardC;
-    return drilledCard;
-  };
-  harness.server.answers.rerunCardFn = (input: { group_by?: string[] }) =>
-    input.group_by?.[0] === "department_name" ? drilledCard : returnedCardB;
-
-  let switchRoute!: (next: { page: "drawer" } | { page: "studio"; search: StudioSearch }) => void;
-  function AppShellMock() {
-    const [route, setRoute] = useState<
-      { page: "drawer" } | { page: "studio"; search: StudioSearch }
-    >({ page: "drawer" });
-    switchRoute = (next) => harness.rtl.act(async () => setRoute(next));
-    copilot = modules.useAgentCopilot();
-    if (route.page === "drawer") {
-      return (
-        <modules.GlobalCopilotDrawer
-          onNavigate={(href) => {
-            const url = new URL(href, "http://localhost");
-            setRoute({
-              page: "studio",
-              search: {
-                ...(url.searchParams.get("session") && {
-                  session: url.searchParams.get("session")!,
-                }),
-                ...(url.searchParams.get("run") && { run: url.searchParams.get("run")! }),
-              },
-            });
-          }}
-        />
-      );
-    }
-    return (
-      <StrictMode>
-        <modules.ShellChrome>
-          <modules.StudioPage
-            onNavigate={() => {}}
-            onSearchChange={(update) =>
-              setRoute((curr) =>
-                curr.page === "studio" ? { page: "studio", search: update(curr.search) } : curr,
-              )
-            }
-            search={route.search}
-          />
-        </modules.ShellChrome>
-      </StrictMode>
-    );
-  }
-
-  const page = await harness.mount(<AppShellMock />, true);
-  await harness.rtl.act(async () => {
-    copilot.selectSession("s1");
-    copilot.openCopilot();
-  });
-  const drawerCell = () => document.querySelector("[data-exhibit] tbody td:first-child")!;
-  for (const expanded of [false, true]) {
-    if (expanded) await page.press("放大查看：卡片 run_drawer_0");
-    expect(drawerCell().textContent).toBe("甲");
-    expect(drawerCell().querySelector("button")).toBeNull();
-    await harness.rtl.act(async () => {
-      harness.rtl.fireEvent.click(drawerCell());
-    });
-    expect(harness.called("rerunCardFn")).toEqual([]);
-    expect(document.querySelector('[aria-label="查询控件"]')).toBeNull();
-  }
-  await page.press("在探索中打开");
-  expect(copilot.page?.run_id).toBe("run_drawer_0");
-  await harness.rtl.act(async () => {
-    const table = document.querySelector('[data-stage="table"]') as HTMLElement;
-    const btn = Array.from(table.querySelectorAll("button")).find((b) =>
-      b.textContent?.includes("甲"),
-    )!;
-    harness.rtl.fireEvent.click(btn);
-  });
-  expect(harness.called("getCardFn")).toEqual([]);
-
-  // 1. Returning in Studio preserves the drawer's original `in [甲, 乙]` filter -> produces run_drawer_B.
-  await page.press("返回事业部");
-  expect(harness.called("rerunCardFn").at(-1)).toMatchObject({
-    group_by: ["organization_name"],
-    filters: inFilters,
-  });
-
-  await switchRoute({ page: "studio", search: { session: "s1", run: "run_drawer_C" } });
-  expect(copilot.page?.run_id).toBe("run_drawer_C");
-  await switchRoute({ page: "studio", search: { session: "s1", run: "run_drawer_B" } });
-  expect(copilot.page?.run_id).toBe("run_drawer_B");
-  expect(harness.called("getCardFn").at(-1)).toEqual({ run_id: "run_drawer_B" });
-
-  await page.press("返回对话");
-  await switchRoute({ page: "studio", search: { session: "s1", run: "run_drawer_R" } });
-  await page.press("返回事业部");
-  expect(harness.called("rerunCardFn").at(-1)).toMatchObject({
-    group_by: ["organization_name"],
-    filters: [],
-  });
-
-  // 4. Unmount Studio and re-open bare `/studio?run=run_drawer_R` -> still stateless (`filters: []`).
-  await switchRoute({ page: "drawer" });
-  await switchRoute({ page: "studio", search: { run: "run_drawer_R" } });
-  await page.press("返回事业部");
   expect(harness.called("rerunCardFn").at(-1)).toMatchObject({
     group_by: ["organization_name"],
     filters: [],
@@ -917,7 +528,7 @@ test("S1 (P1-3) · 非连续双月折线图添加到动态看板显示单侧选�
   ];
   harness.server.answers.pinRunFn = () => ({ id: "b_dash", title: "经营动态看板" });
 
-  const { press, view } = await openStudio({ run: "run_two_months" }, false);
+  const { press, view } = await openExplore({ run: "run_two_months" }, false);
   const reads = harness.called("listPersonalMetricsFn").length;
   await press("添加到看板");
   const dialog = harness.rtl.within(view.getByRole("dialog", { name: "添加到看板" }));
@@ -1005,7 +616,7 @@ test("S5 · 真实服务端序列化错误（VALIDATION_ERROR + node_id: present
     return { id: "b1", title: "经营看板" };
   };
 
-  const { press, view } = await openStudio({ run: "run_a" }, false);
+  const { press, view } = await openExplore({ run: "run_a" }, false);
   // 1. 存为视图：消费真实 serializeBusinessError 产出的 Error，触发自动适配/表格显式恢复
   await press("存为视图");
   const saveDlg = harness.rtl.within(view.getByRole("dialog", { name: "存为视图" }));
@@ -1145,7 +756,7 @@ test("L1 (P1-2 & P2-1) · pending 切换、离开到空地址、加载失败态�
     return { title: "视图 B" };
   };
 
-  const { press, view } = await openStudio({ run: "run_a" }, false);
+  const { press, view } = await openExplore({ run: "run_a" }, false);
 
   // 1. P1-2: 打开 run_a 弹窗 → 切到 pending 的 run_pending → 弹窗当帧关闭，不可提交 run_a
   await press("存为视图");
@@ -1178,21 +789,7 @@ test("L1 (P1-2 & P2-1) · pending 切换、离开到空地址、加载失败态�
   expect(view.queryByRole("dialog", { name: "存为视图" })).not.toBeNull();
 });
 
-test("L1 & L2 · 切换会话关闭对话删除弹窗；添加到看板所选目标看板消失时报错禁提且不静默改选", async () => {
-  const s1 = sessionOf("s1", [asked(1, "q1"), answered(2, [cardOf("run_a")])]);
-  const s2 = sessionOf("s2", [asked(1, "q2"), answered(2, [cardOf("run_b")])]);
-  harness.server.sessions = [s1, s2];
-  const { press, view } = await openStudio({ session: "s1" });
-  await press("对话操作");
-  await harness.rtl.act(async () => {
-    harness.rtl.fireEvent.click(view.getByRole("menuitem", { name: "删除对话" }));
-  });
-  expect(view.queryByRole("alertdialog")).not.toBeNull();
-  await follow({ session: "s2" });
-  expect(view.queryByRole("alertdialog")).toBeNull();
-  await harness.reset();
-
-  // L2: 用户显式选择 b2 后，列表刷新不再包含 b2 → 显示不可用提示且禁用提交按钮
+test("添加到看板时所选目标消失会禁用提交", async () => {
   let boards = [
     {
       id: "b1",
@@ -1214,7 +811,7 @@ test("L1 & L2 · 切换会话关闭对话删除弹窗；添加到看板所选目
     },
   ];
   harness.server.answers.listBoardsFn = () => boards;
-  const page = await openStudio({ run: "run_a" }, false);
+  const page = await openExplore({ run: "run_a" }, false);
   await page.press("添加到看板");
   const dlg = harness.rtl.within(page.view.getByRole("dialog", { name: "添加到看板" }));
   await harness.rtl.act(async () => {
@@ -1267,7 +864,7 @@ test("终局收敛 · 弹窗冲突归属 strategyKey：改名称不抹除已选�
     if (saveCalls === 1) throw realPresentationWireError("最新月透视表列数超限");
     return { title: input.title, presentation: input.presentation };
   };
-  const { press, view } = await openStudio({ run: "run_a" }, false);
+  const { press, view } = await openExplore({ run: "run_a" }, false);
   await press("存为视图");
   const saveDlg = harness.rtl.within(view.getByRole("dialog", { name: "存为视图" }));
   await harness.rtl.act(async () => {
@@ -1478,7 +1075,7 @@ function localMetricCards(hasDefault = false) {
   return { localCard, savedCard, saved };
 }
 
-async function openMetricForm({ press, choose, view }: Awaited<ReturnType<typeof openStudio>>) {
+async function openMetricForm({ press, choose, view }: Awaited<ReturnType<typeof openExplore>>) {
   await press("更多操作");
   await choose("存为个人指标");
   return harness.rtl.within(view.getByRole("dialog", { name: "存为个人指标" }));
@@ -1506,7 +1103,7 @@ test("StrictMode 下提取带必填实参的局部指标，定义失败可重试
     };
   };
 
-  const { press, view } = await openStudio({ run: "run_local" }, false, true);
+  const { press, view } = await openExplore({ run: "run_local" }, false, true);
   await press("更多操作");
   expect(view.queryByRole("menuitem", { name: "发布为官方指标" })).toBeNull();
   await harness.rtl.act(async () => {
@@ -1578,7 +1175,7 @@ test("提取后若组织子句完全不可见，保留原卡片并提示重新�
   const { localCard } = localMetricCards();
   localCard.view_spec.space = "shared";
   harness.server.answers.getOrgDirectoryFn = () => ({ organizations: ["Org B"], departments: [] });
-  const page = await openStudio({ run: "run_local" }, false, true);
+  const page = await openExplore({ run: "run_local" }, false, true);
   const dialog = await openMetricForm(page);
   await page.press("存为个人指标");
   expect(dialog.getByRole("alert").textContent).toContain("重新选择组织范围");
@@ -1600,7 +1197,7 @@ test("提取保留覆盖默认值的实参，剔除目录外组织，首次打�
   harness.server.answers.runQueryFn = () => {
     throw new AppClientError({ code: "KERNEL_DIAGNOSTICS", message: "查询失败，请重试" });
   };
-  const page = await openStudio({ run: "run_local" }, false, true);
+  const page = await openExplore({ run: "run_local" }, false, true);
   const dialog = await openMetricForm(page);
   await page.press("存为个人指标");
   expect(dialog.getByRole("alert").textContent).toContain("查询失败");
@@ -1628,7 +1225,7 @@ test("StrictMode 下关闭并重开同一卡片重置表单，旧定义与切页
   const read = Promise.withResolvers<typeof savedCard>();
   harness.server.answers.defineMetricFn = () => write.promise;
   harness.server.answers.runQueryFn = () => read.promise;
-  const page = await openStudio({ run: "run_local" }, false, true);
+  const page = await openExplore({ run: "run_local" }, false, true);
   const first = await openMetricForm(page);
   await page.type(first.getByLabelText("名称"), "旧表单");
   await page.type(first.getByLabelText("说明（可选）"), "旧说明");
@@ -1646,4 +1243,43 @@ test("StrictMode 下关闭并重开同一卡片重置表单，旧定义与切页
   await harness.rtl.act(async () => read.resolve(savedCard));
   expect(address).toEqual({ run: "run_other" });
   expect(page.view.queryByRole("dialog", { name: "存为个人指标" })).toBeNull();
+});
+
+test("返回探索导航尚未提交时不提前清除失败状态，支持历史来源页签返回已存视图", async () => {
+  const pendingLeaves: ExploreSearch[] = [];
+  harness.server.answers.getCardFn = ({ run_id }: { run_id: string }) => {
+    if (run_id === "run_bad")
+      throw new AppClientError({ code: "NOT_FOUND", message: "分析结果不存在" });
+    return cardOf(run_id);
+  };
+  let setAddress!: (next: ExploreSearch) => void;
+  function DeferredLeaveExplore() {
+    const [search, setSearch] = useState<ExploreSearch>({ run: "run_a" });
+    setAddress = setSearch;
+    return (
+      <modules.ShellChrome>
+        <modules.ExplorePage
+          onNavigate={() => {}}
+          onSearchChange={(next) => {
+            if (!next.run) pendingLeaves.push(next);
+            else setSearch(next);
+          }}
+          returnTab="saved"
+          search={search}
+        />
+      </modules.ShellChrome>
+    );
+  }
+  const page = await harness.mount(<DeferredLeaveExplore />, false);
+  expect(page.view.getByRole("heading", { level: 2, name: "卡片 run_a" })).toBeTruthy();
+  await harness.rtl.act(async () => setAddress({ run: "run_bad" }));
+  expect(page.view.getByRole("alert").textContent).toContain("分析结果不存在");
+  // Clicking leave while list navigation is still pending keeps the error visible on run_bad.
+  await page.press("返回探索");
+  expect(pendingLeaves).toEqual([{ tab: "saved" }]);
+  expect(page.view.getByRole("alert").textContent).toContain("分析结果不存在");
+  // Once the list route commits, both card and error clear.
+  await harness.rtl.act(async () => setAddress({ tab: "saved" }));
+  expect(page.view.queryByRole("alert")).toBeNull();
+  expect(page.view.queryByRole("heading", { level: 2, name: "卡片 run_a" })).toBeNull();
 });

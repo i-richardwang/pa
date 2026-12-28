@@ -1,9 +1,4 @@
-import type {
-  AgentStreamEvent,
-  AgentTurnView,
-  TraceStep,
-  TurnCard,
-} from "@pa/server/console-protocol";
+import type { AgentStreamEvent, AgentTurnView, TraceStep } from "@pa/server/console-protocol";
 
 /** A turn as far as it has been followed. */
 export interface LiveTurn {
@@ -130,18 +125,4 @@ export function threadTurns(
     created_at,
   };
   return [...stored, asked, live.turn];
-}
-
-export type ConversationCard = TurnCard & {
-  /** When the turn that first showed it was asked. */
-  at: string;
-};
-
-/** Every card a conversation shows, each once, in the order it was found. */
-export function conversationCards(turns: readonly AgentTurnView[]): ConversationCard[] {
-  const items = new Map<string, ConversationCard>();
-  for (const { cards = [], created_at } of turns)
-    for (const card of cards)
-      if (!items.has(card.run_id)) items.set(card.run_id, { ...card, at: created_at });
-  return [...items.values()];
 }

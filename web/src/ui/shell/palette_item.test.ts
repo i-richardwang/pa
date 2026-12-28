@@ -28,7 +28,7 @@ test("官方视图可按标题与业务域搜索，选择后在探索页按 view
   };
   expect(itemHint(view)).toBe("官方视图");
   expect(itemText(view)).toContain("组织健康");
-  expect(paletteItemPath(view)).toBe("/studio?view=org_health_snapshot");
+  expect(paletteItemPath(view)).toBe("/explore?view=org_health_snapshot");
 });
 
 test("官方指标可按标题、标识和说明搜索，选择后在探索页打开", () => {
@@ -41,7 +41,7 @@ test("官方指标可按标题、标识和说明搜索，选择后在探索页�
   expect(itemHint(unit)).toBe("官方指标");
   expect(itemText(unit)).toBe("在职人数 active_headcount 月末在职正式员工");
   expect(itemLabel(unit)).toBe("在职人数");
-  expect(paletteItemPath(unit)).toBe("/studio?unit=active_headcount");
+  expect(paletteItemPath(unit)).toBe("/explore?unit=active_headcount");
 });
 
 test("看板按布局标注类型，已存视图在探索页打开", () => {
@@ -56,7 +56,7 @@ test("看板按布局标注类型，已存视图在探索页打开", () => {
   expect(itemHint({ ...report, preset: "report", layout_mode: "grid" })).toBe("看板");
   expect(paletteItemPath(report)).toBe("/boards/b%201");
   expect(paletteItemPath({ kind: "artifact", id: "a1", title: "离职率" })).toBe(
-    "/studio?artifact=a1",
+    "/explore?artifact=a1",
   );
   expect(paletteItemPath({ kind: "settings", tab: "keys" })).toBeNull();
 });
@@ -105,16 +105,16 @@ test("导航为看板、探索、指标字典，系统管理仅管理员可见",
   expect(visibleNavItems(false).map((item) => item.label)).toEqual(["看板", "探索", "指标字典"]);
   expect(visibleNavItems(true).map((item) => item.path)).toEqual([
     "/boards",
-    "/studio",
+    "/explore",
     "/units",
     "/admin",
   ]);
 
-  const paths = ["/boards", "/studio", "/boards/abc"];
+  const paths = ["/boards", "/explore", "/boards/abc"];
   expect(activeNavPath("/boards/abc", paths)).toBe("/boards/abc");
   expect(activeNavPath("/boards/other", paths)).toBe("/boards");
   expect(activeNavPath("/boards-archive", paths)).toBeUndefined();
-  expect(activeNavPath("/studio?unit=x", paths)).toBe("/studio");
+  expect(activeNavPath("/explore?unit=x", paths)).toBe("/explore");
 
   expect(routeTitle("/units", visibleNavItems(false))).toBe("指标字典");
   // 成员看不到系统管理的入口，打开它的网址时标题仍说出这是哪一页。
@@ -123,10 +123,15 @@ test("导航为看板、探索、指标字典，系统管理仅管理员可见",
 });
 
 test("侧栏只展开所在任务的页面，全局搜索可跨任务，管理入口随身份隔离", () => {
-  expect(navigationSection("/studio?session=a", false)?.items.map((item) => item.path)).toEqual([
-    "/views",
+  expect(navigationSection("/explore", false)).toBeUndefined();
+  expect(visibleNavItems(false, true).map((i) => i.path)).toEqual([
+    "/chat",
+    "/boards",
+    "/explore",
+    "/units",
   ]);
-  expect(navigationSection("/views?saved=true", false)?.id).toBe("studio");
+  expect(searchablePages(false, true).map((i) => i.path)).toContain("/chat");
+  expect(searchablePages(true, false).map((i) => i.path)).not.toContain("/chat");
   expect(navigationSection("/terms?term=x", false)?.items.map((item) => item.path)).toEqual([
     "/terms",
     "/sources",
@@ -136,14 +141,14 @@ test("侧栏只展开所在任务的页面，全局搜索可跨任务，管理�
   expect(navigationSection("/admin/audit", true)?.items).toHaveLength(5);
   expect(searchablePages(false).some((item) => item.path.startsWith("/admin"))).toBe(false);
   expect(routeTitle("/admin/packs")).toBe("数据权限包");
-  expect(routeTitle("/views?saved=true")).toBe("视图库");
+  expect(routeTitle("/chat/abc")).toBe("AI 助手");
   const pages = buildPaletteGroups({}, searchablePages(false));
   expect(
     searchPalette(
       pages.flatMap((group) => group.items),
       "已存视图",
     ).map(paletteItemPath),
-  ).toContain("/views");
+  ).toContain("/explore");
 });
 
 test("个人指标与业务术语可检索且跳转到对应对象", () => {
@@ -161,7 +166,7 @@ test("个人指标与业务术语可检索且跳转到对应对象", () => {
   expect(personal).toHaveLength(1);
   expect(itemText(terms[0]!)).toContain("员工");
   expect(paletteItemPath(terms[0]!)).toBe("/terms?term=term%201");
-  expect(paletteItemPath(personal[0]!)).toBe("/studio?unit=metric_id");
+  expect(paletteItemPath(personal[0]!)).toBe("/explore?unit=metric_id");
 });
 
 test("空输入只列最近四个看板与可以开始的事，看板为空时不留空标题", () => {

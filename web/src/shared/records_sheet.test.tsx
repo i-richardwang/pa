@@ -6,7 +6,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Window } from "happy-dom";
 import * as React from "react";
 import * as queriesBarrel from "#/queries";
-import * as studioQueries from "#/queries/studio";
+import * as exploreQueries from "#/queries/analysis";
 
 const DOM_GLOBALS = [
   "window",
@@ -170,9 +170,9 @@ describe("RecordsSheet 实名明细不进入 TanStack Query 缓存", () => {
   });
 
   test("queries 层不再导出 useInspectRecordsMutation", () => {
-    expect("useInspectRecordsMutation" in studioQueries).toBe(false);
+    expect("useInspectRecordsMutation" in exploreQueries).toBe(false);
     expect("useInspectRecordsMutation" in queriesBarrel).toBe(false);
-    expect(typeof studioQueries.fetchDrilldownRecords).toBe("function");
+    expect(typeof exploreQueries.fetchDrilldownRecords).toBe("function");
   });
 
   test("打开、翻页并关闭构成记录时，QueryCache 与 MutationCache 均为空且中止过期请求", async () => {
@@ -180,7 +180,7 @@ describe("RecordsSheet 实名明细不进入 TanStack Query 缓存", () => {
     const signals: AbortSignal[] = [];
     const pending: Array<(page: DrilldownPage) => void> = [];
     const fetcher = mock(
-      (_input: studioQueries.InspectRecordsInput, signal?: AbortSignal) =>
+      (_input: exploreQueries.InspectRecordsInput, signal?: AbortSignal) =>
         new Promise<DrilldownPage>((resolve) => {
           if (signal) signals.push(signal);
           pending.push(resolve);
@@ -270,7 +270,7 @@ describe("RecordsSheet 实名明细不进入 TanStack Query 缓存", () => {
 
   test("同行切换指标立即清空实名行，分母和多期记录单独说明", async () => {
     let finish: (page: DrilldownPage) => void = () => {};
-    const fetchRecords: typeof studioQueries.fetchDrilldownRecords = async ({ measure }) =>
+    const fetchRecords: typeof exploreQueries.fetchDrilldownRecords = async ({ measure }) =>
       measure === "active_headcount"
         ? pageOne
         : new Promise((resolve) => {
@@ -301,7 +301,7 @@ describe("RecordsSheet 实名明细不进入 TanStack Query 缓存", () => {
       () => Promise.resolve(pageOne),
       () => Promise.reject({ code: "PII_UNAUTHORIZED", message: "你没有查看实名明细的权限" }),
     ];
-    const asked: studioQueries.InspectRecordsInput[] = [];
+    const asked: exploreQueries.InspectRecordsInput[] = [];
     const target = {
       payload: samplePayload,
       cell: { measure: "active_headcount", row: 0 },

@@ -41,7 +41,7 @@ const TABS: Record<PickerTab, { label: string; empty: { text: string; descriptio
     label: "我的指标",
     empty: {
       text: "还没有自己的指标",
-      description: "在探索中调整官方指标后，可以存为自己的指标。",
+      description: "在 AI 助手中派生或新建指标后，可在这里选用。",
     },
   },
   saved: { label: "已存视图", empty: { text: "还没有存过视图" } },

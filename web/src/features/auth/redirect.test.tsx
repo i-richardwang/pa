@@ -28,7 +28,9 @@ describe("sanitizeRedirect", () => {
   });
 
   test("允许合法站内相对路径并保留查询参数与锚点", () => {
-    expect(sanitizeRedirect("/studio?unit=active_headcount")).toBe("/studio?unit=active_headcount");
+    expect(sanitizeRedirect("/explore?unit=active_headcount")).toBe(
+      "/explore?unit=active_headcount",
+    );
     expect(sanitizeRedirect("/boards/board_1?tab=overview#top")).toBe(
       "/boards/board_1?tab=overview#top",
     );
@@ -110,7 +112,7 @@ test("SSR 安全：无 window 环境下渲染 LoginPage 与 ConsentPage 不抛�
 
   const loginHtml = renderToStaticMarkup(
     <QueryClientProvider client={queryClient}>
-      <LoginPage redirect="/studio?unit=active_headcount" />
+      <LoginPage redirect="/explore?unit=active_headcount" />
     </QueryClientProvider>,
   );
   expect(loginHtml).toContain("人员分析");

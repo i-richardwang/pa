@@ -11,19 +11,19 @@ export type PageProps = {
   version?: string;
   open: (page: AssetPage) => void;
   navigation: UnitsNavigation;
-  /** Hands the page to the agent; absent without one. */
-  ask?: () => void;
 };
 
 /** A page's text over its actions, which stay in reach however long the text is. */
 export function PageBody({
   children,
   link,
+  linkLabel = "复制链接",
   menu,
   actions,
 }: {
   children: ReactNode;
   link?: string;
+  linkLabel?: string;
   menu?: ReactNode;
   actions?: ReactNode;
 }): ReactElement {
@@ -32,7 +32,9 @@ export function PageBody({
       <SheetPanel className="flex min-w-0 flex-col wrap-anywhere">{children}</SheetPanel>
       {link || menu || actions ? (
         <footer className="flex shrink-0 flex-wrap items-center justify-end gap-1.5 px-4 py-4 sm:px-6">
-          {link && <CopyButton className="mr-auto" responsiveLabel label="复制链接" value={link} />}
+          {link && (
+            <CopyButton className="mr-auto" responsiveLabel label={linkLabel} value={link} />
+          )}
           {menu ? <RowMenu reveal="always">{menu}</RowMenu> : null}
           {actions}
         </footer>
@@ -42,7 +44,7 @@ export function PageBody({
 }
 
 export function assetLink(
-  path: "/units" | "/terms" | "/views" | "/sources",
+  path: "/units" | "/terms" | "/explore" | "/sources",
   search: Record<string, string | undefined>,
 ): string {
   return `${typeof window === "undefined" ? "" : window.location.origin}${path}${defaultStringifySearch(search)}`;

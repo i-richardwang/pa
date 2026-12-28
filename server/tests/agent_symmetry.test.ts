@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { DEMO_DATA_DIR, DEMO_KERNEL_DIR as DEMO_PACKAGE_DIR, HAS_DEMO_DATA } from "./demo_paths.ts";
-import { agentHandoff, agentHandoffPrompt } from "@pa/kernel/protocol";
+import { agentHandoff } from "@pa/kernel/protocol";
 import {
   AgentProviderError,
   AgentRequestError,
@@ -525,7 +525,7 @@ test("a session continued under a wider grant asks for that grant from then on",
     assert.equal(await lockedFor(analystA, orphan), true);
   }));
 
-test("a card handoff reaches the model as its identifiers only", () =>
+test("Web card references carry neutral structural context only", () =>
   withKernel(async ({ service, db }) => {
     const run = await service.queries.runAlgebraicQuery(admin, {
       metrics: ["headcount_by_org"],
@@ -552,10 +552,13 @@ test("a card handoff reaches the model as its identifiers only", () =>
     const { provider, requests } = scripted([() => [say("请确认按哪个维度拆分。")]]);
     const agent = agentFor(service, db, provider);
     const message = "按职级拆开看";
-    const events = await converse(agent, admin, { message, handoff: { run_id: handoff.run_id } });
-    assert.deepEqual(conversationOf(requests[0]!), [
-      { role: "user", content: `${message}\n\n${agentHandoffPrompt(handoff)}` },
-    ]);
+    const events = await converse(agent, admin, { message, context: { cards: [handoff.run_id] } });
+    const [question] = conversationOf(requests[0]!);
+    assert.equal(
+      question?.content,
+      `${message}\n\n用户引用：卡片「${handoff.title}」（${JSON.stringify(handoff)}）`,
+    );
+    assert.doesNotMatch(question.content, /继续调整分析结构|rows/);
     const reopened = await agent.getSession(admin, sessionOf(events));
     assert.deepEqual(
       reopened!.turns.map((t) => [t.role, t.content, t.cards?.map((c) => c.run_id)]),
@@ -1072,16 +1075,19 @@ test("提问中提及的对象按目录写出名称，业务术语也不例外�
   assert.equal(prepareQuestion("问题", visible, { board_id: "b1" }, [], undefined).content, "问题");
   // An earlier version goes by the title it had, and only where the caller may use it.
   const page = { unit_id: "headcount", unit_version: "1" };
-  const versions = ["1", "9"].map(
-    (version) => ({ kind: "metric", id: "headcount", version }) as const,
+  const reference = { kind: "metric", id: "headcount", version: "1" } as const;
+  const prepared = prepareQuestion(
+    "问题",
+    visible,
+    { ...page, mentions: [reference] },
+    [],
+    undefined,
   );
-  assert.equal(
-    prepareQuestion("问题", visible, { ...page, mentions: versions }, [], undefined).content,
-    [
-      "问题\n",
-      "用户当前页面：指标「在册人数」（metric_id=headcount，version=1）",
-      "用户在提问中提及：指标「在册人数」（metric_id=headcount，version=1）",
-    ].join("\n"),
+  assert.match(prepared.content, /指标「在册人数」/);
+  assert.ok(prepared.content.includes('catalog({"inspect":{"metrics":["headcount@1"]}})'));
+  assert.deepEqual(prepared.attachments, ["指标「在册人数」 v1"]);
+  assert.throws(() =>
+    prepareQuestion("问题", visible, { ...page, unit_version: "9" }, [], undefined),
   );
 });
 

@@ -65,7 +65,11 @@ export const catalogInput = z
     inspect: z
       .strictObject({
         sources: ids.optional(),
-        metrics: ids.optional(),
+        metrics: z
+          .array(name.regex(/^[a-z][a-z0-9_]*(?:@[0-9A-Za-z][0-9A-Za-z.+-]*)?$/))
+          .max(100)
+          .optional()
+          .describe("指标 id 或 id@version，指定版本时读取该版本的配方与定义"),
         unfold: z.union([z.boolean(), z.array(z.string().min(1)).min(1)]).optional(),
         views: ids.optional(),
         boards: ids.optional(),
@@ -385,8 +389,9 @@ export class CatalogService {
       });
     }
     if (i.metrics)
-      result.metrics = i.metrics.map((id) => {
-        const { unit, graph } = admitMetric(ctx, requireMetric(ctx, id));
+      result.metrics = i.metrics.map((handle) => {
+        const [id, version] = handle.split("@");
+        const { unit, graph } = admitMetric(ctx, requireMetric(ctx, id!, version));
         const opened = Array.isArray(i.unfold) ? i.unfold : undefined;
         const recipe = i.unfold ? admitMetric(ctx, unfold(unit, ctx.registry, opened)).unit : unit;
 
