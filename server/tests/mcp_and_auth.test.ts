@@ -65,7 +65,7 @@ interface Harness {
  * are produced; `secure` enables accounts, `provider` configures the built-in agent.
  */
 async function fixture(
-  options: { secure: boolean; provider?: AgentModelProvider },
+  options: { secure: boolean; provider?: AgentModelProvider; oauthCimd?: string },
   fn: (h: Harness) => Promise<void>,
 ) {
   await withKernel(async ({ db, service, dir, webDir }) => {
@@ -106,6 +106,7 @@ async function fixture(
       const base = `http://127.0.0.1:${address.port}`;
       const config = readConfig({
         PA_BASE_URL: base,
+        PA_OAUTH_CIMD: options.oauthCimd,
         PA_WEB_DIR: webDir,
         PA_SERVER_DATA_DIR: dir,
         PA_ALLOWED_ORIGINS: "https://host.example",
@@ -962,6 +963,22 @@ test("unprovisioned accounts default to an empty scope; bootstrap admins hold no
     );
     assert.throws(() => resolvePrincipalFromUser(db, { id: 1 }, governance), UnauthorizedError);
   }));
+
+test("OAuth and OpenID discovery offer dynamic registration and advertise CIMD only on opt-in", async () => {
+  assert.throws(() => readConfig({ PA_ALLOW_OPEN: "1", PA_OAUTH_CIMD: "yes" }), /PA_OAUTH_CIMD/);
+  for (const oauthCimd of [undefined, "0", "1"]) {
+    await fixture({ secure: true, oauthCimd }, async ({ base }) => {
+      for (const path of [
+        "/.well-known/oauth-authorization-server/api/auth",
+        "/api/auth/.well-known/openid-configuration",
+      ]) {
+        const metadata = await json(await fetch(base + path));
+        assert.equal(metadata.client_id_metadata_document_supported ?? false, oauthCimd === "1");
+        assert.equal(metadata.registration_endpoint, `${base}/api/auth/oauth2/register`);
+      }
+    });
+  }
+});
 
 test("dynamic registration limits a peer even with changing client-supplied peer headers", () =>
   fixture({ secure: true }, async ({ base }) => {
