@@ -1144,18 +1144,13 @@ test("OrgPanel 展示并允许显式移除已归档部门与遗留 represents_or
   expect(unavailable.textContent).toContain("旧版客服组");
   expect(unavailable.textContent).toContain("历史范围");
 
-  // Without removing it, legacy_support stays intact (never silently dropped).
+  expect((button(menu, "应用范围") as HTMLButtonElement).disabled).toBe(true);
+  await click(button(menu, "产品与技术事业部"));
+  expect((button(menu, "应用范围") as HTMLButtonElement).disabled).toBe(true);
+  expect(patches).toEqual([]);
+  await click(labelled(menu, "移除部门 旧版客服组"));
+  expect(menu.querySelector('[data-slot="org-unavailable"]')).toBeNull();
   await click(button(menu, "应用范围"));
-  expect(patches).toEqual([
-    { org_scope: [{ kind: "scoped", organizations: [], department_ids: ["legacy_support"] }] },
-  ]);
-
-  // Removing the archived chip and selecting an active org submits only the active org.
-  const reopened = await openPill(container, "组织范围", "选择组织范围");
-  await click(labelled(reopened, "移除部门 旧版客服组"));
-  expect(reopened.querySelector('[data-slot="org-unavailable"]')).toBeNull();
-  await click(button(reopened, "产品与技术事业部"));
-  await click(button(reopened, "应用范围"));
   expect(patches.at(-1)).toEqual({
     org_scope: [{ kind: "scoped", organizations: ["产品与技术事业部"], department_ids: [] }],
   });
@@ -1192,7 +1187,7 @@ test("OrgPanel 展示并允许显式移除已归档部门与遗留 represents_or
   expect(treeTech.getAttribute("aria-pressed")).toBe("true");
   expect(treeEng.getAttribute("aria-pressed")).toBe("true");
   expect(treeEng.disabled).toBe(true);
-  // Explicitly remove the legacy department chip so only canonical `organizations` remains.
+  expect((button(legacyMenu, "应用范围") as HTMLButtonElement).disabled).toBe(true);
   await click(labelled(legacyMenu, "移除部门 产品与技术事业部"));
   await click(button(legacyMenu, "应用范围"));
   expect(legacyRec.patches).toEqual([

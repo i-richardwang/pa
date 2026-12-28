@@ -206,7 +206,7 @@ export function OrgPanel({ payload, host, edit, close }: PanelProps) {
           data-slot="org-unavailable"
           className="mt-2 rounded-md border border-trans-10 bg-trans-2 p-1.5"
         >
-          <p className="mb-1 px-0.5 text-2xs text-secondary">不可用范围（仅支持移除）</p>
+          <p className="mb-1 px-0.5 text-2xs text-secondary">请先移除不可用范围，再应用新选择</p>
           <div className="flex flex-wrap gap-1">
             {unavailableItems.map((item) => (
               <button
@@ -282,7 +282,7 @@ export function OrgPanel({ payload, host, edit, close }: PanelProps) {
         <button
           type="button"
           className={primaryButton}
-          disabled={!!issue}
+          disabled={unavailableItems.length > 0}
           onClick={() => apply(orgs, depts)}
         >
           应用范围
