@@ -3,7 +3,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { describe, test } from "node:test";
 import { DuckDBInstance } from "@duckdb/node-api";
 import { defineCatalog, parsePolicy, stampPhysicalTypes } from "@pa/kernel";
 import {
@@ -573,7 +573,30 @@ async function setupPublication(
   return { dir, pkgDir, dataDir, versionDir };
 }
 
-test("authoritative org_units.parquet publication verification fails closed on every integrity violation", async () => {
+function rejectsDirectory(
+  label: string,
+  rows: readonly OrgUnitRow[],
+  pattern: RegExp,
+  opts?: Parameters<typeof setupPublication>[1],
+) {
+  test(label, async () => {
+    const fx = await setupPublication(rows, opts);
+    const duck = await DuckDBInstance.create(":memory:");
+    try {
+      const report = await validateKernelPackage(fx.pkgDir, fx.dataDir);
+      assert.ok(
+        report.issues.some((i) => i.code === "PUBLICATION_INVALID" && pattern.test(i.message)),
+        `${label}: expected ${pattern}, got ${JSON.stringify(report.issues)}`,
+      );
+      await assert.rejects(loadKernelPackage(duck, fx.pkgDir, fx.dataDir), pattern, label);
+    } finally {
+      duck.closeSync();
+      await rm(fx.dir, { recursive: true, force: true });
+    }
+  });
+}
+
+describe("organization directory publication and loading reject malformed input", () => {
   const cases: [string, readonly OrgUnitRow[], Parameters<typeof setupPublication>[1], RegExp][] = [
     [
       "unregistered org_units file",
@@ -810,14 +833,17 @@ test("authoritative org_units.parquet publication verification fails closed on e
     "[1]",
   ]) {
     cases.push([
-      `invalid applicable_sources: ${value}`,
+      `invalid applicable_sources: ${JSON.stringify(value)}`,
       [unit({ unit_id: "a", name: "A", organization: "A", applicable_sources: value })],
       {},
       /applicable_sources 必须为非空、无重复的已声明数据源 ID 数组/,
     ]);
   }
 
-  // Without a selectable column all active nodes remain eligible, including ancestors.
+  for (const [label, rows, opts, pattern] of cases) rejectsDirectory(label, rows, pattern, opts);
+});
+
+test("directories without selectable retain active ancestors and tolerate an empty sensitivity column", async () => {
   const emptySensFx = await setupPublication([], {
     customOrgSql: `SELECT *, 'active' AS status, CAST(NULL AS VARCHAR) AS sensitivity FROM (VALUES
       ('group', 'Group', '/group/', NULL, NULL),
@@ -841,22 +867,6 @@ test("authoritative org_units.parquet publication verification fails closed on e
   } finally {
     emptySensDuck.closeSync();
     await rm(emptySensFx.dir, { recursive: true, force: true });
-  }
-
-  for (const [label, rows, opts, pattern] of cases) {
-    const fx = await setupPublication(rows, opts);
-    const duck = await DuckDBInstance.create(":memory:");
-    try {
-      const report = await validateKernelPackage(fx.pkgDir, fx.dataDir);
-      assert.ok(
-        report.issues.some((i) => i.code === "PUBLICATION_INVALID" && pattern.test(i.message)),
-        `${label}: expected ${pattern}, got ${JSON.stringify(report.issues)}`,
-      );
-      await assert.rejects(loadKernelPackage(duck, fx.pkgDir, fx.dataDir), pattern, label);
-    } finally {
-      duck.closeSync();
-      await rm(fx.dir, { recursive: true, force: true });
-    }
   }
 });
 
@@ -1413,7 +1423,7 @@ test("P0-1: sensitive or archived representative orgs are never re-exposed throu
   }
 });
 
-test("P0-2 & P1-8: non-canonical identifiers and unknown required_source fail closed", async () => {
+describe("directory identifiers and required sources", () => {
   const over300 = "x".repeat(301);
   const cases: [string, readonly OrgUnitRow[], RegExp][] = [
     [
@@ -1488,21 +1498,7 @@ test("P0-2 & P1-8: non-canonical identifiers and unknown required_source fail cl
     ],
   ];
 
-  for (const [label, rows, pattern] of cases) {
-    const fx = await setupPublication(rows);
-    const duck = await DuckDBInstance.create(":memory:");
-    try {
-      const report = await validateKernelPackage(fx.pkgDir, fx.dataDir);
-      assert.ok(
-        report.issues.some((i) => i.code === "PUBLICATION_INVALID" && pattern.test(i.message)),
-        `${label}: expected ${pattern}, got ${JSON.stringify(report.issues)}`,
-      );
-      await assert.rejects(loadKernelPackage(duck, fx.pkgDir, fx.dataDir), pattern, label);
-    } finally {
-      duck.closeSync();
-      await rm(fx.dir, { recursive: true, force: true });
-    }
-  }
+  for (const [label, rows, pattern] of cases) rejectsDirectory(label, rows, pattern);
 });
 
 test("P0-3 & P2-3: raw Parquet case-colliding columns fail closed in verification and direct load, and stampPhysicalTypes drops stale verified_vintage", async () => {
