@@ -1299,7 +1299,13 @@ async function verifyInlineRecords(page) {
   assert.equal(await list.locator("thead").getByText("全职当量").count(), 0);
   await button(list, "调整字段").click();
   const picker = page.getByRole("dialog", { name: "显示字段" });
+  const search = picker.getByRole("searchbox", { name: "搜索可显示的字段" });
+  await search.fill("当量");
+  assert.equal(await picker.getByRole("checkbox").count(), 1);
   await picker.getByRole("checkbox", { name: "全职当量", exact: true }).click();
+  await search.press("Escape");
+  assert.equal(await search.inputValue(), "");
+  await search.and(page.locator(":focus")).waitFor();
   await page.keyboard.press("Escape");
   await list.locator("thead").getByText("全职当量").waitFor();
   await button(list, "收起人员名单").click();
@@ -1468,6 +1474,56 @@ async function verifyReleaseTools(page) {
   await page.keyboard.press("Escape");
   await popup.waitFor({ state: "hidden" });
   await trigger.and(page.locator(":focus")).waitFor();
+}
+
+async function verifyRecordLayouts(page) {
+  const desktop = page.viewportSize();
+  await page.goto("/boards");
+  await page.getByRole("button", { name: /验收管理员/ }).click();
+  await page.getByRole("menuitem", { name: "账户", exact: true }).click();
+  const account = page.getByRole("dialog", { name: "账户" });
+  const grant = button(account, "员工月末快照");
+  const before = await account.boundingBox();
+  await grant.click();
+  await account.getByText(/员工编号、员工姓名/).waitFor();
+  assert.deepEqual(await account.boundingBox(), before);
+  await grant.click();
+  assert.equal(await grant.getAttribute("aria-expanded"), "false");
+
+  await page.goto("/admin/packs");
+  await button(page, "新建权限包").click();
+  const pack = page.getByRole("dialog", { name: "新建数据权限包" });
+  await pack.getByRole("checkbox", { name: /员工月末快照/ }).click();
+  for (const width of [390, 320]) {
+    await page.setViewportSize({ width, height: 640 });
+    const field = (name) => pack.getByRole("radiogroup", { name, exact: true }).boundingBox();
+    const required = await field("事业部（一级组织）");
+    const optional = await field("部门");
+    assert.equal(required.x, optional.x);
+    assert.equal(required.width, optional.width);
+  }
+
+  await page.goto("/explore?view=monthly_workforce_flow");
+  await page.locator('button[data-drilldown-cell="true"]').first().click();
+  const sheet = page.getByRole("dialog", { name: "人员名单" });
+  const cells = sheet.locator("tbody tr").first().locator("td");
+  const group = await cells.nth(1).innerText();
+  const pager = sheet.getByLabel("跳至页码");
+  const top = (await pager.boundingBox()).y;
+  await sheet.getByLabel("搜索明细").fill(group);
+  await sheet.getByText(/^匹配 [\d,]+ 条$/).waitFor();
+  assert.equal((await pager.boundingBox()).y, top);
+  const first = await cells.first().boundingBox();
+  const viewport = sheet
+    .locator('[data-slot="scroll-area-viewport"]')
+    .filter({ has: page.locator("tbody") });
+  const left = await viewport.evaluate((el) => {
+    el.scrollLeft = el.scrollWidth;
+    return el.scrollLeft;
+  });
+  assert.ok(left > 0);
+  assert.equal((await cells.first().boundingBox()).x, first.x);
+  await page.setViewportSize(desktop);
 }
 
 async function verifyListLayouts(page) {
@@ -5026,6 +5082,7 @@ async function main() {
     const responsive = await newPage({
       storageState: await admin.context().storageState(),
     });
+    await verifyRecordLayouts(responsive);
     await verifyListLayouts(responsive);
     await verifyCompactControls(responsive);
     await verifyExploreContinuity(responsive);

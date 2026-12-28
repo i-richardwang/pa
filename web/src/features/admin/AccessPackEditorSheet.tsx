@@ -19,10 +19,12 @@ import {
   AlertTitle,
   Button,
   CheckboxField,
+  ChoiceLine,
   Form,
   FormError,
   Hint,
   Input,
+  ListToolGroup,
   Magpie,
   SearchInput,
   SheetSection,
@@ -360,7 +362,7 @@ function SourceRuleRow({
 
   return (
     <div className="@container/source py-3 last:pb-0">
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
         <CheckboxField
           checked={enabled}
           className="text-sm"
@@ -391,7 +393,7 @@ function SourceRuleRow({
       </div>
 
       {fields && expanded ? (
-        <div id={detailsId} className="mt-2 flex flex-col gap-3 pl-6">
+        <div id={detailsId} className="mt-2 flex flex-col gap-3">
           {protection && <Hint>{protection}</Hint>}
           {businessCols.length + identifiers.length > 12 && (
             <SearchInput
@@ -404,72 +406,74 @@ function SourceRuleRow({
           {visibleIds.length > 0 && (
             <div className="flex flex-col gap-2">
               <span className="font-medium text-secondary text-xs">明细中的个人标识</span>
-              <div className="grid gap-x-4 gap-y-2 text-sm @xs/source:grid-cols-2">
+              <div className="grid grid-cols-2 gap-x-4 gap-y-2 text-sm">
                 {visibleIds.map((col) => (
                   <CheckboxField
                     checked={identified(col)}
                     id={`${fieldPrefix}-identity-${source.id}-${col.name}`}
                     key={col.name}
+                    className="pointer-coarse:min-h-8 [&>label]:flex-1"
                     label={<span className="wrap-anywhere">{col.title}</span>}
                     onCheckedChange={(checked) => grant([col], checked ? "records" : "none")}
                   />
                 ))}
               </div>
-              <Hint>姓名、编号等标识需单独授权，AI 看不到这些信息。</Hint>
+              <Hint>个人标识单独授权，AI 无法查看。</Hint>
             </div>
           )}
-          {businessCols.length > 0 && !query.trim() && (
-            <div className="flex flex-wrap items-center justify-between gap-1">
+          {visible.length > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-1 border-t border-hairline pt-3">
               <span className="font-medium text-secondary text-xs">业务字段</span>
-              <div className="flex flex-wrap items-center gap-1">
-                <Button
-                  disabled={businessCols.every((col) => levelOf(col) === "analysis")}
-                  onClick={() => grant(businessCols, "analysis")}
-                  size="xs"
-                  type="button"
-                  variant="tertiary"
-                >
-                  {source.supports_drilldown ? "全部仅汇总" : "全选当前列"}
-                </Button>
-                {source.supports_drilldown && (
+              {!query.trim() && (
+                <ListToolGroup label="批量设置业务字段">
                   <Button
-                    disabled={businessCols.every((col) => levelOf(col) === "records")}
-                    onClick={() => grant(businessCols, "records")}
+                    disabled={businessCols.every((col) => levelOf(col) === "analysis")}
+                    onClick={() => grant(businessCols, "analysis")}
                     size="xs"
                     type="button"
                     variant="tertiary"
                   >
-                    全部可看明细
+                    {source.supports_drilldown ? "全部仅汇总" : "全选当前列"}
                   </Button>
-                )}
-                <Button
-                  disabled={businessCols.every(
-                    (col) => levelOf(col) === (col.structural ? "analysis" : "none"),
+                  {source.supports_drilldown && (
+                    <Button
+                      disabled={businessCols.every((col) => levelOf(col) === "records")}
+                      onClick={() => grant(businessCols, "records")}
+                      size="xs"
+                      type="button"
+                      variant="tertiary"
+                    >
+                      全部可看明细
+                    </Button>
                   )}
-                  onClick={() => grant(businessCols, "none")}
-                  size="xs"
-                  type="button"
-                  variant="tertiary"
-                >
-                  清空
-                </Button>
-              </div>
+                  <Button
+                    disabled={businessCols.every(
+                      (col) => levelOf(col) === (col.structural ? "analysis" : "none"),
+                    )}
+                    onClick={() => grant(businessCols, "none")}
+                    size="xs"
+                    type="button"
+                    variant="tertiary"
+                  >
+                    重置
+                  </Button>
+                </ListToolGroup>
+              )}
             </div>
           )}
           {!visible.length && !visibleIds.length ? (
             <Hint>{query.trim() ? "没有匹配的字段" : "此表没有可单独配置的字段。"}</Hint>
           ) : source.supports_drilldown ? (
-            <div className="flex flex-col gap-2">
+            <div className="flex flex-col gap-3 @min-[21rem]/source:gap-2">
               {visible.map((col) => (
-                <div key={col.name} className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="min-w-0 flex-1 basis-20 text-sm wrap-anywhere">{col.title}</span>
-                  <Magpie.Segmented
-                    aria-label={col.title}
-                    options={col.structural ? STRUCTURAL_LEVELS : FIELD_LEVELS}
-                    value={levelOf(col)}
-                    onValueChange={(level) => grant([col], level)}
-                  />
-                </div>
+                <ChoiceLine
+                  key={col.name}
+                  layout="adaptive"
+                  label={col.title}
+                  options={col.structural ? STRUCTURAL_LEVELS : FIELD_LEVELS}
+                  value={levelOf(col)}
+                  onChange={(level) => grant([col], level)}
+                />
               ))}
             </div>
           ) : (
@@ -479,6 +483,7 @@ function SourceRuleRow({
                   checked={fields.analysis.has(col.name)}
                   id={`${fieldPrefix}-col-${source.id}-${col.name}`}
                   key={col.name}
+                  className="pointer-coarse:min-h-8 [&>label]:flex-1"
                   label={<span className="wrap-anywhere">{col.title}</span>}
                   onCheckedChange={(checked) => grant([col], checked ? "analysis" : "none")}
                 />

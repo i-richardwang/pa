@@ -11,6 +11,7 @@ import type { DrilldownPage } from "@pa/server/console-protocol";
 import { type CrystalDrillCell, LoadingMark, RecordConditions, recordLabel } from "@pa/result-view";
 import { ChevronLeftIcon, ChevronRightIcon, Columns3Icon } from "lucide-react";
 import { type ReactElement, type RefObject, useEffect, useRef, useState } from "react";
+import { matches } from "#/shared/catalog";
 import { cn } from "#/lib/cn";
 import { fetchDrilldownRecords } from "#/queries";
 import {
@@ -77,11 +78,15 @@ export function RecordsSheet({
   return (
     <Sheet onOpenChange={(open) => !open && onClose()} open={target != null}>
       <SheetPopup className="sm:max-w-3xl" side="right">
-        <SheetHeader>
-          <SheetTitle>
-            {target && recordLabel(columnDrilldown(target.payload, target.cell.measure))}
-          </SheetTitle>
-          <SheetDescription>{target ? drillContextLabel(target) : null}</SheetDescription>
+        <SheetHeader className="max-sm:px-4">
+          <div className="flex flex-wrap items-baseline gap-x-2 pr-8">
+            <SheetTitle className="pe-0">
+              {target && recordLabel(columnDrilldown(target.payload, target.cell.measure))}
+            </SheetTitle>
+            <SheetDescription className="wrap-anywhere tabular-nums">
+              {target ? drillContextLabel(target) : null}
+            </SheetDescription>
+          </div>
           {target?.payload.run_facts && (
             <RecordConditions payload={target.payload} measure={target.cell.measure} />
           )}
@@ -108,7 +113,13 @@ function RecordsBody({
   inline = false,
   fetchRecords = fetchDrilldownRecords,
 }: RecordsViewProps): ReactElement {
-  const [page, setPage] = useState<DrilldownPage | null>(null);
+  // The count and sort arrow describe the rows on screen, even during the next request.
+  const [result, setResult] = useState<{
+    page: DrilldownPage;
+    term: string;
+    sort: SortState<string>;
+  } | null>(null);
+  const page = result?.page;
   const [loading, setLoading] = useState(true);
   const [fetchError, setFetchError] = useState<unknown>(null);
   const [attempt, setAttempt] = useState(0);
@@ -150,12 +161,12 @@ function RecordsBody({
     ).then(
       (nextPage) => {
         if (seqRef.current !== seq || controller.signal.aborted) return;
-        setPage(nextPage);
+        setResult({ page: nextPage, term, sort });
         setLoading(false);
       },
       (reason: unknown) => {
         if (seqRef.current !== seq || controller.signal.aborted) return;
-        setPage(null);
+        setResult(null);
         setFetchError(reason);
         setLoading(false);
       },
@@ -176,7 +187,10 @@ function RecordsBody({
   const columns = page?.columns ?? [];
   const chosen = columns.filter((c) => (selected ? selected.has(c.key) : c.recommended));
   const visible = chosen.length ? chosen : columns;
-  const padding = inline ? "px-3 @xs/exhibit:px-4" : "px-6";
+  const padding = inline ? "px-3 @xs/exhibit:px-4" : "px-4 sm:px-6";
+  const updating = loading || search.trim() !== term;
+  const changingQuery =
+    result && (result.term !== search.trim() || result.term !== term || result.sort !== sort);
 
   function selectFields(next: Set<string> | null) {
     if (
@@ -214,7 +228,7 @@ function RecordsBody({
         </div>
       )}
       <div
-        className={cn("flex min-h-0 flex-col gap-3 pt-1", !inline && "flex-1", padding)}
+        className={cn("flex min-h-0 flex-col gap-2 pt-1", !inline && "flex-1", padding)}
         data-slot={inline ? undefined : "sheet-panel"}
       >
         <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-2">
@@ -223,7 +237,9 @@ function RecordsBody({
             <div className="min-w-0 max-w-60 flex-auto">
               <SearchInput
                 ref={searchInput}
-                placeholder="搜索"
+                placeholder="搜索明细"
+                aria-description="搜索所有已授权字段的值，包括未显示的列"
+                searching={updating && !!page && result?.term !== search.trim()}
                 aria-label="搜索明细"
                 onValueChange={(value) => setSearch(value.slice(0, 100))}
                 value={search}
@@ -239,7 +255,7 @@ function RecordsBody({
         ) : !page ? (
           <LoadingMark className="py-16" />
         ) : page.rows.length === 0 ? (
-          term ? (
+          result.term ? (
             <EmptyPanel
               action={
                 <Button
@@ -252,7 +268,7 @@ function RecordsBody({
                   清空搜索
                 </Button>
               }
-              text={`没有匹配「${term}」的记录`}
+              text={`没有匹配「${result.term}」的记录`}
             />
           ) : (
             <EmptyPanel text="这个数字没有可查看的记录" />
@@ -261,19 +277,25 @@ function RecordsBody({
           <RecordsTable
             columns={visible}
             inline={inline}
-            busy={loading}
+            busy={updating}
             scroller={scroller}
             onSort={(next) => {
               setOffset(0);
               setSort(next);
             }}
             page={page}
-            sort={sort}
+            sort={result.sort}
           />
         )}
       </div>
       {page && !fetchError ? (
-        <RecordsFooter padding={padding} searched={!!term} onOffset={setOffset} page={page} />
+        <RecordsFooter
+          padding={padding}
+          searched={!!result.term}
+          updating={updating}
+          onOffset={changingQuery ? undefined : setOffset}
+          page={page}
+        />
       ) : null}
     </>
   );
@@ -289,46 +311,73 @@ function FieldPicker({
   onChange: (fields: Set<string> | null) => void;
 }) {
   const selected = new Set(visible.map((c) => c.key));
+  const [query, setQuery] = useState("");
+  const filtered = columns.filter((column) => matches(query, column.title));
   return (
-    <Popover>
+    <Popover
+      onOpenChange={(open) => {
+        if (open) setQuery("");
+      }}
+    >
       <PopoverTrigger render={<Button variant="tertiary" size="xs" />}>
         <Columns3Icon aria-hidden="true" className="size-3.5" />
         调整字段
       </PopoverTrigger>
-      <PopoverPopup align="end" aria-label="显示字段" className="w-60 space-y-2 p-3">
+      <PopoverPopup
+        align="end"
+        aria-label="显示字段"
+        className="flex w-64 flex-col gap-2 overflow-hidden p-3"
+      >
         <div className="flex items-center justify-between">
-          <span className="text-secondary text-xs">显示字段</span>
+          <span className="text-secondary text-xs">
+            显示字段 · {visible.length} / {columns.length}
+          </span>
           <Button size="xs" variant="tertiary" onClick={() => onChange(null)}>
             恢复默认
           </Button>
         </div>
-        <div className="flex max-h-[min(50dvh,20rem)] flex-col gap-2 overflow-y-auto text-sm">
-          {columns.map(({ key, title }) => (
-            <CheckboxField
-              key={key}
-              label={title}
-              checked={selected.has(key)}
-              disabled={selected.size === 1 && selected.has(key)}
-              onCheckedChange={(checked) => {
-                const next = new Set(selected);
-                if (checked) next.add(key);
-                else next.delete(key);
-                onChange(next);
-              }}
-            />
-          ))}
-        </div>
+        {columns.length > 10 && (
+          <SearchInput
+            aria-label="搜索可显示的字段"
+            placeholder="搜索字段"
+            value={query}
+            onValueChange={setQuery}
+          />
+        )}
+        <ScrollArea
+          scrollFade
+          className={cn(
+            "-mx-1 w-auto max-h-[min(45dvh,18rem)]",
+            columns.length > 10 ? "h-[min(45dvh,18rem)]" : "h-auto",
+          )}
+        >
+          <div className="flex flex-col text-caption px-1 py-0.5">
+            {!filtered.length && (
+              <p className="py-4 text-center text-secondary" role="status">
+                没有匹配的字段
+              </p>
+            )}
+            {filtered.map(({ key, title }) => (
+              <CheckboxField
+                className="min-h-8 pointer-coarse:min-h-10 [&>label]:flex-1 [&>label]:py-1.5 pointer-coarse:[&>label]:py-2.5 [&>label]:wrap-anywhere"
+                key={key}
+                label={title}
+                checked={selected.has(key)}
+                disabled={selected.size === 1 && selected.has(key)}
+                onCheckedChange={(checked) => {
+                  const next = new Set(selected);
+                  if (checked) next.add(key);
+                  else next.delete(key);
+                  onChange(next);
+                }}
+              />
+            ))}
+          </div>
+        </ScrollArea>
       </PopoverPopup>
     </Popover>
   );
 }
-
-/** A pinned header leaves its row's own border behind. */
-const HEAD_LINE =
-  "relative after:absolute after:inset-x-0 after:bottom-0 after:border-gray-weaker after:border-b";
-/** The first column names the person, so it stays in view; a hairline shows others pass under it. */
-const PINNED_COLUMN =
-  "first:sticky first:left-0 first:bg-surface-primary first:before:absolute first:before:inset-y-0 first:before:right-0 first:before:border-gray-weaker in-data-overflow-x-start:first:before:border-r";
 
 function RecordsTable({
   page,
@@ -350,9 +399,8 @@ function RecordsTable({
   return (
     <ScrollArea
       aria-busy={busy}
-      // The pinned parts need this scroller, not the table's own.
       className={cn(
-        "[&_[data-slot=table-container]]:overflow-visible",
+        "pa-frozen-table",
         inline && "h-auto max-h-[min(20rem,45dvh)]",
         busy && "opacity-60",
       )}
@@ -360,16 +408,11 @@ function RecordsTable({
       ref={scroller}
     >
       <Table>
-        <TableHeader className="sticky top-0 z-10 bg-surface-primary">
+        <TableHeader>
           <TableRow>
             {columns.map((column) => (
               <SortableHead
-                className={cn(
-                  PINNED_COLUMN,
-                  HEAD_LINE,
-                  "first:z-10",
-                  column.scalar === "number" && "[&_button]:justify-end",
-                )}
+                className={cn(column.scalar === "number" && "[&_button]:justify-end")}
                 k={column.key}
                 key={column.key}
                 label={column.title}
@@ -386,11 +429,7 @@ function RecordsTable({
             <TableRow className="hover:bg-transparent" key={page.offset + position}>
               {columns.map((column) => (
                 <TableCell
-                  className={cn(
-                    PINNED_COLUMN,
-                    "py-2.5 tabular-nums",
-                    column.scalar === "number" && "text-right",
-                  )}
+                  className={cn("py-2.5 tabular-nums", column.scalar === "number" && "text-right")}
                   key={column.key}
                 >
                   {display(row[column.key])}
@@ -411,13 +450,15 @@ function RecordsTable({
 function RecordsFooter({
   padding,
   searched,
+  updating,
   page,
   onOffset,
 }: {
   page: DrilldownPage;
   padding: string;
   searched: boolean;
-  onOffset: (offset: number) => void;
+  updating: boolean;
+  onOffset?: (offset: number) => void;
 }): ReactElement {
   const pages = Math.max(Math.ceil(page.total_matched / page.limit), 1);
   const current = Math.floor(page.offset / page.limit) + 1;
@@ -429,27 +470,40 @@ function RecordsFooter({
   function jump(field: HTMLInputElement): void {
     const asked = Math.min(Math.max(Math.trunc(Number(field.value)) || current, 1), pages);
     field.value = String(asked);
-    if (asked !== current) onOffset((asked - 1) * page.limit);
+    if (asked !== current) onOffset?.((asked - 1) * page.limit);
   }
 
   return (
     <footer
       className={cn(
-        "flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-2 border-trans-10 border-t-0.5 py-2 text-secondary text-xs tabular-nums",
+        "flex min-h-13 pointer-coarse:min-h-14 shrink-0 items-center justify-between gap-2 border-trans-10 border-t-0.5 py-2 text-secondary text-xs tabular-nums",
         padding,
       )}
     >
-      <span title={page.publication_version}>
-        {searched && `匹配 ${page.total_matched.toLocaleString("zh-CN")} / `}共{" "}
-        {page.total_records.toLocaleString("zh-CN")} 条
+      <span role="status" className="min-w-0 text-pretty" title={page.publication_version}>
+        {updating ? (
+          "正在更新…"
+        ) : (
+          <>
+            {searched && (
+              <>
+                <span className="inline-block">
+                  匹配 {page.total_matched.toLocaleString("zh-CN")} 条
+                </span>{" "}
+              </>
+            )}
+            <span className="inline-block">共 {page.total_records.toLocaleString("zh-CN")} 条</span>
+          </>
+        )}
       </span>
       {pages > 1 ? (
-        <div className="-mr-2 flex items-center gap-1">
+        <div className="-mr-2 flex shrink-0 items-center gap-1">
           <Button
             aria-label="上一页"
             disabled={page.offset === 0}
-            onClick={() => onOffset(Math.max(0, page.offset - page.limit))}
-            size="icon"
+            unavailable={!onOffset}
+            onClick={() => onOffset?.(Math.max(0, page.offset - page.limit))}
+            size="icon-sm"
             variant="tertiary"
           >
             <ChevronLeftIcon aria-hidden="true" />
@@ -468,6 +522,7 @@ function RecordsFooter({
               defaultValue={current}
               inputMode="numeric"
               name="page"
+              readOnly={!onOffset}
               onBlur={(event) => jump(event.currentTarget as HTMLInputElement)}
               ref={number}
               size="sm"
@@ -477,8 +532,9 @@ function RecordsFooter({
           <Button
             aria-label="下一页"
             disabled={!page.has_more}
-            onClick={() => onOffset(page.offset + page.limit)}
-            size="icon"
+            unavailable={!onOffset}
+            onClick={() => onOffset?.(page.offset + page.limit)}
+            size="icon-sm"
             variant="tertiary"
           >
             <ChevronRightIcon aria-hidden="true" />

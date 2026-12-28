@@ -126,3 +126,28 @@
 [data-frame="rows"] .cromma-row:has([aria-busy="true"]) {
   background: var(--color-trough);
 }
+
+/* A series of short choices changes layout together, regardless of option count. */
+[data-choice-layout="adaptive"] {
+  @container (width >= 21rem) {
+    grid-template-columns: minmax(0, 1fr) 13.5rem;
+    column-gap: 8px;
+    align-items: center;
+    & > :nth-child(n+3) { grid-column: 1 / -1; }
+  }
+
+  & > .cromma-field-label {
+    overflow-wrap: anywhere;
+    color: var(--color-ink);
+    font-weight: inherit;
+  }
+
+  & > .cromma-segmented-block {
+    --cromma-track-item-pad: 6px;
+  }
+}
+
+/* Expanding rows must not recenter a dialog underneath the pointer. */
+.cromma-dialog:has([data-expandable-list]) {
+  height: 36rem;
+}

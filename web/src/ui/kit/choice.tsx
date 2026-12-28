@@ -44,19 +44,21 @@ export function ChoiceCards<T extends string>({
 export function ChoiceLine<T extends string>({
   label,
   hint,
+  layout = "stack",
   value,
   options,
   onChange,
 }: {
   label: string;
   hint?: string | null;
+  layout?: "stack" | "adaptive";
   value: T;
   options: readonly (ChoiceOption<T> & { icon?: ReactNode })[];
   onChange: (value: T) => void;
 }): ReactElement {
   return (
     // Base Field would give every segment its group’s name, hiding the individual options.
-    <div className="cromma-field">
+    <div className="cromma-field" data-choice-layout={layout}>
       <span aria-hidden="true" className="cromma-field-label">
         {label}
       </span>

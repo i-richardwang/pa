@@ -268,6 +268,46 @@ describe("RecordsSheet 实名明细不进入 TanStack Query 缓存", () => {
     expect((view.getByLabelText("跳至页码") as HTMLInputElement).value).toBe("2");
   });
 
+  test("搜索和排序等待响应时不把旧计数、旧行当成新结果，不能翻到旧查询的下一页", async () => {
+    const pending: Array<(value: DrilldownPage) => void> = [];
+    const requests: exploreQueries.InspectRecordsInput[] = [];
+    const view = rtl.render(
+      <RecordsSheet
+        fetchRecords={async (input) => {
+          requests.push(input);
+          if (requests.length === 1) return pageOne;
+          return new Promise((resolve) => pending.push(resolve));
+        }}
+        onClose={() => undefined}
+        target={{ payload: samplePayload, cell: { measure: "active_headcount", row: 0 } }}
+      />,
+    );
+    await view.findByText("张明");
+    const sort = view.getByRole("button", { name: "员工姓名" });
+    rtl.fireEvent.click(sort);
+    expect(sort.closest("th")?.getAttribute("aria-sort")).toBeNull();
+    expect(view.getByText("正在更新…")).toBeTruthy();
+    rtl.fireEvent.click(view.getByRole("button", { name: "下一页" }));
+    expect(requests).toHaveLength(2);
+    await rtl.act(async () => pending.shift()?.(pageOne));
+    expect(sort.closest("th")?.getAttribute("aria-sort")).toBe("ascending");
+
+    const input = view.getByRole("searchbox", { name: "搜索明细" });
+    input.focus();
+    rtl.fireEvent.change(input, { target: { value: "李" } });
+    await rtl.waitFor(() => expect(requests[2]?.search).toBe("李"));
+    expect(view.getByText("正在更新…")).toBeTruthy();
+    expect(view.queryByText(/匹配 75/)).toBeNull();
+    expect(view.getByText("张明")).toBeTruthy();
+    await rtl.act(async () =>
+      pending.shift()?.({ ...pageOne, rows: pageTwo.rows, total_matched: 1, has_more: false }),
+    );
+    expect(view.getByText("匹配 1 条")).toBeTruthy();
+    expect(view.getByText("共 75 条")).toBeTruthy();
+    expect(view.queryByText("张明")).toBeNull();
+    expect(document.activeElement).toBe(input);
+  });
+
   test("同行切换指标立即清空实名行，分母和多期记录单独说明", async () => {
     let finish: (page: DrilldownPage) => void = () => {};
     const fetchRecords: typeof exploreQueries.fetchDrilldownRecords = async ({ measure }) =>
