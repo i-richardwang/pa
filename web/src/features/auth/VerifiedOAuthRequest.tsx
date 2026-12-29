@@ -1,4 +1,4 @@
-import { LoadingMark } from "@pa/result-view";
+import { ProgressNote } from "@pa/result-view";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactElement, useEffect, useMemo, useState } from "react";
 import { publicOAuthClientQueryOptions } from "#/queries";
@@ -67,11 +67,7 @@ export function VerifiedOAuthRequest({
       ? clientQuery.data
       : null;
   if (rawSearch === undefined || (parsed.isSigned && clientQuery.isPending)) {
-    return (
-      <AuthFrame title="正在验证授权请求…">
-        <LoadingMark className="mt-8" decorative />
-      </AuthFrame>
-    );
+    return <AuthFrame title={<ProgressNote>正在验证授权请求</ProgressNote>} />;
   }
   if (clientQuery.isError && mayPass(clientQuery.error)) {
     return (

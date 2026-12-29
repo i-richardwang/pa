@@ -2975,11 +2975,12 @@ async function verifyConsent(page, base) {
 
 async function verifyClientConsent(page, base, signIn) {
   const redirect = `${base}/callback`;
+  const clientName = signIn ? "AcceptanceClientWithALongUnbrokenName" : "Acceptance client";
   const registration = await fetch(`${base}/api/auth/oauth2/register`, {
     method: "POST",
     headers: { "Content-Type": "application/json", Origin: base },
     body: JSON.stringify({
-      client_name: "Acceptance client",
+      client_name: clientName,
       scope: "mcp",
       redirect_uris: [redirect],
       token_endpoint_auth_method: "none",
@@ -3004,11 +3005,16 @@ async function verifyClientConsent(page, base, signIn) {
   assert.equal(new URL(location, base).pathname, signIn ? "/login" : "/consent");
   await page.goto(location);
   if (signIn) {
-    await page.getByText(/登录后继续授权给.*Acceptance client/).waitFor();
+    await page.getByText(`登录后继续授权给「${clientName}」`).waitFor();
     await signIn();
     await page.waitForURL(/\/consent\?/);
   }
-  await page.getByRole("heading", { name: /Acceptance client/ }).waitFor();
+  const heading = page.getByRole("heading", { name: new RegExp(clientName) });
+  await heading.waitFor();
+  assert.ok(
+    await heading.evaluate((node) => node.scrollWidth <= node.clientWidth),
+    "应用名称超出授权页",
+  );
   await page.getByText("请求详情", { exact: true }).click();
   await page.getByText(client.client_id).first().waitFor();
   await page.getByText(redirect).first().waitFor();
@@ -5855,7 +5861,8 @@ async function verifyWorkEmail(newPage, env, dir) {
     await admin.goto("/admin/users");
     await signIn(admin, adminEmail);
     await admin.waitForURL(/\/admin\/users/);
-    await button(admin, "新建成员").waitFor();
+    // Let the initial member query finish before making the next request renew the session.
+    await admin.getByRole("row").filter({ hasText: adminEmail }).waitFor();
     // Age just the temporary fixture's first session past its daily renewal interval.
     const authDb = new DatabaseSync(join(otpEnv.PA_SERVER_DATA_DIR, "auth.db"));
     try {

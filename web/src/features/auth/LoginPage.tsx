@@ -4,6 +4,7 @@ import {
   EMAIL_OTP_TTL_SECONDS,
   type SessionInfo,
 } from "@pa/server/console-protocol";
+import { ProgressNote } from "@pa/result-view";
 import { useQueryClient } from "@tanstack/react-query";
 import { type ReactElement, useEffect, useId, useRef, useState } from "react";
 import { parseAppErrorPayload } from "#/lib/errors";
@@ -229,8 +230,8 @@ function LoginForm({
               </Button>
             </div>
             <p className="mt-1 text-secondary text-xs leading-5" id={instructionsId}>
-              已开通的邮箱会收到 {EMAIL_OTP_LENGTH} 位验证码，{EMAIL_OTP_TTL_SECONDS / 60}{" "}
-              分钟内有效。输入完整后自动登录。
+              最新验证码 {EMAIL_OTP_TTL_SECONDS / 60} 分钟内有效，
+              <span className="inline-block">输入 {EMAIL_OTP_LENGTH} 位后自动登录。</span>
             </p>
             <Field
               className="pa-login-field mt-5"
@@ -239,7 +240,7 @@ function LoginForm({
               error={error?.field === "otp" ? <span role="alert">{error.message}</span> : undefined}
             >
               <Input
-                aria-describedby={description ?? instructionsId}
+                aria-describedby={description ? `${instructionsId} ${description}` : instructionsId}
                 autoComplete="one-time-code"
                 className="tabular-nums [&_input]:text-center [&_input]:text-lg [&_input]:tracking-[0.45em]"
                 inputMode="numeric"
@@ -298,12 +299,8 @@ function LoginForm({
             />
           </Field>
         )}
-        <div className="flex min-h-7 items-center py-1">
-          {pending === "otp" && (
-            <span role="status" className="text-secondary text-xs">
-              正在登录…
-            </span>
-          )}
+        <div className="flex min-h-7 items-center py-1 text-xs">
+          {pending === "otp" && <ProgressNote>正在登录</ProgressNote>}
           {error && !error.field ? (
             <p className="text-negative text-xs leading-5" id={errorId} role="alert">
               {error.message}
@@ -312,19 +309,22 @@ function LoginForm({
         </div>
         {resendAt ? (
           <>
-            {code.length === EMAIL_OTP_LENGTH && !pending && (
-              <Button className="mb-2 w-full" type="submit" variant="primary">
-                重试登录
-              </Button>
-            )}
-            <ResendButton
-              key={resendAt}
-              until={resendAt}
-              pending={pending}
-              onResend={() => void submit("send")}
-            />
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <ResendButton
+                key={resendAt}
+                until={resendAt}
+                pending={pending}
+                onResend={() => void submit("send")}
+              />
+              {code.length === EMAIL_OTP_LENGTH && !pending && (
+                <Button type="submit" variant="primary">
+                  重试登录
+                </Button>
+              )}
+            </div>
             <p className="mt-4 text-secondary text-xs leading-5">
-              请使用最新发出的验证码。没收到？请检查垃圾邮件，或联系管理员确认已开通。
+              已开通的邮箱会收到验证码。
+              <span className="inline-block">若未收到，请检查垃圾邮件或联系管理员。</span>
             </p>
           </>
         ) : (
@@ -361,7 +361,8 @@ function ResendButton({
   }, [now, until]);
   return (
     <Button
-      className="w-full tabular-nums"
+      className="-ml-2 tabular-nums"
+      variant="tertiary"
       disabled={seconds > 0 || pending === "otp"}
       loading={pending === "send"}
       onClick={onResend}

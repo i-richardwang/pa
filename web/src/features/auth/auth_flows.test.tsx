@@ -345,6 +345,8 @@ describe("Auth / Consent / Account / API Keys 交互", () => {
     rtl.fireEvent.submit(code.form!);
     expect(calls.slice(1)).toEqual([["/api/auth/sign-in/email-otp", { email, otp: "012345" }]]);
     expect(navigated).toEqual([]);
+    expect(view.getByRole("status").textContent).toBe("正在登录");
+    expect(document.activeElement).toBe(code);
     verified.resolve(Response.json({ user: { id: "new" } }));
     await rtl.waitFor(() => expect(navigated).toEqual([target]));
     expect(code.readOnly).toBe(true);
@@ -397,6 +399,8 @@ describe("Auth / Consent / Account / API Keys 交互", () => {
     for (const failure of [/请检查网络连接后重试/, /服务暂时不可用/, /请求次数过多/]) {
       await view.findByText(failure);
       expect(code.value).toBe("012345");
+      expect(document.activeElement).toBe(code);
+      expect(view.queryByRole("status")).toBeNull();
       rtl.fireEvent.click(view.getByRole("button", { name: "重试登录" }));
     }
     await rtl.waitFor(() => expect(navigated).toEqual(["/boards"]));
