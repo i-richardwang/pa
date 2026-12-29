@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test } from "bun:test";
 import type { QuantityKind } from "@pa/kernel/protocol";
 import { BarChart, LineChart } from "echarts/charts";
 import { GridComponent, MarkPointComponent, TooltipComponent } from "echarts/components";

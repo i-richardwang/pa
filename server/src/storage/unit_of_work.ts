@@ -1,4 +1,4 @@
-import { type SqliteDatabase, transaction } from "./sqlite.ts";
+import { type SqliteDatabase, type SyncWrite, transaction } from "./sqlite.ts";
 
 /**
  * Commits related writes together. What was cached from rows a failed write had already changed is
@@ -15,9 +15,9 @@ export class UnitOfWork {
     this.rollbacks.push(invalidate);
   }
 
-  atomic<T>(write: () => T): T {
+  atomic<F extends () => unknown, T = ReturnType<F>>(write: SyncWrite<F, T>): T {
     try {
-      return transaction(this.db, write);
+      return transaction<F, T>(this.db, write);
     } catch (error) {
       for (const invalidate of this.rollbacks) invalidate();
       throw error;

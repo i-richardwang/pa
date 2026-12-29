@@ -5,7 +5,7 @@ import { once } from "node:events";
 import { unlink } from "node:fs/promises";
 import { createServer } from "node:http";
 import { join, resolve } from "node:path";
-import { test } from "node:test";
+import { test } from "bun:test";
 import { z } from "zod";
 import type { AgentModelProvider } from "../src/agent/index.ts";
 import { createLoginMailer } from "../src/core/login_mail.ts";
@@ -464,8 +464,7 @@ test("protocol handlers enforce origin, CORS, methods, body limits and security 
     assert.equal((await fetch(`${base}/api/agent/turns`, { method: "PUT" })).status, 405);
 
     const oversized = await post(base, "/api/agent/turns", "x".repeat(REQUEST_BODY_LIMIT + 1));
-    assert.equal(oversized.status, 413);
-    assert.equal((await oversized.json()).error.code, "LIMIT_EXCEEDED");
+    assert.equal((await json(oversized, 413)).error.code, "LIMIT_EXCEEDED");
 
     // Without accounts there is no OAuth metadata, and no auth endpoints.
     assert.equal((await fetch(`${base}/.well-known/oauth-protected-resource/mcp`)).status, 404);
@@ -475,9 +474,8 @@ test("protocol handlers enforce origin, CORS, methods, body limits and security 
 test("/api/agent/turns answers 503 without a configured model and streams SSE with one", async () => {
   await fixture({ secure: false }, async ({ base }) => {
     const unavailable = await startTurn(base, { message: "现在有多少人？" });
-    assert.equal(unavailable.status, 503);
     assert.equal(unavailable.headers.get("cache-control"), "no-store");
-    const body = await unavailable.json();
+    const body = await json(unavailable, 503);
     assert.equal(body.error.code, "SERVICE_UNAVAILABLE");
     assert.match(body.error.message, /未配置内置智能体模型/);
   });
@@ -491,8 +489,7 @@ test("/api/agent/turns answers 503 without a configured model and streams SSE wi
     const wrongType = await post(base, "/api/agent/turns", "message=hi", {
       "Content-Type": "text/plain",
     });
-    assert.equal(wrongType.status, 415);
-    assert.equal((await wrongType.json()).error.code, "VALIDATION_ERROR");
+    assert.equal((await json(wrongType, 415)).error.code, "VALIDATION_ERROR");
 
     const started = await json(await startTurn(base, { message: "Org A 现在有多少人？" }));
     const stream = await followTurn(base, started.turn_id);

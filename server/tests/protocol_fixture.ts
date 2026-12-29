@@ -30,6 +30,7 @@ export function protocolFixture(
     config,
     db,
     kernel,
+    lifecycle: kernel.lifecycle,
     boards: new KernelBoardService({ db, kernel }),
     terms: services.terms,
     exports,

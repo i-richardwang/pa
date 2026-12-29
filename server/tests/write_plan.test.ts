@@ -1,5 +1,5 @@
 import { strict as assert } from "node:assert";
-import { test } from "node:test";
+import { test } from "bun:test";
 import { boardWrite, manageBoard } from "../src/kernel/board_actions.ts";
 import { KernelBoardService } from "../src/kernel/boards.ts";
 import { KernelRequestError } from "../src/kernel/errors.ts";
@@ -363,7 +363,7 @@ test("a write its caller may not make, or did not review, stores nothing", () =>
 
 test("rewording a plan touches its words alone, and only a plan nobody touched is stored", async () => {
   const stored: unknown[] = [];
-  const db = await openSqlite(":memory:");
+  const db = openSqlite(":memory:");
   const work = new UnitOfWork(db);
   const board = { revision: 3 };
   const base = { action: "create", tiles: [{ markdown: "说明" }] };

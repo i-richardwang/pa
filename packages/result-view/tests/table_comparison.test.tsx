@@ -1,5 +1,6 @@
-import { afterEach, expect, test } from "bun:test";
-import { cleanup, render } from "./_dom.ts";
+// @vitest-environment happy-dom
+import { expect, test } from "bun:test";
+import { render } from "./_dom.ts";
 import type { QueryComparison, QueryComparisonDelta } from "@pa/kernel/protocol";
 import {
   asChart,
@@ -18,8 +19,6 @@ import {
 } from "./_card.ts";
 import { ReadingCard } from "../src/components/ReadingCard.tsx";
 import { CrystalBoxCard } from "../src/components/CrystalBoxCard.tsx";
-
-afterEach(cleanup);
 
 const count: QueryComparisonDelta = {
   key_values: { org_name: "Org A" },

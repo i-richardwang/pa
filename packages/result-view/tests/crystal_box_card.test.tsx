@@ -1,4 +1,5 @@
-import { afterEach, expect, test } from "bun:test";
+// @vitest-environment happy-dom
+import { expect, test } from "bun:test";
 import { act, cleanup, fireEvent, render, renderHtml } from "./_dom.ts";
 import type {
   BaselineComparison,
@@ -59,8 +60,6 @@ import {
   step,
   use,
 } from "./_reading.ts";
-
-afterEach(cleanup);
 
 test("官方认证的结果不加标记，只有派生与探索草稿才在标题旁说明；版本号不上屏", () => {
   const mark = (payload: CrystalBoxPayload) => {

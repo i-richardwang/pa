@@ -240,20 +240,23 @@ function Catalog({ state, onState, onOpen }: CatalogProps): ReactElement {
   );
 }
 
-/** The catalog beside whatever is on screen; opening something from it closes it. */
+export type PickerStatus = "closed" | "open" | "opening-card";
+
 export function MetricPicker({
-  open,
-  onOpenChange,
+  status,
+  onStatus,
   onOpen,
   ...catalog
 }: CatalogProps & {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
+  status: PickerStatus;
+  onStatus: (status: PickerStatus) => void;
 }): ReactElement {
   return (
     <Sheet
-      onOpenChange={onOpenChange}
-      open={open}
+      open={status === "open"}
+      onOpenChange={(open) => onStatus(open ? "open" : "closed")}
+      onClosed={() => onStatus("closed")}
+      finalFocus={status === "opening-card" ? false : undefined}
       compact
       header={
         <SheetHeader className="px-4 pb-3">
@@ -264,7 +267,7 @@ export function MetricPicker({
       <Catalog
         {...catalog}
         onOpen={(target) => {
-          onOpenChange(false);
+          onStatus("opening-card");
           onOpen(target);
         }}
       />

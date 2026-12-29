@@ -2,7 +2,7 @@ import { hasDrilldown } from "@pa/kernel/protocol";
 import { strict as assert } from "node:assert";
 import { rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { test } from "node:test";
+import { test } from "bun:test";
 import { DuckDBInstance } from "@duckdb/node-api";
 import { activeGroupBy, type KernelRow } from "@pa/kernel";
 import { AgentSessionStore } from "../src/agent/store.ts";

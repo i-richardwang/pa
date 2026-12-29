@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { after, test } from "node:test";
+import { afterAll, test } from "bun:test";
 import { alignComparison, quantitiesCompatible } from "../src/protocol/comparison.ts";
 import { compileHybridUnit } from "../src/engine/hybrid.ts";
 import { compileMetricRevision } from "../src/engine/metric_revision.ts";
@@ -20,7 +20,7 @@ import type { ViewSpec } from "../src/protocol/view_spec.ts";
 import { buildFixture, VIEWERS } from "./fixture.ts";
 
 const fx = await buildFixture();
-after(() => fx.cleanup());
+afterAll(() => fx.cleanup());
 const env = {
   registry: new UnitRegistry(),
   catalog: fx.catalog,

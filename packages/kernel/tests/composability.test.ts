@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { after, describe, test } from "node:test";
+import { afterAll, describe, test } from "bun:test";
 import { compileHybridUnit, formatHybridUnit } from "../src/engine/hybrid.ts";
 import { defineCatalog } from "../src/engine/catalog.ts";
 import { executeUnit, verifyAssertions, verifyInvariants } from "../src/engine/executor.ts";
@@ -13,7 +13,7 @@ import type { ClockSpec } from "../src/protocol/clock.ts";
 import { buildFixture, plain, VIEWERS } from "./fixture.ts";
 
 const fx = await buildFixture();
-after(() => fx.cleanup());
+afterAll(() => fx.cleanup());
 const NOV: ClockSpec = { kind: "point", at: "2026-11" };
 
 const errorCodes = (fn: () => unknown) => {

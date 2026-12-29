@@ -1,10 +1,11 @@
+// @vitest-environment happy-dom
 import { afterAll, afterEach, beforeAll, describe, expect, mock, test } from "bun:test";
+import * as rtl from "../../../tests/query_dom";
 import { resolve } from "node:path";
 import type { CrystalBoxPayload } from "@pa/kernel/protocol";
 import type { DrilldownPage, RecordCell } from "@pa/server/console-protocol";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { UNTOLD } from "../../../tests/definitions";
-import { installHappyDom } from "../../../tests/happy_dom";
 import { AppClientError } from "#/lib/errors";
 import { queryKeys } from "#/queries";
 import type { BriefHost } from "./brief_host";
@@ -100,8 +101,6 @@ const recordPage: DrilldownPage = {
 describe("ExhibitCard 只读简报", () => {
   const exploreFnPath = resolve(import.meta.dir, "../../functions/analysis.ts");
   let originalExploreExports: Record<string, unknown>;
-  let teardown: () => Promise<void>;
-  let rtl: typeof import("@testing-library/react/pure");
   let ExhibitCard: typeof import("./ExhibitCard").ExhibitCard;
   const inspectRecords = mock(
     async (_request: { data: unknown; signal: AbortSignal }) => recordPage,
@@ -118,20 +117,16 @@ describe("ExhibitCard 只读简报", () => {
       inspectRecordsFn: inspectRecords,
     }));
 
-    teardown = installHappyDom();
-    rtl = await import("@testing-library/react/pure");
     ({ ExhibitCard } = await import("./ExhibitCard"));
   });
 
   afterEach(() => {
-    rtl.cleanup();
     inspectRecords.mockClear();
     fetchCard = async () => ({ payload: CARD_PAYLOAD, stale: false });
   });
 
-  afterAll(async () => {
+  afterAll(() => {
     mock.module(exploreFnPath, () => originalExploreExports);
-    await teardown();
   });
 
   test("嵌入和放大都只读取当次结果，调整才交给探索", async () => {

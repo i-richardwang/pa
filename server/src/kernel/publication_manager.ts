@@ -11,6 +11,7 @@ import {
   type EffectiveAccess,
 } from "../platform/access.ts";
 import type { DirectoryReadableAccess } from "../platform/org_directory.ts";
+import type { RuntimeLifecycle } from "../platform/lifecycle.ts";
 import type { Principal } from "../platform/principal.ts";
 import { resolveInside, resolveInsideSync } from "../platform/resolve_inside.ts";
 import type { AdminCatalogSource, LiveGovernanceInfo } from "../protocol/workspace.ts";
@@ -40,16 +41,21 @@ function directoryAccessFor(access: EffectiveAccess): DirectoryReadableAccess {
 export class PublicationManager {
   private readonly options: KernelServiceOptions;
   private readonly instance: DuckDBInstance;
-  constructor(options: KernelServiceOptions, instance: DuckDBInstance) {
+  private readonly lifecycle: RuntimeLifecycle;
+  constructor(
+    options: KernelServiceOptions,
+    instance: DuckDBInstance,
+    lifecycle: RuntimeLifecycle,
+  ) {
+    this.lifecycle = lifecycle;
     this.options = options;
     this.instance = instance;
   }
   private loaded?: CachedPublication;
   /** Last `current` package that finished loading; serves synchronous governance reads. */
   private current?: KernelPackage;
-  private resolving?: Promise<KernelPackage>;
   private readonly vintages = new Map<string, CachedPublication>();
-  private readonly resolvingVintages = new Map<string, Promise<KernelPackage>>();
+  private readonly resolving = new Map<string | null, Promise<KernelPackage>>();
   private readonly identities = new WeakMap<KernelPackage, string>();
 
   private async load(
@@ -79,10 +85,7 @@ export class PublicationManager {
    * share one resolution, so a switch loads the new publication once.
    */
   snapshot(): Promise<KernelPackage> {
-    this.resolving ??= this.resolveCurrent().finally(() => {
-      this.resolving = undefined;
-    });
-    return this.resolving;
+    return this.resolve(null);
   }
 
   private async resolveCurrent(): Promise<KernelPackage> {
@@ -112,13 +115,21 @@ export class PublicationManager {
    * concurrent callers of one vintage share one resolution.
    */
   snapshotForVintage(vintage: string): Promise<KernelPackage> {
-    let resolving = this.resolvingVintages.get(vintage);
-    if (!resolving) {
-      resolving = this.resolveVintage(vintage).finally(() => {
-        this.resolvingVintages.delete(vintage);
-      });
-      this.resolvingVintages.set(vintage, resolving);
-    }
+    return this.resolve(vintage);
+  }
+
+  private resolve(vintage: string | null): Promise<KernelPackage> {
+    if (this.lifecycle.signal.aborted) return Promise.reject(this.lifecycle.signal.reason);
+    const pending = this.resolving.get(vintage);
+    if (pending) return pending;
+    const resolving = this.lifecycle.run(async () => {
+      try {
+        return await (vintage === null ? this.resolveCurrent() : this.resolveVintage(vintage));
+      } finally {
+        this.resolving.delete(vintage);
+      }
+    });
+    this.resolving.set(vintage, resolving);
     return resolving;
   }
 

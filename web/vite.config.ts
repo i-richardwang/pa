@@ -4,7 +4,19 @@ import { tanstackStart } from "@tanstack/react-start/plugin/vite";
 import viteReact from "@vitejs/plugin-react";
 import { defineConfig, loadEnv } from "vite";
 
-const nativeModules = ["@duckdb/node-api", "bun:sqlite", "node:sqlite"];
+const nativeModules = ["@duckdb/node-api", "bun:sqlite"];
+
+export const clientImportProtection = {
+  // Start replaces its default file patterns when custom rules are present.
+  files: [
+    "**/*.server.*",
+    "**/server/src/**",
+    "**/src/server.ts",
+    "**/packages/kernel/src/engine/**",
+  ],
+  excludeFiles: ["**/node_modules/**", "**/server/src/protocol/**"],
+  specifiers: [/^@pa\/server(?:$|\/(?!console-protocol$))/],
+};
 
 export default defineConfig(({ command, mode }) => {
   if (command === "serve") {
@@ -26,6 +38,10 @@ export default defineConfig(({ command, mode }) => {
       cssTarget: ["chrome123", "safari17.5", "firefox120"],
     },
     environments: {
+      ssr: {
+        // Start and the HTTP listener must share the same runtime and its migration paths.
+        build: { rolldownOptions: { external: [/^@pa\/server(?:$|\/)/] } },
+      },
       client: {
         build: {
           rolldownOptions: {
@@ -43,7 +59,7 @@ export default defineConfig(({ command, mode }) => {
                   },
                   { name: "zod", test: /node_modules[/\\]zod[/\\]/ },
                   { name: "kernel-protocol", test: /packages[/\\]kernel[/\\]/ },
-                  { name: "console-protocol", test: /server[/\\]dist[/\\]protocol[/\\]/ },
+                  { name: "console-protocol", test: /server[/\\]src[/\\]protocol[/\\]/ },
                   { name: "result-view", test: /packages[/\\]result-view[/\\]/ },
                 ],
               },
@@ -53,7 +69,6 @@ export default defineConfig(({ command, mode }) => {
       },
     },
     ssr: {
-      // The HTTP listener and Start must close the same runtime singleton.
       external: ["@pa/server", ...nativeModules],
       optimizeDeps: { exclude: nativeModules },
     },
@@ -63,11 +78,7 @@ export default defineConfig(({ command, mode }) => {
       tanstackStart({
         importProtection: {
           behavior: "error",
-          client: {
-            // The console protocol is the one server entry written for the browser.
-            specifiers: [/^@pa\/server(?:$|\/(?!console-protocol$))/],
-            files: ["**/server/src/**", "**/src/server.ts"],
-          },
+          client: clientImportProtection,
         },
       }),
       viteReact(),

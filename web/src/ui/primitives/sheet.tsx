@@ -14,6 +14,7 @@ type PanelProps = OverlayControl & {
   children: React.ReactNode;
   header: React.ReactNode;
   initialFocus?: Drawer.Popup.Props["initialFocus"];
+  finalFocus?: Drawer.Popup.Props["finalFocus"];
   compact?: boolean;
   edge?: "right" | "bottom";
   contentRef?: React.Ref<HTMLDivElement>;
@@ -58,6 +59,7 @@ function Panel({
   children,
   header,
   initialFocus,
+  finalFocus,
   contentRef,
   compact,
   edge = "right",
@@ -72,6 +74,7 @@ function Panel({
           <Drawer.Popup
             {...popup}
             initialFocus={initialFocus}
+            finalFocus={finalFocus ?? popup.finalFocus}
             className={cn(
               "cromma-overlay-card cromma-overlay-edge text-caption",
               edge === "bottom"

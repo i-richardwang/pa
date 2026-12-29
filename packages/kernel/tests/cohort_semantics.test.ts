@@ -1,6 +1,6 @@
 import { compareSql } from "./reference_check.ts";
 import assert from "node:assert/strict";
-import { after, test } from "node:test";
+import { afterAll, test } from "bun:test";
 import { DuckDBInstance } from "@duckdb/node-api";
 import { CalendarGrainSchema, TimeUnitSchema } from "../src/protocol/schema_primitives.ts";
 import { compileHybridUnit, formatHybridUnit } from "../src/engine/hybrid.ts";
@@ -28,7 +28,7 @@ import type { AnalysisUnit } from "../src/engine/ir.ts";
 import { VIEWERS } from "./fixture.ts";
 
 const instance = await DuckDBInstance.create(":memory:");
-after(() => instance.closeSync());
+afterAll(() => instance.closeSync());
 const conn = await instance.connect();
 try {
   await conn.run(`CREATE TABLE hires AS SELECT * FROM (VALUES

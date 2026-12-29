@@ -1,18 +1,19 @@
 import { strict as assert } from "node:assert";
 import { randomBytes } from "node:crypto";
-import { cp, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { test } from "node:test";
+import { test } from "bun:test";
 import { getMigrations } from "better-auth/db/migration";
 import { readConfig } from "../src/config.ts";
 import { openAuth } from "../src/core/auth.ts";
 import { migrateDatabase } from "../src/storage/migrator.ts";
-import { openSqlite, transaction } from "../src/storage/sqlite.ts";
+import { openSqlite, type SqliteDatabase, transaction } from "../src/storage/sqlite.ts";
+import { UnitOfWork } from "../src/storage/unit_of_work.ts";
 import { clientIp } from "../src/trusted_proxies.ts";
-import { migrationsThrough } from "./kernel_fixture.ts";
+import { migrationsThrough, withKernel } from "./kernel_fixture.ts";
 
-async function temporary(fn: (dir: string) => Promise<void>) {
+async function temporary(fn: (dir: string) => void | Promise<void>) {
   const dir = await mkdtemp(join(tmpdir(), "pa-runtime-"));
   try {
     await fn(dir);
@@ -20,10 +21,45 @@ async function temporary(fn: (dir: string) => Promise<void>) {
     await rm(dir, { recursive: true, force: true });
   }
 }
+
+test("SQLite creates the state directory and enforces connection settings on read-only opens", () =>
+  temporary((dir) => {
+    const path = join(dir, "state", "app.db");
+    using writer = openSqlite(path);
+    writer.exec("CREATE TABLE items(n INTEGER); INSERT INTO items VALUES(1)");
+    using reader = openSqlite(path, { readonly: true });
+    for (const db of [writer, reader]) {
+      assert.deepEqual(db.query("PRAGMA foreign_keys").get(), { foreign_keys: 1 });
+      assert.deepEqual(db.query("PRAGMA busy_timeout").get(), { timeout: 5000 });
+      assert.deepEqual(db.query("PRAGMA journal_mode").get(), { journal_mode: "wal" });
+    }
+    assert.deepEqual(reader.query("SELECT n FROM items").get(), { n: 1 });
+    assert.throws(() => reader.exec("INSERT INTO items VALUES(2)"), { code: "SQLITE_READONLY" });
+  }));
+
+test("kernel fixtures isolate writes to SQLite, the package and the published files", () =>
+  withKernel(async (first) => {
+    await withKernel(async (second) => {
+      assert.deepEqual(second.db.query("PRAGMA foreign_keys").get(), { foreign_keys: 1 });
+      assert.deepEqual(second.db.query("PRAGMA busy_timeout").get(), { timeout: 5000 });
+      first.db.exec("DELETE FROM access_pack");
+      assert.ok(second.db.query("SELECT 1 FROM access_pack").get());
+      for (const path of [
+        "package/catalog.json",
+        "data/current/manifest.json",
+        "data/current/staff.parquet",
+      ]) {
+        const original = await readFile(join(first.dir, path));
+        await writeFile(join(first.dir, path), "corrupt");
+        assert.deepEqual(await readFile(join(second.dir, path)), original);
+      }
+    });
+  }));
+
 test("numbered migrations preserve rows, reject invalid roles and roll back failed DDL", () =>
   temporary(async (dir) => {
     const path = join(dir, "app.db");
-    let db = await openSqlite(path);
+    let db = openSqlite(path);
     try {
       assert.deepEqual(
         await migrateDatabase(db),
@@ -37,7 +73,7 @@ test("numbered migrations preserve rows, reject invalid roles and roll back fail
     } finally {
       db.close();
     }
-    db = await openSqlite(path);
+    db = openSqlite(path);
     try {
       assert.deepEqual(await migrateDatabase(db), []);
       assert.equal(
@@ -75,7 +111,7 @@ test("numbered migrations preserve rows, reject invalid roles and roll back fail
   }));
 test("0029 captures the report reading order without reflowing stored grids or changing source metadata", () =>
   temporary(async (dir) => {
-    const db = await openSqlite(":memory:");
+    const db = openSqlite(":memory:");
     try {
       await migrateDatabase(db, await migrationsThrough(dir, 28));
       db.exec(`
@@ -209,7 +245,7 @@ test("client IP resolution trusts only configured hops", () => {
 
 test("0012 upgrades populated 0011 runs and artifacts and validates view JSON", () =>
   temporary(async (dir) => {
-    const db = await openSqlite(":memory:");
+    const db = openSqlite(":memory:");
     try {
       assert.equal((await migrateDatabase(db, await migrationsThrough(dir, 11))).at(-1), 11);
       db.exec(`INSERT INTO kernel_run(id,user_id,mode,trust_badge,unit_id,unit_version,publication_version,unit_json,clock_json,params_json,payload_json,expires_at,viewer_json,governance_json)
@@ -251,7 +287,7 @@ test("0012 upgrades populated 0011 runs and artifacts and validates view JSON", 
 
 test("0021 keeps what older turns said, asked and showed", () =>
   temporary(async (dir) => {
-    const db = await openSqlite(":memory:");
+    const db = openSqlite(":memory:");
     try {
       await migrateDatabase(db, await migrationsThrough(dir, 20));
       db.exec(`INSERT INTO kernel_run(id,user_id,format_version,trust_badge,unit_id,unit_version,publication_version,unit_json,clock_json,params_json,payload_json,viewer_json,governance_json,view_spec_json,recipe_json,content_key,created_at,expires_at)
@@ -310,7 +346,7 @@ test("0021 keeps what older turns said, asked and showed", () =>
 
 test("0015 keeps every legacy run and drops only comparisons whose reference is not the same user's run", () =>
   temporary(async (dir) => {
-    const db = await openSqlite(":memory:");
+    const db = openSqlite(":memory:");
     try {
       await migrateDatabase(db, await migrationsThrough(dir, 14));
       const run = (id: string, user: string, reference?: string) =>
@@ -381,7 +417,7 @@ test("0015 keeps every legacy run and drops only comparisons whose reference is 
 
 test("0013 migrates legacy grants without retaining dead storage", () =>
   temporary(async (dir) => {
-    const db = await openSqlite(":memory:");
+    const db = openSqlite(":memory:");
     try {
       await migrateDatabase(db, await migrationsThrough(dir, 12));
       db.exec(`INSERT INTO user_authorization(user_id,role,org_scope_json,sensitive_scopes_json) VALUES
@@ -447,7 +483,7 @@ test("0013 migrates legacy grants without retaining dead storage", () =>
 
 test("0016 leaves only self-proving rows: leaf department grants, views that carry their scope, one logic pin", () =>
   temporary(async (dir) => {
-    const db = await openSqlite(":memory:");
+    const db = openSqlite(":memory:");
     try {
       await migrateDatabase(db, await migrationsThrough(dir, 15));
       const viewer = (extra: object = {}) =>
@@ -666,7 +702,7 @@ test("0016 leaves only self-proving rows: leaf department grants, views that car
 
 test("0016 writes no audit row when no grant needed rewriting", () =>
   temporary(async (dir) => {
-    const db = await openSqlite(":memory:");
+    const db = openSqlite(":memory:");
     try {
       await migrateDatabase(db, await migrationsThrough(dir, 15));
       db.exec(
@@ -689,8 +725,99 @@ test("0016 writes no audit row when no grant needed rewriting", () =>
     }
   }));
 
-test("savepoints isolate inner failures and preserve the original exception on rollback failure", async () => {
-  const db = await openSqlite(":memory:");
+export function checkSyncWrites(
+  db: SqliteDatabase,
+  work: UnitOfWork,
+  maybeAsync: () => void | PromiseLike<void>,
+) {
+  // @ts-expect-error SQLite cannot keep a transaction open across await.
+  transaction(db, async () => 1);
+  // @ts-expect-error A unit of work has the same synchronous boundary.
+  work.atomic(async () => {});
+  // @ts-expect-error Explicit void must not erase an asynchronous callback.
+  transaction<void>(db, async () => {});
+  // @ts-expect-error Explicit void must not erase an asynchronous callback.
+  work.atomic<void>(async () => {});
+  // @ts-expect-error A void branch must not hide a thenable return.
+  transaction(db, maybeAsync);
+  // @ts-expect-error A void branch must not hide a thenable return.
+  work.atomic(maybeAsync);
+  const result = work.atomic(() => transaction(db, () => [1, "ok"] as const));
+  result satisfies readonly [1, "ok"];
+  // @ts-expect-error Synchronous writes preserve their exact result.
+  result satisfies number;
+}
+
+test("SQLite rejects erased async callbacks before execution and rolls back custom thenables", async () => {
+  using db = openSqlite(":memory:");
+  db.exec("CREATE TABLE items(n INTEGER PRIMARY KEY)");
+  const work = new UnitOfWork(db);
+  let invalidations = 0;
+  work.onRollback(() => invalidations++);
+  let ran = false;
+  const write: () => void = async () => {
+    ran = true;
+    db.exec("INSERT INTO items VALUES(1)");
+    await Promise.resolve();
+    db.exec("INSERT INTO items VALUES(99)");
+  };
+  for (const attempt of [
+    () => transaction(db, write),
+    () => work.atomic<() => void>(write),
+    () =>
+      transaction<() => void>(db, () => {
+        db.exec("INSERT INTO items VALUES(2)");
+        // biome-ignore lint/suspicious/noThenProperty: this case deliberately returns a non-native thenable.
+        return { then() {} };
+      }),
+  ]) {
+    assert.throws(attempt, { name: "TypeError", message: /synchronous callback/ });
+    await Promise.resolve();
+    assert.equal(db.inTransaction, false);
+    assert.deepEqual(db.query("SELECT n FROM items").all(), []);
+  }
+  assert.equal(ran, false);
+  assert.equal(invalidations, 1);
+});
+
+test("SQLite rollback aborts the outer write even if it catches the inner conflict", () => {
+  using db = openSqlite(":memory:");
+  db.exec("CREATE TABLE items(n INTEGER PRIMARY KEY)");
+  const work = new UnitOfWork(db);
+  let invalidations = 0;
+  work.onRollback(() => invalidations++);
+  const conflict = () => transaction(db, () => db.exec("INSERT OR ROLLBACK INTO items VALUES(1)"));
+  const constraint = { code: "SQLITE_CONSTRAINT_PRIMARYKEY" };
+  assert.throws(
+    () =>
+      work.atomic(() => {
+        db.exec("INSERT INTO items VALUES(1)");
+        conflict();
+      }),
+    constraint,
+  );
+  assert.equal(db.inTransaction, false);
+  assert.deepEqual(db.query("SELECT n FROM items").all(), []);
+  assert.equal(invalidations, 1);
+  assert.throws(
+    () =>
+      work.atomic(() => {
+        db.exec("INSERT INTO items VALUES(1)");
+        assert.throws(conflict, constraint);
+        assert.equal(db.inTransaction, false);
+        assert.deepEqual(db.query("SELECT n FROM items").all(), []);
+      }),
+    /cannot commit - no transaction is active/,
+  );
+  assert.equal(db.inTransaction, false);
+  assert.deepEqual(db.query("SELECT n FROM items").all(), []);
+  assert.equal(invalidations, 2);
+  work.atomic(() => db.exec("INSERT INTO items VALUES(2)"));
+  assert.deepEqual(db.query("SELECT n FROM items").all(), [{ n: 2 }]);
+});
+
+test("savepoints isolate inner failures and preserve the original exception on rollback failure", () => {
+  const db = openSqlite(":memory:");
   try {
     db.exec("CREATE TABLE items(n INTEGER)");
     transaction(db, () => {
@@ -722,7 +849,7 @@ test("savepoints isolate inner failures and preserve the original exception on r
 
 test("0018 turns recorded run lists into the session's evidence and keeps every stored turn", () =>
   temporary(async (dir) => {
-    const db = await openSqlite(":memory:");
+    const db = openSqlite(":memory:");
     try {
       await migrateDatabase(db, await migrationsThrough(dir, 17));
       const run = (id: string) =>
@@ -841,7 +968,7 @@ test("0018 turns recorded run lists into the session's evidence and keeps every 
 
 test("0023 clears every run, conversation, view and board, and keeps metrics, accounts and audits", () =>
   temporary(async (dir) => {
-    const db = await openSqlite(":memory:");
+    const db = openSqlite(":memory:");
     try {
       await migrateDatabase(db, await migrationsThrough(dir, 22));
       const lineage = { parent_id: "headcount", parent_version: "1" };
@@ -937,7 +1064,7 @@ test("0023 clears every run, conversation, view and board, and keeps metrics, ac
 
 test("0025 migrates roles to user/admin, creates access packs, clears transient runs and normalizes project units", () =>
   temporary(async (dir) => {
-    const db = await openSqlite(":memory:");
+    const db = openSqlite(":memory:");
     try {
       await migrateDatabase(db, await migrationsThrough(dir, 24));
       db.exec(`
@@ -1052,7 +1179,7 @@ test("0025 migrates roles to user/admin, creates access packs, clears transient 
 
 test("0027 converts stored and local recipes and certification evidence without changing pins", () =>
   temporary(async (dir) => {
-    const db = await openSqlite(":memory:");
+    const db = openSqlite(":memory:");
     try {
       await migrateDatabase(db, await migrationsThrough(dir, 26));
       const year = { name: "year", title: "年份", type: "year" };

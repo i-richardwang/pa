@@ -1,5 +1,6 @@
 import { DuckDBInstance } from "@duckdb/node-api";
 import { MAX_RESULT_ROWS } from "@pa/kernel/protocol";
+import { RuntimeLifecycle } from "../platform/lifecycle.ts";
 import { UnitOfWork } from "../storage/unit_of_work.ts";
 import { AttributionService } from "./attribution_service.ts";
 import { AuditService } from "./audit_service.ts";
@@ -18,6 +19,8 @@ import { ViewService } from "./view_service.ts";
 
 /** One semantic package served from one DuckDB instance: builds the services and wires them. */
 export class KernelService {
+  readonly lifecycle = new RuntimeLifecycle();
+  private closing?: Promise<void>;
   readonly publications: PublicationManager;
   readonly audit: AuditService;
   readonly cards: CardAccess;
@@ -38,13 +41,13 @@ export class KernelService {
     const now = options.now ?? (() => new Date());
     this.instance = instance;
     this.runTtlMs = options.runTtlMs ?? DEFAULT_RUN_TTL_MS;
-    this.gate = new ExecutionGate(options);
+    this.gate = new ExecutionGate(this.lifecycle, options);
     this.work = new UnitOfWork(options.db);
-    this.publications = new PublicationManager(options, instance);
+    this.publications = new PublicationManager(options, instance, this.lifecycle);
     const store = new KernelStore(options.db, now);
     const units = new UnitRepository(options.db, now, this.work);
     const contexts = new RequestContexts(this.publications, units);
-    this.audit = new AuditService(store, now, options.authDb, {
+    this.audit = new AuditService(store, now, this.lifecycle, options.authDb, {
       db: options.db,
       publications: this.publications,
     });
@@ -117,12 +120,14 @@ export class KernelService {
       await service.publications.ready();
       return service;
     } catch (error) {
-      instance.closeSync();
+      await service.close();
       throw error;
     }
   }
 
-  close(): void {
-    this.instance.closeSync();
+  close(): Promise<void> {
+    const drained = this.lifecycle.drain();
+    this.closing ??= drained.then(() => this.instance.closeSync());
+    return this.closing;
   }
 }

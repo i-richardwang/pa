@@ -1,10 +1,11 @@
 import { strict as assert } from "node:assert";
-import { test } from "node:test";
+import { test } from "bun:test";
 import {
   type AgentModelProvider,
   AgentRequestError,
   AgentSessionStore,
   type KernelAgentService,
+  streamAgentResponse,
 } from "../src/agent/index.ts";
 import { UnauthorizedError } from "../src/platform/errors.ts";
 import type { Principal } from "../src/platform/principal.ts";
@@ -86,6 +87,44 @@ const turnRows = (db: SqliteDatabase) =>
 
 // ---------------------------------------------------------------------------------------------
 // Running apart from any request
+
+test("shutdown ends a pending and a paused follower without reading a final snapshot", () =>
+  withKernel(async ({ service, db }) => {
+    const agent = agentFor(service, db, scripted([hanging]).provider);
+    const { turn_id } = await agent.start(analystA, { message: "在职人数" });
+    const paused = agent.follow(analystA, turn_id);
+    await until(paused, isText);
+    const response = streamAgentResponse((signal) => agent.follow(analystA, turn_id, 0, signal));
+    const reader = response.body!.getReader();
+    const decoder = new TextDecoder();
+    let frames = "";
+    while (!frames.includes("event: text_delta")) {
+      const chunk = await reader.read();
+      assert.ok(!chunk.done);
+      frames += decoder.decode(chunk.value);
+    }
+    const next = reader.read();
+    await Promise.all([service.lifecycle.drain(), agent.close()]);
+    assert.equal((await next).done, true);
+    assert.equal((await paused.next()).done, true);
+    assert.throws(() => agent.follow(analystA, turn_id), { name: "AbortError" });
+    assert.deepEqual(turnRows(db).at(-1), ["assistant", "failed", "INTERRUPTED"]);
+  }));
+
+test("shutdown during admission leaves no turn behind the agent's close", () =>
+  withKernel(async ({ service, db }) => {
+    const live = await service.cards.agentContext(analystA);
+    const allowed = Promise.withResolvers<typeof live>();
+    const agent = agentFor(service, db, scripted([]).provider, {
+      agentContext: () => allowed.promise,
+    });
+    const starting = agent.start(analystA, { message: "在职人数" });
+    const shutdown = Promise.all([service.lifecycle.drain(), agent.close()]);
+    allowed.resolve(live);
+    await assert.rejects(starting, { name: "AbortError" });
+    await shutdown;
+    assert.deepEqual(turnRows(db), []);
+  }));
 
 test("a turn outlives its reader, who resumes it after any event", () =>
   withKernel(async ({ service, db }) => {

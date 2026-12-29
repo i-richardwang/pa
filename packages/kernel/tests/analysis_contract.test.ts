@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test } from "bun:test";
 import { extractPolicy } from "../src/engine/policy.ts";
 import { analysisControls, commonClosedDomain, filterSourceIds } from "../src/engine/controls.ts";
 import { composeView } from "../src/engine/view.ts";

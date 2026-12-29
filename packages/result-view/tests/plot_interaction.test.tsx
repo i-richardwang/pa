@@ -1,5 +1,6 @@
-import { afterEach, expect, spyOn, test } from "bun:test";
-import { cleanup, fireEvent, render } from "./_dom.ts";
+// @vitest-environment happy-dom
+import { expect, spyOn, test } from "bun:test";
+import { fireEvent, render } from "./_dom.ts";
 import type { CrystalBoxPayload, OutputColumn, ViewPresentation } from "@pa/kernel/protocol";
 import {
   BarChart3,
@@ -36,8 +37,6 @@ import {
   popup,
   popupOpen,
 } from "./_card.ts";
-
-afterEach(cleanup);
 
 const stage = (container: ParentNode) =>
   container.querySelector("[data-stage]")?.getAttribute("data-stage");

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test } from "bun:test";
 import { analysisControls } from "../src/engine/controls.ts";
 import { compileHybridUnit } from "../src/engine/hybrid.ts";
 import { composeView } from "../src/engine/view.ts";

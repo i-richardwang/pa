@@ -1,5 +1,5 @@
 import { strict as assert } from "node:assert";
-import { test } from "node:test";
+import { test } from "bun:test";
 import type { AttributionDimension, AttributionPayload } from "@pa/kernel/protocol";
 import { agentScope, attributionTitle, cardGrouping } from "@pa/kernel/protocol";
 import { attributionFollowups, legalFollowups } from "../src/agent/followups.ts";

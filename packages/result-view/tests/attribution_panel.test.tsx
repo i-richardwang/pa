@@ -1,5 +1,6 @@
-import { afterEach, describe, expect, test } from "bun:test";
-import { cleanup, render, renderHtml } from "./_dom.ts";
+// @vitest-environment happy-dom
+import { describe, expect, test } from "bun:test";
+import { act, cleanup, render, renderHtml } from "./_dom.ts";
 import {
   type AttributionDimension,
   attributionCalculation,
@@ -29,8 +30,6 @@ import {
   regroupable as original,
   trend,
 } from "./_card.ts";
-
-afterEach(cleanup);
 
 const regroupable = structuredClone(original);
 for (const c of regroupable.columns)
@@ -448,10 +447,8 @@ describe("归因面板", () => {
       <AttributionPanel attribution={headcount} explain={() => failed.promise} />,
     );
     await click(button(container, "扫描各维度"));
-    failed.reject(new Error("这张卡片已过期"));
-    await Promise.resolve();
-    await Promise.resolve();
-    // 宿主同步撤销 explain 能力后，由宿主统一提示失权，面板不再展示重复错误或无效重试按钮。
+    await act(async () => failed.reject(new Error("这张卡片已过期")));
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain("这张卡片已过期");
     rerender(<AttributionPanel attribution={headcount} />);
     expect(container.querySelector('[role="alert"]')).toBeNull();
     expect(container.textContent).not.toContain("重试");

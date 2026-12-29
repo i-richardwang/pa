@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { after, describe, test } from "node:test";
+import { afterAll, describe, test } from "bun:test";
 import { compileAggregateShorthand } from "../src/engine/aggregate_shorthand.ts";
 import { buildDefinition } from "../src/engine/definition.ts";
 import { diffDefinitions } from "../src/engine/diff.ts";
@@ -15,7 +15,7 @@ import { KernelError } from "../src/protocol/types.ts";
 import { buildFixture, plain, VIEWERS } from "./fixture.ts";
 
 const fx = await buildFixture();
-after(() => fx.cleanup());
+afterAll(() => fx.cleanup());
 const NOV = { kind: "point", at: "2026-11" } as const;
 const SQL_BINDING = { point: { label: "2026-11", date: "2026-11-30" } };
 

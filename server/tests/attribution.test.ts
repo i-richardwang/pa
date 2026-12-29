@@ -1,5 +1,5 @@
 import { strict as assert } from "node:assert";
-import { test } from "node:test";
+import { test } from "bun:test";
 import {
   type AttributionDimension,
   type AttributionPayload,
@@ -29,7 +29,7 @@ import {
   scripted,
   sessionOf,
 } from "./agent_fixture.ts";
-import { DEMO_DATA_DIR, HAS_DEMO_DATA, withDemoService } from "./demo_fixture.ts";
+import { demoTest } from "./demo_fixture.ts";
 import { CATALOG, PACK_IDS, PRINCIPALS, VINTAGE_2, withKernel } from "./kernel_fixture.ts";
 
 const { admin } = PRINCIPALS;
@@ -586,63 +586,59 @@ test("an attribution belongs to its session: shown, read back, retained and lock
     assert.equal(count(db, "kernel_attribution"), 0);
   }));
 
-test(
+demoTest(
   "automatic attribution puts categories before a displayed numeric key",
-  { skip: !HAS_DEMO_DATA },
-  () =>
-    withDemoService(async ({ service }) => {
-      const card = await query(service, localAdmin, {
-        metrics: ["active_headcount"],
-        group_by: ["age"],
-      });
-      const whole = await explain(service, localAdmin, { run_id: card.run_id });
-      assert.ok(whole.dimensions.length > 8);
-      assert.equal(whole.scanned, true);
-      assert.equal(whole.available_dimensions[0]?.key, "age");
-      assert.ok(!whole.dimensions.some((d) => d.key === "age"));
-      for (const key of ["job_level_band", "job_family_name"])
-        assert.ok(whole.dimensions.some((d) => d.key === key));
-      const byAge = await explain(service, localAdmin, {
-        run_id: card.run_id,
-        dimensions: ["age"],
-      });
-      assert.equal(byAge.scanned, undefined);
-      assert.equal(byAge.dimensions[0]?.key, "age");
-    }),
+  async ({ service }) => {
+    const card = await query(service, localAdmin, {
+      metrics: ["active_headcount"],
+      group_by: ["age"],
+    });
+    const whole = await explain(service, localAdmin, { run_id: card.run_id });
+    assert.ok(whole.dimensions.length > 8);
+    assert.equal(whole.scanned, true);
+    assert.equal(whole.available_dimensions[0]?.key, "age");
+    assert.ok(!whole.dimensions.some((d) => d.key === "age"));
+    for (const key of ["job_level_band", "job_family_name"])
+      assert.ok(whole.dimensions.some((d) => d.key === key));
+    const byAge = await explain(service, localAdmin, {
+      run_id: card.run_id,
+      dimensions: ["age"],
+    });
+    assert.equal(byAge.scanned, undefined);
+    assert.equal(byAge.dimensions[0]?.key, "age");
+  },
 );
 
-test(
+demoTest(
   "the demo turnover rate splits into rates and mix that sum to its value and its change",
-  { skip: !HAS_DEMO_DATA && `missing ${DEMO_DATA_DIR}` },
-  () =>
-    withDemoService(async ({ service }) => {
-      const overall = { metrics: ["ytd_voluntary_turnover_rate"], group_by: [] };
-      const card = await query(service, localAdmin, overall);
-      const whole = await explain(service, localAdmin, { run_id: card.run_id });
-      assert.equal(whole.current_total, card.rows[0]!.voluntary_turnover_rate!.value);
-      assert.equal(whole.trust_badge, "certified");
-      assert.ok(whole.dimensions.length > 8);
-      assert.ok(whole.available_dimensions.length > whole.dimensions.length);
-      const compared = await query(service, localAdmin, { ...overall, compare_to: "yoy" });
-      const change = await explain(service, localAdmin, { run_id: compared.run_id });
-      close(change.delta!, compared.comparison!.deltas[0]!.diff);
-      const deviation = split(whole, "gender"),
-        move = split(change, "gender");
-      assert.equal(deviation.kind, "weighted_deviation");
-      assert.ok(move.kind === "weighted_change");
-      close(sum(deviation), 0);
-      close(sum(move), change.delta!);
-      close(move.rate_effect_total + move.mix_effect_total, change.delta!);
-      assert.equal(move.denominator_title, "月均在职人数");
-      const formatted = formatAttributionForAgent(change, { top_n: 1 });
-      const compact = formatted.dimensions.find((d) => d.key === "gender");
-      assert.ok(compact?.kind === "weighted_change");
-      assert.equal(compact.slices.length, 1);
-      assert.equal(compact.total_slices, move.slices.length);
-      assert.equal(compact.rate_effect_total, move.rate_effect_total);
-      assert.equal(compact.mix_effect_total, move.mix_effect_total);
-      assert.equal(compact.midpoint, move.midpoint);
-    }),
+  async ({ service }) => {
+    const overall = { metrics: ["ytd_voluntary_turnover_rate"], group_by: [] };
+    const card = await query(service, localAdmin, overall);
+    const whole = await explain(service, localAdmin, { run_id: card.run_id });
+    assert.equal(whole.current_total, card.rows[0]!.voluntary_turnover_rate!.value);
+    assert.equal(whole.trust_badge, "certified");
+    assert.ok(whole.dimensions.length > 8);
+    assert.ok(whole.available_dimensions.length > whole.dimensions.length);
+    const compared = await query(service, localAdmin, { ...overall, compare_to: "yoy" });
+    const change = await explain(service, localAdmin, { run_id: compared.run_id });
+    close(change.delta!, compared.comparison!.deltas[0]!.diff);
+    const deviation = split(whole, "gender"),
+      move = split(change, "gender");
+    assert.equal(deviation.kind, "weighted_deviation");
+    assert.ok(move.kind === "weighted_change");
+    close(sum(deviation), 0);
+    close(sum(move), change.delta!);
+    close(move.rate_effect_total + move.mix_effect_total, change.delta!);
+    assert.equal(move.denominator_title, "月均在职人数");
+    const formatted = formatAttributionForAgent(change, { top_n: 1 });
+    const compact = formatted.dimensions.find((d) => d.key === "gender");
+    assert.ok(compact?.kind === "weighted_change");
+    assert.equal(compact.slices.length, 1);
+    assert.equal(compact.total_slices, move.slices.length);
+    assert.equal(compact.rate_effect_total, move.rate_effect_total);
+    assert.equal(compact.mix_effect_total, move.mix_effect_total);
+    assert.equal(compact.midpoint, move.midpoint);
+  },
 );
 
 test("intrinsic output axes require a single-value filter and never misreport multi-row totals as privacy", () =>
@@ -852,72 +848,64 @@ test("the agent sees both signs, explicit nulls and uncut totals", () =>
     assert.equal(d.slices[0]!.share, null);
   }));
 
-test(
+demoTest(
   "the checked demo graph determines entry and family independently of the figures",
-  { skip: !HAS_DEMO_DATA },
-  () =>
-    withDemoService(async ({ service }) => {
-      for (const [metric, kind] of [
-        ["avg_age", "weighted_ratio"],
-        ["avg_tenure_years", "weighted_ratio"],
-        ["monthly_net_change", "additive_signed"],
-        ["headcount_plan_gap", "additive_signed"],
-        ["ytd_avg_headcount", "additive"],
-        ["active_headcount", "additive"],
-        ["headcount_share", undefined],
-      ] as const) {
-        const card = await query(service, localAdmin, {
-          metrics: [metric],
-          group_by: ["organization_name"],
-        });
-        assert.equal(
-          card.columns.find((c) => c.role === "measure")?.attribution?.kind,
-          kind,
-          metric,
-        );
-        assert.equal(explainableMeasures(card).length, kind && kind !== "additive" ? 1 : 0, metric);
-        if (!kind) {
-          await assert.rejects(explain(service, localAdmin, { run_id: card.run_id }), /不支持归因/);
-          continue;
-        }
-        const data = await explain(service, localAdmin, {
-          run_id: card.run_id,
-          dimensions: ["organization_name"],
-        });
-        assert.equal(data.available_dimensions[0]?.key, "organization_name");
-        const d = split(data, "organization_name");
-        assert.equal(
-          d.kind,
-          kind === "weighted_ratio" ? "weighted_deviation" : "additive_structure",
-          metric,
-        );
-        if (d.kind === "weighted_deviation") assert.match(d.denominator_title, /有.+记录数/);
+  async ({ service }) => {
+    for (const [metric, kind] of [
+      ["avg_age", "weighted_ratio"],
+      ["avg_tenure_years", "weighted_ratio"],
+      ["monthly_net_change", "additive_signed"],
+      ["headcount_plan_gap", "additive_signed"],
+      ["ytd_avg_headcount", "additive"],
+      ["active_headcount", "additive"],
+      ["headcount_share", undefined],
+    ] as const) {
+      const card = await query(service, localAdmin, {
+        metrics: [metric],
+        group_by: ["organization_name"],
+      });
+      assert.equal(card.columns.find((c) => c.role === "measure")?.attribution?.kind, kind, metric);
+      assert.equal(explainableMeasures(card).length, kind && kind !== "additive" ? 1 : 0, metric);
+      if (!kind) {
+        await assert.rejects(explain(service, localAdmin, { run_id: card.run_id }), /不支持归因/);
+        continue;
       }
-    }),
+      const data = await explain(service, localAdmin, {
+        run_id: card.run_id,
+        dimensions: ["organization_name"],
+      });
+      assert.equal(data.available_dimensions[0]?.key, "organization_name");
+      const d = split(data, "organization_name");
+      assert.equal(
+        d.kind,
+        kind === "weighted_ratio" ? "weighted_deviation" : "additive_structure",
+        metric,
+      );
+      if (d.kind === "weighted_deviation") assert.match(d.denominator_title, /有.+记录数/);
+    }
+  },
 );
 
-test(
+demoTest(
   "strictly anonymous survey ratios use the named denominator and cannot bypass a limited card",
-  { skip: !HAS_DEMO_DATA },
-  () =>
-    withDemoService(async ({ service, db }) => {
-      const metrics = ["q12_q01_favorability"];
-      const dimensions = ["organization_name"];
-      const card = await query(service, localAdmin, { metrics, group_by: [] });
-      const data = await explain(service, localAdmin, { run_id: card.run_id, dimensions });
-      const groups = split(data, dimensions[0]!);
-      assert.ok(groups.kind === "weighted_deviation");
-      assert.equal(groups.denominator_title, "Q01 有效答卷数");
-      const limited = await query(service, localAdmin, { metrics, group_by: dimensions, limit: 2 });
-      assert.equal(limited.overall_row, undefined);
-      assert.deepEqual(explainableMeasures(limited), []);
-      const runs = count(db, "kernel_run");
-      await assert.rejects(
-        explain(service, localAdmin, { run_id: limited.run_id, dimensions }),
-        /未披露/,
-      );
-      assert.equal(count(db, "kernel_run"), runs);
-    }),
+  async ({ service, db }) => {
+    const metrics = ["q12_q01_favorability"];
+    const dimensions = ["organization_name"];
+    const card = await query(service, localAdmin, { metrics, group_by: [] });
+    const data = await explain(service, localAdmin, { run_id: card.run_id, dimensions });
+    const groups = split(data, dimensions[0]!);
+    assert.ok(groups.kind === "weighted_deviation");
+    assert.equal(groups.denominator_title, "Q01 有效答卷数");
+    const limited = await query(service, localAdmin, { metrics, group_by: dimensions, limit: 2 });
+    assert.equal(limited.overall_row, undefined);
+    assert.deepEqual(explainableMeasures(limited), []);
+    const runs = count(db, "kernel_run");
+    await assert.rejects(
+      explain(service, localAdmin, { run_id: limited.run_id, dimensions }),
+      /未披露/,
+    );
+    assert.equal(count(db, "kernel_run"), runs);
+  },
 );
 
 test("an ungrouped card keeps unsuppressed measures explainable when a sibling measure is suppressed", () =>
@@ -1131,362 +1119,353 @@ test("a singleton membership and equality select the same population across mont
     }
   }));
 
-test(
+demoTest(
   "a comparison follows the formal measure pair through aliases on both sides",
-  { skip: !HAS_DEMO_DATA },
-  () =>
-    withDemoService(async ({ service }) => {
-      for (const metric of [
-        { unit_id: "avg_age" },
-        { unit_id: "new_hire_90d_attrition", params: { hire_year: 2026 } },
-      ]) {
-        const previous = await query(service, localAdmin, {
-          metrics: [{ ...metric, as: "before" }],
-          clock: "2026-10",
-        });
-        const card = await query(service, localAdmin, {
-          metrics: [{ ...metric, as: "after" }],
-          clock: "2026-11",
-          compare_to: previous.run_id,
-        });
-        assert.equal(card.comparison?.kind, "run");
-        assert.equal(card.comparison?.measure_pairs[0]?.reference.key, "before");
-        const [target] = explainableMeasures(card);
-        assert.equal(target?.key, "after");
-        const axis = target!.attribution!.default_dimension;
-        const result = await explain(service, localAdmin, {
-          run_id: card.run_id,
-          measure: "after",
-          dimensions: [axis],
-        });
-        assert.equal(result.comparison_kind, "time");
-        assert.equal(result.current_total, card.rows[0]!.after!.value);
-        assert.equal(result.reference_total, previous.rows[0]!.before!.value);
-        assert.equal(split(result, axis).kind, "weighted_change");
-        close(sum(split(result, axis)), result.delta!);
-        if (metric.params) {
-          assert.match(result.scope!.join(" "), /当前.*2026.*93 条.*对照.*2026.*124 条/);
-        }
-        assert.deepEqual(await service.cards.openAttribution(localAdmin, result.run_id), result);
-      }
-    }),
-);
-
-test(
-  "all certified Demo measures reconcile November comparisons and tenure reconciles every month on every axis",
-  { skip: !HAS_DEMO_DATA, timeout: 120_000 },
-  () =>
-    withDemoService(async ({ service }) => {
-      const { units } = await service.publications.snapshot();
-      assert.equal(units.length, 31);
-      const compare = async (id: string, clock: string) => {
-        const card = await query(service, localAdmin, { metrics: [id], clock, compare_to: "mom" });
-        if (id === "headcount_share") {
-          assert.equal(
-            card.columns.find((c) => c.attribution),
-            undefined,
-          );
-          await assert.rejects(
-            explain(service, localAdmin, { run_id: card.run_id }),
-            /未披露|不支持/,
-          );
-          return;
-        }
-        const dimensions =
-          id === "avg_tenure_years"
-            ? card.controls!.dimensions.filter((d) => d.groupable).map((d) => d.key)
-            : ["organization_name"];
-        const data = await explain(service, localAdmin, { run_id: card.run_id, dimensions });
-        assert.equal(data.mode, "change");
-        assert.equal(data.comparison_kind, "time");
-        assert.equal(data.dimensions.length, dimensions.length);
-        for (const { key } of data.dimensions) {
-          const d = split(data, key);
-          close(sum(d), data.delta);
-          if (d.kind === "weighted_change")
-            close(d.rate_effect_total + d.mix_effect_total, data.delta);
-        }
-        return data.dimensions.length;
-      };
-      let tenure = 0;
-      for (const { id } of units) {
-        const size = await compare(id, "2026-11");
-        if (id === "avg_tenure_years") tenure += size!;
-      }
-      for (let i = 1; i < 12; i++) {
-        const clock = new Date(Date.UTC(2026, 10 - i, 1)).toISOString().slice(0, 7);
-        const size = await compare("avg_tenure_years", clock);
-        assert.equal(size, 14);
-        tenure += size;
-      }
-      assert.equal(tenure, 168);
-    }),
-);
-
-test(
-  "Demo shortcuts require the same effective scope on both sides while old results stay readable",
-  { skip: !HAS_DEMO_DATA },
-  () =>
-    withDemoService(async ({ service }) => {
-      const orgScope = { kind: "scoped" as const, organizations: ["产品与技术事业部"] };
-      const limited = { ...localAdmin, orgScope };
-      const base = { metrics: ["active_headcount"], clock: "2026-11" };
-      const card = await query(service, limited, base);
-      assert.equal(card.rows[0]?.active_headcount?.value, 1078);
-      const ask = { run_id: card.run_id, dimensions: ["job_level_band"] };
-      const old = await explain(service, limited, ask);
-      assert.equal(old.scope_changed, undefined);
-      const filters = [{ column: "job_level_band", op: "eq", value: "初级" }];
-      const shortcut = { run_id: card.run_id, filters, require_same_org_scope: true };
-      const subset = await service.queries.rerunCard(limited, shortcut);
-      assert.ok(subset.ok);
-      assert.equal(subset.payload.rows[0]?.active_headcount?.value, 273);
-      const back = { ...shortcut, run_id: subset.payload.run_id, filters: [] };
-      const restored = await service.queries.rerunCard(limited, back);
-      assert.ok(restored.ok);
-      assert.equal(restored.payload.rows[0]?.active_headcount?.value, 1078);
-
-      const changed = /当前账号的组织权限已变化，请先重新查询主卡后再继续探索/;
-      for (const input of [shortcut, back, { ...shortcut, group_by: ask.dimensions }])
-        await assert.rejects(service.queries.rerunCard(localAdmin, input), changed);
-      const ordinary = await service.queries.rerunCard(localAdmin, {
-        run_id: card.run_id,
-        filters,
+  async ({ service }) => {
+    for (const metric of [
+      { unit_id: "avg_age" },
+      { unit_id: "new_hire_90d_attrition", params: { hire_year: 2026 } },
+    ]) {
+      const previous = await query(service, localAdmin, {
+        metrics: [{ ...metric, as: "before" }],
+        clock: "2026-10",
       });
-      assert.ok(ordinary.ok);
-      assert.equal(ordinary.payload.rows[0]?.active_headcount?.value, 580);
-      const fresh = await explain(service, localAdmin, ask);
-      assert.equal(fresh.scope_changed, true);
-      assert.ok(!("scope_changed" in formatAttributionForAgent(fresh)));
-      const level = split(fresh, "job_level_band");
-      assert.ok(level.kind === "additive_structure");
-      assert.equal(level.slices.find((s) => s.key === "初级")?.contribution, 273);
-      assert.deepEqual(await service.cards.openAttribution(localAdmin, old.run_id), fresh);
-
-      const compared = await query(service, localAdmin, { ...base, compare_to: card.run_id });
-      assert.equal(compared.view_spec.org_scope, undefined);
-      const difference = await explain(service, localAdmin, { ...ask, run_id: compared.run_id });
-      assert.equal(difference.comparison_kind, "group");
-      assert.match(difference.reference_label!, /产品与技术事业部/);
-      assert.match(difference.scope!.join(" "), /当前.*全部授权组织.*对照.*产品与技术事业部/);
-      assert.deepEqual(
-        await service.cards.openAttribution(localAdmin, difference.run_id),
-        difference,
-      );
-      const peer = await query(service, limited, {
-        ...base,
-        org_scope: [orgScope],
-        compare_to: { org_scope: null },
-      });
-      const other = await explain(service, localAdmin, { ...ask, run_id: peer.run_id });
-      assert.equal(other.scope_changed, true);
-      await assert.rejects(
-        service.queries.rerunCard(localAdmin, { ...shortcut, run_id: peer.run_id }),
-        changed,
-      );
-      const pinned = await query(service, limited, {
-        ...base,
-        org_scope: [orgScope],
-        compare_to: "yoy",
-      });
-      const unchanged = await explain(service, localAdmin, { ...ask, run_id: pinned.run_id });
-      assert.equal(unchanged.scope_changed, undefined);
-      const kept = await service.queries.rerunCard(localAdmin, {
-        ...shortcut,
-        run_id: pinned.run_id,
-      });
-      assert.ok(kept.ok);
-      assert.equal(kept.payload.rows[0]?.active_headcount?.value, 273);
-      for (const edit of [
-        { org_scope: null },
-        { compare_to: { org_scope: null } },
-        { compare_to: ordinary.payload.run_id },
-      ])
-        await assert.rejects(
-          service.queries.rerunCard(localAdmin, { ...shortcut, run_id: pinned.run_id, ...edit }),
-          changed,
-        );
-      await assert.rejects(
-        service.queries.rerunCard(localAdmin, {
-          ...shortcut,
-          run_id: ordinary.payload.run_id,
-          org_scope: [orgScope],
-        }),
-        changed,
-      );
-
-      const invalid = await query(
-        service,
-        {
-          ...limited,
-          orgScope: { ...orgScope, organizations: [...orgScope.organizations, "已失效的组织"] },
-        },
-        base,
-      );
-      const unknown = await query(service, localAdmin, { ...base, compare_to: invalid.run_id });
-      const result = await explain(service, localAdmin, { ...ask, run_id: unknown.run_id });
-      assert.equal(result.comparison_kind, "group");
-      assert.equal(result.scope_changed, true);
-      assert.match(result.scope!.join(" "), /当前.*全部授权组织.*对照.*原运行的受限组织/);
-      assert.match(result.reference_label!, /原运行的受限组织/);
-      assert.doesNotMatch(JSON.stringify(result), /已失效/);
-    }),
-);
-
-test(
-  "Demo measures use their own dimensions and share only legal axes when switching",
-  { skip: !HAS_DEMO_DATA },
-  () =>
-    withDemoService(async ({ service }) => {
-      const filters = [
-        { column: "organization_name", value: "产品与技术事业部" },
-        { column: "department_name", value: "工程研发" },
-      ];
       const card = await query(service, localAdmin, {
-        metrics: ["avg_age", "headcount_plan_gap"],
+        metrics: [{ ...metric, as: "after" }],
         clock: "2026-11",
-        filters,
+        compare_to: previous.run_id,
       });
-      const targets = explainableMeasures(card);
-      assert.equal(targets.length, 2);
-      const [age, gap] = targets;
-      assert.notEqual(age!.attribution!.default_dimension, gap!.attribution!.default_dimension);
-      for (const c of targets) {
-        const key = c.attribution!.default_dimension;
-        const a = await explain(service, localAdmin, {
-          run_id: card.run_id,
-          measure: c.key,
-          dimensions: [key],
-        });
-        assert.equal(a.measures.length, 2);
-        assert.equal(a.measure.default_dimension, key);
-        assert.equal(a.dimensions[0]?.status, "explained");
-        assert.equal(a.available_dimensions[0]?.key, key);
-        if (c === age) assert.equal(a.available_dimensions[0]?.also_for, undefined);
-        else assert.deepEqual(a.available_dimensions[0]?.also_for, [age!.key]);
+      assert.equal(card.comparison?.kind, "run");
+      assert.equal(card.comparison?.measure_pairs[0]?.reference.key, "before");
+      const [target] = explainableMeasures(card);
+      assert.equal(target?.key, "after");
+      const axis = target!.attribution!.default_dimension;
+      const result = await explain(service, localAdmin, {
+        run_id: card.run_id,
+        measure: "after",
+        dimensions: [axis],
+      });
+      assert.equal(result.comparison_kind, "time");
+      assert.equal(result.current_total, card.rows[0]!.after!.value);
+      assert.equal(result.reference_total, previous.rows[0]!.before!.value);
+      assert.equal(split(result, axis).kind, "weighted_change");
+      close(sum(split(result, axis)), result.delta!);
+      if (metric.params) {
+        assert.match(result.scope!.join(" "), /当前.*2026.*93 条.*对照.*2026.*124 条/);
       }
-      const pinned = await query(service, localAdmin, {
-        metrics: ["avg_age", "headcount_plan_gap"],
-        clock: "2026-11",
-        filters: [
-          ...filters,
-          {
-            column: "legal_entity_name",
-            value: (
-              await query(service, localAdmin, {
-                metrics: ["avg_age"],
-                clock: "2026-11",
-                filters,
-                group_by: ["legal_entity_name"],
-              })
-            ).rows[0]!.legal_entity_name!.value,
-          },
-        ],
-      });
-      assert.deepEqual(
-        explainableMeasures(pinned).map((c) => c.key),
-        ["avg_age"],
-      );
-    }),
+      assert.deepEqual(await service.cards.openAttribution(localAdmin, result.run_id), result);
+    }
+  },
 );
 
-test(
-  "Demo explanations retain observation exclusions, withhold degenerate calls and reject scaled overlap",
-  { skip: !HAS_DEMO_DATA },
-  () =>
-    withDemoService(async ({ service }) => {
-      const cohort = await query(service, localAdmin, {
-        metrics: [{ unit_id: "new_hire_90d_attrition", params: { hire_year: 2026 } }],
-        clock: "2026-11",
-        compare_to: "mom",
-      });
-      const result = await explain(service, localAdmin, {
-        run_id: cohort.run_id,
-        dimensions: ["organization_name"],
-      });
-      assert.match(result.scope!.join(" "), /当前.*90 天.*93 条.*对照.*124 条/);
-      assert.deepEqual(formatAttributionForAgent(result).scope, result.scope);
-      assert.deepEqual(await service.cards.openAttribution(localAdmin, result.run_id), result);
-      const derived = await service.metrics.defineMetric(localAdmin, {
-        title: "在职记录数",
-        based_on: { unit_id: "active_headcount" },
-        params: [],
-        steps: [
-          { id: "base", op: "scan", source: "employee_snapshot", time: "at(clock)" },
-          {
-            id: "total",
-            op: "aggregate",
-            from: "base",
-            by: ["group_by"],
-            measures: {
-              active_headcount: {
-                op: "count",
-                column: "employee_id",
-                title: "在职人数",
-                quantity: "stock",
-              },
-            },
-          },
-        ],
-      });
-      assert.ok(derived.ok, JSON.stringify(derived));
-      const original = await query(service, localAdmin, {
-        metrics: ["active_headcount"],
-        clock: "2026-11",
-      });
-      for (const compare_to of ["baseline", original.run_id]) {
-        const card = await query(service, localAdmin, {
-          metrics: [derived.metric_id],
-          clock: "2026-11",
-          compare_to,
-        });
-        const data = await explain(service, localAdmin, {
-          run_id: card.run_id,
-          dimensions: ["organization_name"],
-        });
-        assert.equal(data.comparison_kind, "caliber");
-        assert.match(data.current_label, /2026-11/);
-        assert.match(data.reference_label!, /2026-11/);
+demoTest(
+  "all certified Demo measures reconcile November comparisons and tenure reconciles every month on every axis",
+  async ({ service }) => {
+    const { units } = await service.publications.snapshot();
+    assert.equal(units.length, 31);
+    const compare = async (id: string, clock: string) => {
+      const card = await query(service, localAdmin, { metrics: [id], clock, compare_to: "mom" });
+      if (id === "headcount_share") {
+        assert.equal(
+          card.columns.find((c) => c.attribution),
+          undefined,
+        );
+        await assert.rejects(
+          explain(service, localAdmin, { run_id: card.run_id }),
+          /未披露|不支持/,
+        );
+        return;
       }
-      const inline = async (steps: object[]) =>
-        query(service, localAdmin, {
-          metrics: [{ inline: { title: "拆解测试", params: [], steps } }],
-          clock: "2026-11",
-        });
-      const wrapped = await inline([
-        { id: "share", op: "call", unit_id: "headcount_share", version: "1", group_by: "group_by" },
+      const dimensions =
+        id === "avg_tenure_years"
+          ? card.controls!.dimensions.filter((d) => d.groupable).map((d) => d.key)
+          : ["organization_name"];
+      const data = await explain(service, localAdmin, { run_id: card.run_id, dimensions });
+      assert.equal(data.mode, "change");
+      assert.equal(data.comparison_kind, "time");
+      assert.equal(data.dimensions.length, dimensions.length);
+      for (const { key } of data.dimensions) {
+        const d = split(data, key);
+        close(sum(d), data.delta);
+        if (d.kind === "weighted_change")
+          close(d.rate_effect_total + d.mix_effect_total, data.delta);
+      }
+      return data.dimensions.length;
+    };
+    let tenure = 0;
+    for (const { id } of units) {
+      const size = await compare(id, "2026-11");
+      if (id === "avg_tenure_years") tenure += size!;
+    }
+    for (let i = 1; i < 12; i++) {
+      const clock = new Date(Date.UTC(2026, 10 - i, 1)).toISOString().slice(0, 7);
+      const size = await compare("avg_tenure_years", clock);
+      assert.equal(size, 14);
+      tenure += size;
+    }
+    assert.equal(tenure, 168);
+  },
+  { timeout: 120_000 },
+);
+
+demoTest(
+  "Demo shortcuts require the same effective scope on both sides while old results stay readable",
+  async ({ service }) => {
+    const orgScope = { kind: "scoped" as const, organizations: ["产品与技术事业部"] };
+    const limited = { ...localAdmin, orgScope };
+    const base = { metrics: ["active_headcount"], clock: "2026-11" };
+    const card = await query(service, limited, base);
+    assert.equal(card.rows[0]?.active_headcount?.value, 1078);
+    const ask = { run_id: card.run_id, dimensions: ["job_level_band"] };
+    const old = await explain(service, limited, ask);
+    assert.equal(old.scope_changed, undefined);
+    const filters = [{ column: "job_level_band", op: "eq", value: "初级" }];
+    const shortcut = { run_id: card.run_id, filters, require_same_org_scope: true };
+    const subset = await service.queries.rerunCard(limited, shortcut);
+    assert.ok(subset.ok);
+    assert.equal(subset.payload.rows[0]?.active_headcount?.value, 273);
+    const back = { ...shortcut, run_id: subset.payload.run_id, filters: [] };
+    const restored = await service.queries.rerunCard(limited, back);
+    assert.ok(restored.ok);
+    assert.equal(restored.payload.rows[0]?.active_headcount?.value, 1078);
+
+    const changed = /当前账号的组织权限已变化，请先重新查询主卡后再继续探索/;
+    for (const input of [shortcut, back, { ...shortcut, group_by: ask.dimensions }])
+      await assert.rejects(service.queries.rerunCard(localAdmin, input), changed);
+    const ordinary = await service.queries.rerunCard(localAdmin, {
+      run_id: card.run_id,
+      filters,
+    });
+    assert.ok(ordinary.ok);
+    assert.equal(ordinary.payload.rows[0]?.active_headcount?.value, 580);
+    const fresh = await explain(service, localAdmin, ask);
+    assert.equal(fresh.scope_changed, true);
+    assert.ok(!("scope_changed" in formatAttributionForAgent(fresh)));
+    const level = split(fresh, "job_level_band");
+    assert.ok(level.kind === "additive_structure");
+    assert.equal(level.slices.find((s) => s.key === "初级")?.contribution, 273);
+    assert.deepEqual(await service.cards.openAttribution(localAdmin, old.run_id), fresh);
+
+    const compared = await query(service, localAdmin, { ...base, compare_to: card.run_id });
+    assert.equal(compared.view_spec.org_scope, undefined);
+    const difference = await explain(service, localAdmin, { ...ask, run_id: compared.run_id });
+    assert.equal(difference.comparison_kind, "group");
+    assert.match(difference.reference_label!, /产品与技术事业部/);
+    assert.match(difference.scope!.join(" "), /当前.*全部授权组织.*对照.*产品与技术事业部/);
+    assert.deepEqual(
+      await service.cards.openAttribution(localAdmin, difference.run_id),
+      difference,
+    );
+    const peer = await query(service, limited, {
+      ...base,
+      org_scope: [orgScope],
+      compare_to: { org_scope: null },
+    });
+    const other = await explain(service, localAdmin, { ...ask, run_id: peer.run_id });
+    assert.equal(other.scope_changed, true);
+    await assert.rejects(
+      service.queries.rerunCard(localAdmin, { ...shortcut, run_id: peer.run_id }),
+      changed,
+    );
+    const pinned = await query(service, limited, {
+      ...base,
+      org_scope: [orgScope],
+      compare_to: "yoy",
+    });
+    const unchanged = await explain(service, localAdmin, { ...ask, run_id: pinned.run_id });
+    assert.equal(unchanged.scope_changed, undefined);
+    const kept = await service.queries.rerunCard(localAdmin, {
+      ...shortcut,
+      run_id: pinned.run_id,
+    });
+    assert.ok(kept.ok);
+    assert.equal(kept.payload.rows[0]?.active_headcount?.value, 273);
+    for (const edit of [
+      { org_scope: null },
+      { compare_to: { org_scope: null } },
+      { compare_to: ordinary.payload.run_id },
+    ])
+      await assert.rejects(
+        service.queries.rerunCard(localAdmin, { ...shortcut, run_id: pinned.run_id, ...edit }),
+        changed,
+      );
+    await assert.rejects(
+      service.queries.rerunCard(localAdmin, {
+        ...shortcut,
+        run_id: ordinary.payload.run_id,
+        org_scope: [orgScope],
+      }),
+      changed,
+    );
+
+    const invalid = await query(
+      service,
+      {
+        ...limited,
+        orgScope: { ...orgScope, organizations: [...orgScope.organizations, "已失效的组织"] },
+      },
+      base,
+    );
+    const unknown = await query(service, localAdmin, { ...base, compare_to: invalid.run_id });
+    const result = await explain(service, localAdmin, { ...ask, run_id: unknown.run_id });
+    assert.equal(result.comparison_kind, "group");
+    assert.equal(result.scope_changed, true);
+    assert.match(result.scope!.join(" "), /当前.*全部授权组织.*对照.*原运行的受限组织/);
+    assert.match(result.reference_label!, /原运行的受限组织/);
+    assert.doesNotMatch(JSON.stringify(result), /已失效/);
+  },
+);
+
+demoTest(
+  "Demo measures use their own dimensions and share only legal axes when switching",
+  async ({ service }) => {
+    const filters = [
+      { column: "organization_name", value: "产品与技术事业部" },
+      { column: "department_name", value: "工程研发" },
+    ];
+    const card = await query(service, localAdmin, {
+      metrics: ["avg_age", "headcount_plan_gap"],
+      clock: "2026-11",
+      filters,
+    });
+    const targets = explainableMeasures(card);
+    assert.equal(targets.length, 2);
+    const [age, gap] = targets;
+    assert.notEqual(age!.attribution!.default_dimension, gap!.attribution!.default_dimension);
+    for (const c of targets) {
+      const key = c.attribution!.default_dimension;
+      const a = await explain(service, localAdmin, {
+        run_id: card.run_id,
+        measure: c.key,
+        dimensions: [key],
+      });
+      assert.equal(a.measures.length, 2);
+      assert.equal(a.measure.default_dimension, key);
+      assert.equal(a.dimensions[0]?.status, "explained");
+      assert.equal(a.available_dimensions[0]?.key, key);
+      if (c === age) assert.equal(a.available_dimensions[0]?.also_for, undefined);
+      else assert.deepEqual(a.available_dimensions[0]?.also_for, [age!.key]);
+    }
+    const pinned = await query(service, localAdmin, {
+      metrics: ["avg_age", "headcount_plan_gap"],
+      clock: "2026-11",
+      filters: [
+        ...filters,
         {
-          id: "out",
-          op: "select",
-          from: "share",
-          cols: ["group_by", "headcount_share as proportion"],
+          column: "legal_entity_name",
+          value: (
+            await query(service, localAdmin, {
+              metrics: ["avg_age"],
+              clock: "2026-11",
+              filters,
+              group_by: ["legal_entity_name"],
+            })
+          ).rows[0]!.legal_entity_name!.value,
         },
-      ]);
-      assert.ok(!wrapped.columns.some((c) => c.attribution));
-      await assert.rejects(explain(service, localAdmin, { run_id: wrapped.run_id }), /不支持归因/);
-      const scaled = await inline([
-        { id: "staff", op: "scan", source: "employee_snapshot", time: "at(clock)" },
+      ],
+    });
+    assert.deepEqual(
+      explainableMeasures(pinned).map((c) => c.key),
+      ["avg_age"],
+    );
+  },
+);
+
+demoTest(
+  "Demo explanations retain observation exclusions, withhold degenerate calls and reject scaled overlap",
+  async ({ service }) => {
+    const cohort = await query(service, localAdmin, {
+      metrics: [{ unit_id: "new_hire_90d_attrition", params: { hire_year: 2026 } }],
+      clock: "2026-11",
+      compare_to: "mom",
+    });
+    const result = await explain(service, localAdmin, {
+      run_id: cohort.run_id,
+      dimensions: ["organization_name"],
+    });
+    assert.match(result.scope!.join(" "), /当前.*90 天.*93 条.*对照.*124 条/);
+    assert.deepEqual(formatAttributionForAgent(result).scope, result.scope);
+    assert.deepEqual(await service.cards.openAttribution(localAdmin, result.run_id), result);
+    const derived = await service.metrics.defineMetric(localAdmin, {
+      title: "在职记录数",
+      based_on: { unit_id: "active_headcount" },
+      params: [],
+      steps: [
+        { id: "base", op: "scan", source: "employee_snapshot", time: "at(clock)" },
         {
-          id: "orgs",
+          id: "total",
           op: "aggregate",
-          from: "staff",
+          from: "base",
           by: ["group_by"],
           measures: {
-            orgs: { op: "count_distinct", column: "organization_name", title: "组织数" },
+            active_headcount: {
+              op: "count",
+              column: "employee_id",
+              title: "在职人数",
+              quantity: "stock",
+            },
           },
         },
-        {
-          id: "scale",
-          op: "derive",
-          from: "orgs",
-          cols: { small: { expr: "orgs * 0.000000000001", title: "缩放组织数" } },
-        },
-        { id: "out", op: "select", from: "scale", cols: ["group_by", "small"] },
-      ]);
-      const data = await explain(service, localAdmin, {
-        run_id: scaled.run_id,
-        dimensions: ["job_level_band"],
+      ],
+    });
+    assert.ok(derived.ok, JSON.stringify(derived));
+    const original = await query(service, localAdmin, {
+      metrics: ["active_headcount"],
+      clock: "2026-11",
+    });
+    for (const compare_to of ["baseline", original.run_id]) {
+      const card = await query(service, localAdmin, {
+        metrics: [derived.metric_id],
+        clock: "2026-11",
+        compare_to,
       });
-      assert.equal(data.dimensions[0]!.status, "unconserved");
-    }),
+      const data = await explain(service, localAdmin, {
+        run_id: card.run_id,
+        dimensions: ["organization_name"],
+      });
+      assert.equal(data.comparison_kind, "caliber");
+      assert.match(data.current_label, /2026-11/);
+      assert.match(data.reference_label!, /2026-11/);
+    }
+    const inline = async (steps: object[]) =>
+      query(service, localAdmin, {
+        metrics: [{ inline: { title: "拆解测试", params: [], steps } }],
+        clock: "2026-11",
+      });
+    const wrapped = await inline([
+      { id: "share", op: "call", unit_id: "headcount_share", version: "1", group_by: "group_by" },
+      {
+        id: "out",
+        op: "select",
+        from: "share",
+        cols: ["group_by", "headcount_share as proportion"],
+      },
+    ]);
+    assert.ok(!wrapped.columns.some((c) => c.attribution));
+    await assert.rejects(explain(service, localAdmin, { run_id: wrapped.run_id }), /不支持归因/);
+    const scaled = await inline([
+      { id: "staff", op: "scan", source: "employee_snapshot", time: "at(clock)" },
+      {
+        id: "orgs",
+        op: "aggregate",
+        from: "staff",
+        by: ["group_by"],
+        measures: {
+          orgs: { op: "count_distinct", column: "organization_name", title: "组织数" },
+        },
+      },
+      {
+        id: "scale",
+        op: "derive",
+        from: "orgs",
+        cols: { small: { expr: "orgs * 0.000000000001", title: "缩放组织数" } },
+      },
+      { id: "out", op: "select", from: "scale", cols: ["group_by", "small"] },
+    ]);
+    const data = await explain(service, localAdmin, {
+      run_id: scaled.run_id,
+      dimensions: ["job_level_band"],
+    });
+    assert.equal(data.dimensions[0]!.status, "unconserved");
+  },
 );

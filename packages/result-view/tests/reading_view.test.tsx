@@ -1,4 +1,5 @@
-import { afterEach, expect, test } from "bun:test";
+// @vitest-environment happy-dom
+import { expect, test } from "bun:test";
 import { cleanup, render } from "./_dom.ts";
 import {
   buildDefinition,
@@ -33,8 +34,6 @@ import {
   use,
   usesOf,
 } from "./_reading.ts";
-
-afterEach(cleanup);
 
 /** Every entry of the definition lists under `scope`: its heading and the lines that stand under it. */
 const entries = (scope: ParentNode) =>

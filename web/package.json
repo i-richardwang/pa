@@ -8,9 +8,9 @@
     "#/*": "./src/*"
   },
   "scripts": {
-    "dev": "vite dev --port 8788",
-    "build": "vite build && vite build --config vite.widgets.config.ts",
-    "start": "node serve.js"
+    "dev": "bun --bun vite dev --port 8788",
+    "build": "bun --bun vite build && bun --bun vite build --config vite.widgets.config.ts",
+    "start": "bun serve.ts"
   },
   "dependencies": {
     "@base-ui/react": "1.9.0",

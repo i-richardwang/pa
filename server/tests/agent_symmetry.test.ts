@@ -3,7 +3,7 @@ import { strict as assert } from "node:assert";
 import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { test } from "bun:test";
 import { fileURLToPath } from "node:url";
 import { DEMO_DATA_DIR, DEMO_KERNEL_DIR as DEMO_PACKAGE_DIR, HAS_DEMO_DATA } from "./demo_paths.ts";
 import { agentHandoff } from "@pa/kernel/protocol";
@@ -805,42 +805,43 @@ test("the agent is configured only by a complete model endpoint", () => {
   assert.throws(() => readConfig({ ...env, PA_AGENT_BASE_URL: "ftp://llm.example.test" }));
 });
 
-test("the runtime starts boards without a model and adds the agent only when one is configured", {
-  skip: !HAS_DEMO_DATA,
-}, async () => {
-  const state = await mkdtemp(join(tmpdir(), "pa-agent-runtime-"));
-  const base = {
-    PA_ALLOW_OPEN: "1",
-    PA_SERVER_DATA_DIR: state,
-    PA_SEMANTIC_PACKAGE_DIR: DEMO_PACKAGE_DIR,
-    PA_SEMANTIC_DATA_DIR: DEMO_DATA_DIR,
-  };
-  try {
-    const plain = await openRuntime(readConfig(base));
+test.if(HAS_DEMO_DATA)(
+  "the runtime starts boards without a model and adds the agent only when one is configured",
+  async () => {
+    const state = await mkdtemp(join(tmpdir(), "pa-agent-runtime-"));
+    const base = {
+      PA_ALLOW_OPEN: "1",
+      PA_SERVER_DATA_DIR: state,
+      PA_SEMANTIC_PACKAGE_DIR: DEMO_PACKAGE_DIR,
+      PA_SEMANTIC_DATA_DIR: DEMO_DATA_DIR,
+    };
     try {
-      assert.ok(plain.kernel);
-      assert.ok(plain.boards);
-      assert.equal(plain.agent, undefined);
+      const plain = await openRuntime(readConfig(base));
+      try {
+        assert.ok(plain.kernel);
+        assert.ok(plain.boards);
+        assert.equal(plain.agent, undefined);
+      } finally {
+        await plain.close();
+      }
+      const withAgent = await openRuntime(
+        readConfig({
+          ...base,
+          PA_AGENT_BASE_URL: "https://llm.example.test/v1",
+          PA_AGENT_API_KEY: "test-key",
+          PA_AGENT_MODEL: "test-model",
+        }),
+      );
+      try {
+        assert.ok(withAgent.agent instanceof KernelAgentService);
+      } finally {
+        await withAgent.close();
+      }
     } finally {
-      await plain.close();
+      await rm(state, { recursive: true, force: true });
     }
-    const withAgent = await openRuntime(
-      readConfig({
-        ...base,
-        PA_AGENT_BASE_URL: "https://llm.example.test/v1",
-        PA_AGENT_API_KEY: "test-key",
-        PA_AGENT_MODEL: "test-model",
-      }),
-    );
-    try {
-      assert.ok(withAgent.agent instanceof KernelAgentService);
-    } finally {
-      await withAgent.close();
-    }
-  } finally {
-    await rm(state, { recursive: true, force: true });
-  }
-});
+  },
+);
 
 test("a run the answer never shows stays hidden but still governs its session", () =>
   withKernel(async ({ service, db }) => {
@@ -966,7 +967,7 @@ test("0015 turns in-place comparisons and agent card snapshots into immutable ru
     const [reference] = rows("SELECT * FROM kernel_run WHERE id = ?", referenceId);
     assert.ok(base && reference);
 
-    const legacy = await openSqlite(":memory:");
+    const legacy = openSqlite(":memory:");
     try {
       await migrateDatabase(legacy, await migrationsThrough(dir, 14));
       const insert = (table: string, row: Stored) =>

@@ -1,5 +1,6 @@
-import { afterEach, expect, test } from "bun:test";
-import { act, cleanup, render } from "./_dom.ts";
+// @vitest-environment happy-dom
+import { expect, jest, onTestFinished, test } from "bun:test";
+import { act, cleanup, fireEvent, render } from "./_dom.ts";
 import type { CanonicalHybridStep, CanonicalHybridUnit } from "@pa/kernel/protocol";
 import { parse } from "yaml";
 import { diffYaml, recipeBlocks, toYaml, yamlLines } from "../src/compiler/recipe_yaml.ts";
@@ -8,8 +9,6 @@ import { DefinitionView } from "../src/components/DefinitionView.tsx";
 import { SqlView } from "../src/components/SqlView.tsx";
 import { RecipeView } from "../src/components/RecipeView.tsx";
 import { base, button, click, p5Diff, recipe as stored } from "./_card.ts";
-
-afterEach(cleanup);
 
 const recipe: CanonicalHybridUnit = {
   ...stored,
@@ -239,7 +238,19 @@ test("引用的指标可以打开，没写版本的打不开；有改动的步�
   expect(other.container.querySelector("button")).toBeNull();
 });
 
-test("被带到的步骤滚入视野、取得焦点并亮一会儿；再次带到同一步重新点亮", async () => {
+function mockTimeouts() {
+  jest.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  onTestFinished(() => {
+    jest.useRealTimers();
+  });
+  return (ms: number) =>
+    act(() => {
+      jest.advanceTimersByTime(ms);
+    });
+}
+
+test("被带到的步骤滚入视野、取得焦点并亮一会儿；再次带到同一步重新点亮", () => {
+  const advance = mockTimeouts();
   const lit = () => container.querySelector("[data-highlighted]")?.getAttribute("data-step");
   const { container, rerender } = render(<RecipeView recipe={recipe} />);
   expect(lit()).toBeUndefined();
@@ -248,7 +259,9 @@ test("被带到的步骤滚入视野、取得焦点并亮一会儿；再次带�
   expect(document.activeElement).toBe(container.querySelector('[data-step="summary"]'));
   rerender(<RecipeView recipe={recipe} at={{ step: "events" }} />);
   expect(lit()).toBe("events");
-  await act(() => new Promise((done) => setTimeout(done, 2050)));
+  advance(1999);
+  expect(lit()).toBe("events");
+  advance(1);
   expect(lit()).toBeUndefined();
   rerender(<RecipeView recipe={recipe} at={{ step: "events" }} />);
   expect(lit()).toBe("events");
@@ -279,10 +292,13 @@ test("切换定义后忽略旧回执，宿主拒绝时不展示异常原文", as
   expect(container.querySelector("[data-copied]")).not.toBeNull();
   rerender(view("丙"));
   expect(container.querySelector("[data-copied]")).toBeNull();
-  await click(button(container, "复制 YAML"));
+  const advance = mockTimeouts();
   await act(async () => {
-    await Bun.sleep(2050);
+    fireEvent.click(button(container, "复制 YAML"));
   });
+  advance(1999);
+  expect(container.querySelector("[data-copied]")).not.toBeNull();
+  advance(1);
   expect(container.querySelector("[data-copied]")).toBeNull();
 });
 

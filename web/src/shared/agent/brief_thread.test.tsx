@@ -1,3 +1,4 @@
+// @vitest-environment happy-dom
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { TRUST_BADGE_LABEL } from "@pa/kernel/protocol";
 import {

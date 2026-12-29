@@ -17,6 +17,6 @@ const envDir = process.env.PA_DEMO_DATA_DIR?.trim();
  * - Otherwise fall back to the local checkout directory and skip Demo-only tests when absent.
  */
 export const DEMO_DATA_DIR = envDir ? resolve(envDir) : DEFAULT_DEMO_DATA_DIR;
-export const DEMO_DATA_EXPLICIT = Boolean(envDir);
+
 export const HAS_DEMO_DATA =
-  DEMO_DATA_EXPLICIT || existsSync(join(DEMO_DATA_DIR, "current", "manifest.json"));
+  Boolean(envDir) || existsSync(join(DEMO_DATA_DIR, "current", "manifest.json"));

@@ -40,7 +40,16 @@
         "useOptionalChain": "error"
       },
       "style": {
-        "noNonNullAssertion": "off"
+        "noNonNullAssertion": "off",
+        "noRestrictedImports": {
+          "level": "error",
+          "options": {
+            "paths": {
+              "node:sqlite": "请使用 bun:sqlite。",
+              "node:test": "请使用 bun:test 注册测试和生命周期钩子。"
+            }
+          }
+        }
       }
     }
   },

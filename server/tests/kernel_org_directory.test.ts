@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { rename } from "node:fs/promises";
 import { join } from "node:path";
-import { test } from "node:test";
+import { test } from "bun:test";
 import { DuckDBInstance } from "@duckdb/node-api";
 import type { ScopedOrgScope } from "@pa/kernel/protocol";
 import { KernelRequestError } from "../src/kernel/errors.ts";

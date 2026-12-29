@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { after, test } from "node:test";
+import { afterAll, test } from "bun:test";
 import { DuckDBInstance } from "@duckdb/node-api";
 import {
   attributeDimension,
@@ -32,7 +32,7 @@ import type { Scalar } from "../src/protocol/types.ts";
 import { plain, VIEWERS } from "./fixture.ts";
 
 const instance = await DuckDBInstance.create(":memory:");
-after(() => instance.closeSync());
+afterAll(() => instance.closeSync());
 const conn = await instance.connect();
 try {
   // Region is missing for some people on both sides, and `tiny` holds two people.

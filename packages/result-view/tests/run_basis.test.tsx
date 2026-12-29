@@ -1,4 +1,5 @@
-import { afterEach, expect, test } from "bun:test";
+// @vitest-environment happy-dom
+import { expect, test } from "bun:test";
 import { cleanup, render } from "./_dom.ts";
 import {
   drillableCell,
@@ -12,8 +13,6 @@ import {
 import { CardFooter, RunBasis } from "../src/components/RunBasis.tsx";
 import { ResultNotes } from "../src/components/CardHeader.tsx";
 import { base, button, click } from "./_card.ts";
-
-afterEach(cleanup);
 
 test("名单入口、直达链接和运行依据以同一单元格权限为准", () => {
   const card: CrystalBoxPayload = {

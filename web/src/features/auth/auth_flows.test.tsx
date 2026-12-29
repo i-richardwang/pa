@@ -1,3 +1,4 @@
+// @vitest-environment happy-dom
 import {
   afterAll,
   afterEach,
@@ -9,47 +10,12 @@ import {
   setSystemTime,
   test,
 } from "bun:test";
-import { dirname, resolve } from "node:path";
+import { resolve } from "node:path";
+import * as rtl from "../../../tests/query_dom";
 import type { ApiKey, CreatedApiKey, PrincipalView } from "@pa/server/console-protocol";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { Window } from "happy-dom";
-import * as React from "react";
+import type * as React from "react";
 import { CHINESE, UiScope } from "#/ui/index";
-
-const DOM_GLOBALS = [
-  "window",
-  "self",
-  "document",
-  "navigator",
-  "HTMLElement",
-  "SVGElement",
-  "Element",
-  "Node",
-  "Text",
-  "Comment",
-  "DocumentFragment",
-  "Document",
-  "HTMLInputElement",
-  "HTMLButtonElement",
-  "HTMLDivElement",
-  "HTMLSpanElement",
-  "HTMLFormElement",
-  "HTMLLabelElement",
-  "Event",
-  "CustomEvent",
-  "MouseEvent",
-  "KeyboardEvent",
-  "FocusEvent",
-  "PointerEvent",
-  "InputEvent",
-  "MutationObserver",
-  "ResizeObserver",
-  "getComputedStyle",
-  "requestAnimationFrame",
-  "cancelAnimationFrame",
-  "NodeFilter",
-  "Range",
-] as const;
 
 const MEMBER: PrincipalView = {
   userId: "u_member",
@@ -68,115 +34,6 @@ const MEMBER: PrincipalView = {
   ],
   drilldownSources: [],
 };
-
-function installHappyDom(): {
-  resetBody: () => void;
-  teardown: () => Promise<void>;
-} {
-  const win = new Window({ url: "http://localhost:8788/" });
-  const saved = new Map<string, PropertyDescriptor | undefined>();
-  const globalRecord = globalThis as Record<string, unknown>;
-
-  saved.set(
-    "IS_REACT_ACT_ENVIRONMENT",
-    Object.getOwnPropertyDescriptor(globalThis, "IS_REACT_ACT_ENVIRONMENT"),
-  );
-  Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", {
-    configurable: true,
-    writable: true,
-    value: true,
-  });
-
-  for (const key of DOM_GLOBALS) {
-    saved.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
-    const value =
-      key === "window" || key === "self" ? win : (win as unknown as Record<string, unknown>)[key];
-    if (value !== undefined) {
-      const bound =
-        typeof value === "function" &&
-        (key === "getComputedStyle" ||
-          key === "requestAnimationFrame" ||
-          key === "cancelAnimationFrame")
-          ? value.bind(win)
-          : value;
-      Object.defineProperty(globalThis, key, {
-        configurable: true,
-        writable: true,
-        value: bound,
-      });
-    }
-  }
-
-  const winRecord = win as unknown as Record<string, unknown>;
-  if (typeof winRecord.PointerEvent === "undefined") {
-    winRecord.PointerEvent = win.MouseEvent;
-  }
-  if (typeof globalRecord.PointerEvent === "undefined") {
-    Object.defineProperty(globalThis, "PointerEvent", {
-      configurable: true,
-      writable: true,
-      value: win.MouseEvent,
-    });
-  }
-  if (typeof globalRecord.ResizeObserver === "undefined") {
-    Object.defineProperty(globalThis, "ResizeObserver", {
-      configurable: true,
-      writable: true,
-      value: class {
-        observe() {}
-        unobserve() {}
-        disconnect() {}
-      },
-    });
-  }
-
-  const pendingRafs = new Set<ReturnType<typeof setTimeout>>();
-  const raf = (cb: FrameRequestCallback) => {
-    const id = setTimeout(() => {
-      pendingRafs.delete(id);
-      cb(Date.now());
-    }, 0);
-    pendingRafs.add(id);
-    return id as unknown as number;
-  };
-  const cancelRaf = (id: number) => {
-    const handle = id as unknown as ReturnType<typeof setTimeout>;
-    clearTimeout(handle);
-    pendingRafs.delete(handle);
-  };
-  winRecord.requestAnimationFrame = raf;
-  winRecord.cancelAnimationFrame = cancelRaf;
-  Object.defineProperty(globalThis, "requestAnimationFrame", {
-    configurable: true,
-    writable: true,
-    value: raf,
-  });
-  Object.defineProperty(globalThis, "cancelAnimationFrame", {
-    configurable: true,
-    writable: true,
-    value: cancelRaf,
-  });
-
-  return {
-    resetBody: () => {
-      for (const id of pendingRafs) clearTimeout(id);
-      pendingRafs.clear();
-      win.document.body.innerHTML = "";
-    },
-    teardown: async () => {
-      for (const id of pendingRafs) clearTimeout(id);
-      pendingRafs.clear();
-      await win.happyDOM.close();
-      for (const [key, desc] of saved) {
-        if (desc) {
-          Object.defineProperty(globalThis, key, desc);
-        } else {
-          delete globalRecord[key];
-        }
-      }
-    },
-  };
-}
 
 test("认证错误优先显示结构化与已知原因，429 按状态提示，未知英文消息回退页面提示", async () => {
   const { resolveAuthErrorMessage } = await import("./auth_format");
@@ -198,15 +55,13 @@ test("认证错误优先显示结构化与已知原因，429 按状态提示，�
 });
 
 describe("Auth / Consent / Account / API Keys 交互", () => {
-  let dom: ReturnType<typeof installHappyDom>;
-  let rtl: typeof import("@testing-library/react/pure");
   let authMod: typeof import("./index");
-  let originalFetch: typeof globalThis.fetch;
+  const originalFetch = globalThis.fetch;
 
   const sessionFnPath = resolve(import.meta.dir, "../../functions/session.ts");
   const keysFnPath = resolve(import.meta.dir, "../../functions/admin.ts");
 
-  let principalImpl: PrincipalView | null = null;
+  let principalImpl: PrincipalView | null;
   let publicClientImpl: (opts: { data: { client_id: string; oauth_query: string } }) => Promise<{
     client_id: string;
     client_name?: string;
@@ -223,35 +78,8 @@ describe("Auth / Consent / Account / API Keys 交互", () => {
   let originalKeysExports: Record<string, unknown>;
 
   beforeAll(async () => {
-    const baseUiDir = dirname(Bun.resolveSync("@base-ui/react/package.json", import.meta.dir));
-    const isoEffectPath = Bun.resolveSync("@base-ui/utils/useIsoLayoutEffect", baseUiDir);
-    const runLayoutEffect = React.useLayoutEffect;
-    mock.module(isoEffectPath, () => ({
-      useIsoLayoutEffect(effect: React.EffectCallback, deps?: React.DependencyList) {
-        if (typeof document !== "undefined") {
-          runLayoutEffect(effect, deps);
-        }
-      },
-    }));
-
     originalSessionExports = { ...(await import(sessionFnPath)) };
     originalKeysExports = { ...(await import(keysFnPath)) };
-
-    publicClientImpl = async ({ data }) => ({
-      client_id: data.client_id,
-      client_name: "默认应用",
-    });
-    listApiKeysImpl = async () => [];
-    createApiKeyImpl = async ({ data }) => ({
-      id: "key_created",
-      name: data.name,
-      prefix: "pa_test",
-      created_at: "2026-06-01T10:00:00.000Z",
-      last_request: null,
-      expires_at: null,
-      key: "pa_secret_token_once_only_123456",
-    });
-    revokeApiKeyImpl = async () => ({ ok: true });
 
     mock.module(sessionFnPath, () => ({
       ...originalSessionExports,
@@ -270,26 +98,35 @@ describe("Auth / Consent / Account / API Keys 交互", () => {
       revokeApiKeyFn: (opts: { data: { id: string } }) => revokeApiKeyImpl(opts),
     }));
 
-    dom = installHappyDom();
-    rtl = await import("@testing-library/react/pure");
     authMod = await import("./index");
-    originalFetch = globalThis.fetch;
   });
 
   beforeEach(() => {
-    globalThis.fetch = originalFetch;
+    principalImpl = null;
+    publicClientImpl = async ({ data }) => ({
+      client_id: data.client_id,
+      client_name: "默认应用",
+    });
+    listApiKeysImpl = async () => [];
+    createApiKeyImpl = async ({ data }) => ({
+      id: "key_created",
+      name: data.name,
+      prefix: "pa_test",
+      created_at: "2026-06-01T10:00:00.000Z",
+      last_request: null,
+      expires_at: null,
+      key: "pa_secret_token_once_only_123456",
+    });
+    revokeApiKeyImpl = async () => ({ ok: true });
   });
 
   afterEach(() => {
-    rtl.cleanup();
-    dom.resetBody();
     globalThis.fetch = originalFetch;
   });
 
-  afterAll(async () => {
+  afterAll(() => {
     mock.module(sessionFnPath, () => originalSessionExports);
     mock.module(keysFnPath, () => originalKeysExports);
-    await dom.teardown();
   });
 
   function renderWithQuery(node: React.ReactElement) {

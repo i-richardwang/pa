@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { after, describe, test } from "node:test";
+import { afterAll, describe, test } from "bun:test";
 import { resolveArtifactClock, UnitRegistry } from "../src/engine/lifecycle.ts";
 import {
   classifyTimeExpr,
@@ -32,7 +32,7 @@ import {
 } from "./fixture.ts";
 
 const fx = await buildFixture();
-after(() => fx.cleanup());
+afterAll(() => fx.cleanup());
 
 async function run(
   u: AnalysisUnit,

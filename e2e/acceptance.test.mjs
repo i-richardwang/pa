@@ -8,7 +8,7 @@ import { createServer as createHttpServer } from "node:http";
 import { createRequire } from "node:module";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { DatabaseSync } from "node:sqlite";
+import { Database } from "bun:sqlite";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -163,26 +163,24 @@ async function cardMenu(page, card, action) {
   const compact = await card.getAttribute("data-compact-tools");
   const name = save ? "保存" : compact ? "调整查询" : "更多操作";
   await button(save || compact ? page : card, name).click();
-  const menu = page.getByRole(name === "调整查询" ? "dialog" : "menu", { name, exact: true });
+  const drawer = name === "调整查询";
+  const menu = page.getByRole(drawer ? "dialog" : "menu", { name, exact: true });
   await menu.waitFor();
-  return menu;
+  return {
+    menu,
+    item: menu.getByRole(drawer ? "button" : "menuitem", { name: action, exact: true }),
+  };
 }
 /** Runs an action of the card, be it named in its header or kept in its menu. */
 async function cardAction(page, card, name) {
   if ((await button(card, name).count()) > 0) return button(card, name).click();
-  const owner = await cardMenu(page, card, name);
-  await owner
-    .getByRole((await owner.getAttribute("role")) === "dialog" ? "button" : "menuitem", {
-      name,
-      exact: true,
-    })
-    .click();
+  const { item } = await cardMenu(page, card, name);
+  await item.click();
 }
 async function offersCardAction(page, card, name) {
   if ((await button(card, name).count()) > 0) return true;
-  if ((await button(card, "更多操作").count()) === 0) return false;
-  const menu = await cardMenu(page, card, name);
-  const offered = await menu.getByRole("menuitem", { name, exact: true }).count();
+  const { menu, item } = await cardMenu(page, card, name);
+  const offered = await item.count();
   await menu.page().keyboard.press("Escape");
   await menu.waitFor({ state: "hidden" });
   return offered > 0;
@@ -1014,6 +1012,7 @@ async function verifyAgentDefinitionBaselineAndCertify(page, baseURL, publicatio
   await readyCard(stage).getByRole("heading", { name: derivedCardTitle }).waitFor();
   assert.equal(await dock.count(), 0);
   await page.setViewportSize(desktop);
+  await button(readyCard(stage), "更多操作").waitFor();
 
   // A run-local metric card can be saved as a view (keeping local_units on the view without
   // silently registering a personal metric) or explicitly extracted into "My Metrics", and cannot
@@ -2048,7 +2047,9 @@ async function verifyExploreContinuity(page) {
   await page.getByRole("tab", { name: "官方视图" }).click();
   assert.equal(await search.inputValue(), "离职率");
   await search.clear();
-  const domain = page.getByRole("combobox", { name: "业务域" });
+  const domain = page
+    .getByRole("tabpanel", { name: "官方视图" })
+    .getByRole("combobox", { name: "业务域" });
   await domain.click();
   await page.getByRole("option", { name: "人员流动", exact: true }).click();
   await open.press("Enter");
@@ -2126,6 +2127,7 @@ async function verifyCompactControls(page) {
   assert.equal(await search.inputValue(), "");
   await search.press("Escape");
   await catalog.waitFor({ state: "hidden" });
+  await button(page, "选择指标分析").and(page.locator(":focus")).waitFor();
 
   await page.goto("/boards");
   const filter = button(page, "看板筛选与排序");
@@ -5789,7 +5791,7 @@ async function verifyMobileAndDarkTheme(page, boardPath) {
 }
 
 async function startServer(env) {
-  const server = spawn(process.execPath, ["web/serve.js"], {
+  const server = spawn(process.execPath, ["web/serve.ts"], {
     cwd: root,
     env,
     stdio: ["ignore", "inherit", "inherit"],
@@ -5832,7 +5834,7 @@ async function verifyWorkEmail(newPage, env, dir) {
     delete otpEnv.PA_USER_PASSWORD;
     execFileSync(
       process.execPath,
-      ["server/dist/cli/create_user.js", adminEmail, "验收管理员", "admin"],
+      ["server/src/cli/create_user.ts", adminEmail, "验收管理员", "admin"],
       { cwd: root, env: otpEnv },
     );
     server = await startServer(otpEnv);
@@ -5864,7 +5866,7 @@ async function verifyWorkEmail(newPage, env, dir) {
     await admin.getByRole("row").filter({ hasText: adminEmail }).waitFor();
     // An in-flight request can otherwise renew the fixture before the reload under test.
     await admin.waitForLoadState("networkidle");
-    const authDb = new DatabaseSync(join(otpEnv.PA_SERVER_DATA_DIR, "auth.db"));
+    const authDb = new Database(join(otpEnv.PA_SERVER_DATA_DIR, "auth.db"));
     try {
       authDb
         .prepare("UPDATE session SET expiresAt=?")
@@ -5934,7 +5936,7 @@ async function main() {
   let browser;
   try {
     const cli = (name, ...args) =>
-      execFileSync(process.execPath, [`server/dist/cli/${name}.js`, ...args], {
+      execFileSync(process.execPath, [`server/src/cli/${name}.ts`, ...args], {
         cwd: root,
         env,
         encoding: "utf8",

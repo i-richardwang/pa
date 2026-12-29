@@ -1,12 +1,11 @@
-import { afterEach, expect, test } from "bun:test";
+// @vitest-environment happy-dom
+import { expect, test } from "bun:test";
 import { cleanup, render } from "./_dom.ts";
 import { type DefinitionDiff, DefinitionDiffSchema } from "@pa/kernel/protocol";
 import { changedSteps, keptNames } from "../src/compiler/recipe_yaml.ts";
 import { MetricChanges, RecipeDiffView } from "../src/components/RecipeDiffView.tsx";
 import { button, click, labelled, p5Diff } from "./_card.ts";
 import { column, field, leaf, literal, matched, op, read, turnover } from "./_reading.ts";
-
-afterEach(cleanup);
 
 const lines = (scope: ParentNode) =>
   Array.from(scope.querySelectorAll(".font-mono > p"), (p) => p.textContent);

@@ -1,6 +1,6 @@
 import { compareSql } from "./reference_check.ts";
 import assert from "node:assert/strict";
-import { after, test } from "node:test";
+import { afterAll, test } from "bun:test";
 import { compileDrilldown, compileGraph } from "../src/engine/compiler.ts";
 import { compileHybridUnit, formatHybridUnit } from "../src/engine/hybrid.ts";
 import { defineCatalog, type SourceSpec } from "../src/engine/catalog.ts";
@@ -23,7 +23,7 @@ import {
 } from "./fixture.ts";
 
 const fx = await buildFixture();
-after(() => fx.cleanup());
+afterAll(() => fx.cleanup());
 const conn = await fx.instance.connect();
 try {
   for (const [name, keys] of [

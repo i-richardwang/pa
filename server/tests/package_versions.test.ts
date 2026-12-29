@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test } from "bun:test";
 import { checkUnitsInOrder, compilePackageUnit } from "../src/kernel/catalog_loader.ts";
 import { HEADCOUNT_UNIT, withKernel } from "./kernel_fixture.ts";
 

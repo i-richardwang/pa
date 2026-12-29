@@ -1,8 +1,9 @@
+// @vitest-environment happy-dom
 import { afterAll, afterEach, beforeAll, describe, expect, mock, test } from "bun:test";
+import * as rtl from "../../../tests/query_dom";
 import { resolve } from "node:path";
 import type { BoardSummary } from "@pa/server/console-protocol";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { installHappyDom } from "../../../tests/happy_dom";
 import type { BoardScope } from "./board_model";
 
 const summary = (index: number, over: Partial<BoardSummary> = {}): BoardSummary =>
@@ -23,8 +24,6 @@ const summary = (index: number, over: Partial<BoardSummary> = {}): BoardSummary 
 describe("看板列表", () => {
   const boardsFnPath = resolve(import.meta.dir, "../../functions/boards.ts");
   let original: Record<string, unknown>;
-  let teardown: () => Promise<void>;
-  let rtl: typeof import("@testing-library/react/pure");
   let ui: typeof import("#/ui/index");
   let BoardsListPage: typeof import("./BoardsListPage").BoardsListPage;
   let boards: BoardSummary[] = [];
@@ -39,21 +38,17 @@ describe("看板列表", () => {
         return boards.filter(({ title }) => title.includes(data.search ?? ""));
       },
     }));
-    teardown = installHappyDom();
-    rtl = await import("@testing-library/react/pure");
     ui = await import("#/ui/index");
     ({ BoardsListPage } = await import("./BoardsListPage"));
   });
 
   afterEach(() => {
-    rtl.cleanup();
     boards = [];
     refusal = null;
   });
 
-  afterAll(async () => {
+  afterAll(() => {
     mock.module(boardsFnPath, () => original);
-    await teardown();
   });
 
   function PageTabs() {

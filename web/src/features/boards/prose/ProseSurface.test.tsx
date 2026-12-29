@@ -1,11 +1,10 @@
+// @vitest-environment happy-dom
 import { expect, mock, test } from "bun:test";
-import { installHappyDom } from "../../../../tests/happy_dom";
+import { act, cleanup, fireEvent, render, within } from "@testing-library/react";
+import { Editor } from "@tiptap/core";
+import { ProseSurface, proseExtensions, documentContent } from "./index";
 
 test("中文合成输入时不接管按键，确认斜杠命令后光标仍停留在原来的文字之间", async () => {
-  const restore = installHappyDom();
-  const { Editor } = await import("@tiptap/core");
-  const { render, within, act, fireEvent, cleanup } = await import("@testing-library/react/pure");
-  const { ProseSurface, proseExtensions, documentContent } = await import("./index");
   const onView = mock(() => {});
   const editor = new Editor({ extensions: proseExtensions(), content: "<p>分组对照</p>" });
   try {
@@ -45,14 +44,10 @@ test("中文合成输入时不接管按键，确认斜杠命令后光标仍停�
   } finally {
     cleanup();
     editor.destroy();
-    await restore();
   }
 });
 
 test("纯文本粘贴可以导入 Markdown 表格和标题，整次粘贴可一次撤销", async () => {
-  const restore = installHappyDom();
-  const { Editor } = await import("@tiptap/core");
-  const { proseExtensions } = await import("./schema");
   const editor = new Editor({ extensions: proseExtensions(), content: "<p></p>" });
   try {
     const markdown = "## 季度对比\n\n| 季度 | 人数 |\n| --- | ---: |\n| Q2 | 10 |";
@@ -64,14 +59,10 @@ test("纯文本粘贴可以导入 Markdown 表格和标题，整次粘贴可一�
     expect(editor.isEmpty).toBe(true);
   } finally {
     editor.destroy();
-    await restore();
   }
 });
 
 test("删除原有文字或移动光标不会激活旧斜杠，键入的命令在光标离开时成为正文", async () => {
-  const restore = installHappyDom();
-  const { Editor } = await import("@tiptap/core");
-  const { proseExtensions, documentContent } = await import("./index");
   const editor = new Editor({ extensions: proseExtensions(), content: "<p>产品/线数据</p>" });
   try {
     editor.commands.setTextSelection(5);
@@ -87,6 +78,5 @@ test("删除原有文字或移动光标不会激活旧斜杠，键入的命令�
     expect(documentContent(editor).textContent).toBe("//图产品/数据");
   } finally {
     editor.destroy();
-    await restore();
   }
 });

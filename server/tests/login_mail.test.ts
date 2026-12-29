@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { once } from "node:events";
 import { createServer } from "node:net";
-import { test } from "node:test";
+import { test } from "bun:test";
 import { createLoginMailer, readLoginMailConfig } from "../src/core/login_mail.ts";
 
 const relay = { PA_SMTP_HOST: "smtp.example.test", PA_SMTP_FROM: "pa@example.test" };

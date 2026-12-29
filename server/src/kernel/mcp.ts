@@ -240,30 +240,30 @@ export function createKernelMcpServer(
           ),
         origin,
       );
-    const handler = async (input: unknown, { mcpReq }: ServerContext) => {
-      // The transport closes `closed`; the client cancels one call through `mcpReq`.
-      const signal = closed ? AbortSignal.any([closed, mcpReq.signal]) : mcpReq.signal;
-      const envelope: ExecutionEnvelope = { signal, channel: "mcp" };
-      let args = input;
-      if (tool.visibility === "app") {
-        const { widget_token: token, ...rest } =
-          typeof input === "object" && input !== null && !Array.isArray(input)
-            ? (input as Record<string, unknown>)
-            : {};
-        const runId = typeof rest.run_id === "string" ? rest.run_id : "";
-        if (!verifyWidgetToken(widgetSecret, principal.userId, runId, token, tool.name)) {
-          const error = cardToolRefusal(tool.name, token);
-          return reply(
-            await auditTool(kernel, principal, envelope, tool.name, async () => ({
-              ok: false,
-              error,
-            })),
-          );
+    const handler = (input: unknown, { mcpReq }: ServerContext) =>
+      kernel.lifecycle.run(async () => {
+        const signal = kernel.lifecycle.signalFor(closed, mcpReq.signal);
+        const envelope: ExecutionEnvelope = { signal, channel: "mcp" };
+        let args = input;
+        if (tool.visibility === "app") {
+          const { widget_token: token, ...rest } =
+            typeof input === "object" && input !== null && !Array.isArray(input)
+              ? (input as Record<string, unknown>)
+              : {};
+          const runId = typeof rest.run_id === "string" ? rest.run_id : "";
+          if (!verifyWidgetToken(widgetSecret, principal.userId, runId, token, tool.name)) {
+            const error = cardToolRefusal(tool.name, token);
+            return reply(
+              await auditTool(kernel, principal, envelope, tool.name, async () => ({
+                ok: false,
+                error,
+              })),
+            );
+          }
+          args = rest;
         }
-        args = rest;
-      }
-      return reply(await tool.execute(principal, args, envelope));
-    };
+        return reply(await tool.execute(principal, args, envelope));
+      });
     if (tool.card) registerAppTool(server, tool.name, config, handler);
     else server.registerTool(tool.name, config, handler);
   }

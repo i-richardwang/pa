@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { after, describe, test } from "node:test";
+import { afterAll, describe, test } from "bun:test";
 import { buildDefinition } from "../src/engine/definition.ts";
 import { diffDefinitions } from "../src/engine/diff.ts";
 import { censorScopes, projectRunFacts } from "../src/engine/run_facts.ts";
@@ -26,7 +26,7 @@ import {
 import { buildFixture, orgHealthUnit, unit, VIEWERS } from "./fixture.ts";
 
 const fx = await buildFixture();
-after(() => fx.cleanup());
+afterAll(() => fx.cleanup());
 const context = {
   catalog: fx.catalog,
   registry: new UnitRegistry(),

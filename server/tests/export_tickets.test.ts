@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
-import { test } from "node:test";
+import { test } from "bun:test";
 import { type Config, readConfig } from "../src/config.ts";
 import { type Accounts, localAdmin, openAuth } from "../src/core/auth.ts";
 import { EXPORT_TICKET_TTL_MS, ExportTicketStore } from "../src/kernel/export_tickets.ts";
@@ -23,7 +23,7 @@ import {
   scripted,
   sessionOf,
 } from "./agent_fixture.ts";
-import { HAS_DEMO_DATA, withDemoService } from "./demo_fixture.ts";
+import { demoTest } from "./demo_fixture.ts";
 import { defineAndQuery, PACK_IDS, PRINCIPALS, withKernel } from "./kernel_fixture.ts";
 import { protocolFixture } from "./protocol_fixture.ts";
 
@@ -170,36 +170,34 @@ test("create_export describes the file it links to, and the link delivers exactl
     );
   }));
 
-test(
+demoTest(
   "an export states the overall figures beside the file, never as one of its rows",
-  { skip: !HAS_DEMO_DATA },
-  () =>
-    withDemoService(async ({ service }) => {
-      const exports = { baseUrl: BASE, tickets: new ExportTicketStore() };
-      const surface = createKernelToolSurface({ kernel: service, exports });
-      const run = async (name: string, input: unknown) => {
-        const outcome = await surface
-          .modelToolsFor(localAdmin)
-          .find((t) => t.name === name)!
-          .execute(localAdmin, input);
-        assert.ok(outcome.ok, JSON.stringify(outcome));
-        return outcome.structured;
-      };
-      const read = await run("query", {
-        metrics: ["active_headcount"],
-        group_by: ["job_level_band"],
-        compare_to: "mom",
-      });
-      assert.ok(read.overall_row);
-      const made = await run("create_export", { run_id: read.run_id });
-      assert.deepEqual(made.overall_row, read.overall_row);
-      assert.equal(made.row_count, read.total_rows);
-      const { overall_delta } = read.comparison as { overall_delta: unknown[] };
-      assert.equal(overall_delta.length, 1);
-      assert.deepEqual(made.comparison, read.comparison);
-      const { content } = await service.queries.exportCsv(localAdmin, { run_id: read.run_id });
-      assert.equal(content.trimEnd().split("\r\n").length, 1 + (made.row_count as number));
-    }),
+  async ({ service }) => {
+    const exports = { baseUrl: BASE, tickets: new ExportTicketStore() };
+    const surface = createKernelToolSurface({ kernel: service, exports });
+    const run = async (name: string, input: unknown) => {
+      const outcome = await surface
+        .modelToolsFor(localAdmin)
+        .find((t) => t.name === name)!
+        .execute(localAdmin, input);
+      assert.ok(outcome.ok, JSON.stringify(outcome));
+      return outcome.structured;
+    };
+    const read = await run("query", {
+      metrics: ["active_headcount"],
+      group_by: ["job_level_band"],
+      compare_to: "mom",
+    });
+    assert.ok(read.overall_row);
+    const made = await run("create_export", { run_id: read.run_id });
+    assert.deepEqual(made.overall_row, read.overall_row);
+    assert.equal(made.row_count, read.total_rows);
+    const { overall_delta } = read.comparison as { overall_delta: unknown[] };
+    assert.equal(overall_delta.length, 1);
+    assert.deepEqual(made.comparison, read.comparison);
+    const { content } = await service.queries.exportCsv(localAdmin, { run_id: read.run_id });
+    assert.equal(content.trimEnd().split("\r\n").length, 1 + (made.row_count as number));
+  },
 );
 
 test("a promised download keeps the runs behind it, a comparison's reference included", () =>

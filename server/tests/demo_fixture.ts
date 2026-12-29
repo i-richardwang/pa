@@ -1,21 +1,20 @@
 import { readFileSync } from "node:fs";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtempDisposable, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { test } from "bun:test";
 import { KernelBoardService } from "../src/kernel/boards.ts";
 import { KernelService } from "../src/kernel/service.ts";
 import type { AccessPackSources } from "../src/protocol/accounts.ts";
 import { upsertAccessPack } from "../src/storage/access_packs.ts";
-import { migrateDatabase } from "../src/storage/migrator.ts";
-import { openSqlite, type SqliteDatabase } from "../src/storage/sqlite.ts";
-import { DEMO_DATA_DIR, DEMO_DATA_EXPLICIT, DEMO_KERNEL_DIR, HAS_DEMO_DATA } from "./demo_paths.ts";
-import { PACK_IDS } from "./kernel_fixture.ts";
+import type { SqliteDatabase } from "../src/storage/sqlite.ts";
+import { DEMO_DATA_DIR, DEMO_KERNEL_DIR, HAS_DEMO_DATA } from "./demo_paths.ts";
+import { fixtureDatabase, PACK_IDS } from "./kernel_fixture.ts";
 
-export { DEMO_DATA_DIR, DEMO_DATA_EXPLICIT, DEMO_KERNEL_DIR, HAS_DEMO_DATA };
+export { DEMO_DATA_DIR, DEMO_KERNEL_DIR, HAS_DEMO_DATA };
 
-export interface DemoServiceContext {
-  db: Awaited<ReturnType<typeof openSqlite>>;
+interface DemoServiceContext {
+  db: SqliteDatabase;
   service: KernelService;
   webDir: string;
   boards: KernelBoardService;
@@ -84,37 +83,29 @@ export function seedDemoAccessPacks(db: SqliteDatabase): void {
   }
 }
 
-export async function withDemoService(fn: (ctx: DemoServiceContext) => Promise<void>) {
-  const tmp = await mkdtemp(join(tmpdir(), "pa-demo-kernel-"));
-  const webDir = join(tmp, "web");
+async function withDemoService(fn: (ctx: DemoServiceContext) => Promise<void>) {
+  await using tmp = await mkdtempDisposable(join(tmpdir(), "pa-demo-kernel-"));
+  const webDir = join(tmp.path, "web");
   await mkdir(join(webDir, "widget"), { recursive: true });
   await writeFile(join(webDir, "widget", "crystal.html"), "<title>crystal</title>");
-  const db = await openSqlite(":memory:");
-  let service: KernelService | undefined;
+  using db = await fixtureDatabase();
+  seedDemoAccessPacks(db);
+  const service = await KernelService.open({
+    db,
+    packageDir: DEMO_KERNEL_DIR,
+    dataDir: DEMO_DATA_DIR,
+  });
   try {
-    await migrateDatabase(db);
-    seedDemoAccessPacks(db);
-    service = await KernelService.open({
-      db,
-      packageDir: DEMO_KERNEL_DIR,
-      dataDir: DEMO_DATA_DIR,
-    });
     await fn({ db, service, webDir, boards: new KernelBoardService({ db, kernel: service }) });
   } finally {
-    service?.close();
-    db.close();
-    await rm(tmp, { recursive: true, force: true });
+    await service.close();
   }
 }
 
-/**
- * Registers a Demo-backed test that automatically skips when local Demo data is absent, while
- * failing hard if an explicit `PA_DEMO_DATA_DIR` was configured with missing/invalid data (C1).
- */
 export function demoTest(
   name: string,
   fn: (ctx: DemoServiceContext) => Promise<void>,
   options: { timeout?: number } = {},
 ) {
-  test(name, { ...options, skip: !HAS_DEMO_DATA }, () => withDemoService(fn));
+  test.if(HAS_DEMO_DATA)(name, () => withDemoService(fn), options);
 }

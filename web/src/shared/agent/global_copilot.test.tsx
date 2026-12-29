@@ -1,3 +1,4 @@
+// @vitest-environment happy-dom
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { agentHarness, answered, asked, cardOf, sessionOf } from "../../../tests/agent_harness";
 import type { AgentCopilot, PageContext } from "./copilot_context";

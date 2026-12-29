@@ -5,7 +5,7 @@ import { DEMO_DATA_DIR, DEMO_KERNEL_DIR as DEMO_DIR, HAS_DEMO_DATA } from "./dem
 import { cp, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { setDefaultTimeout, test } from "bun:test";
 import { fileURLToPath } from "node:url";
 import { DuckDBInstance } from "@duckdb/node-api";
 import {
@@ -13,6 +13,9 @@ import {
   validateKernelPackage,
   type KernelPackageReport,
 } from "../src/cli/kernel_package_validator.ts";
+
+// 一个用例会在多次修改发布内容后分别重跑整包校验。
+setDefaultTimeout(30_000);
 
 const CLI = fileURLToPath(new URL("../src/cli/validate_package.ts", import.meta.url));
 const DECLARED_ASSERTIONS = 65;
@@ -112,33 +115,34 @@ test("static validation collects every broken unit, call, policy and lifecycle i
     assert.deepEqual(invalidPolicy.units, []);
   }));
 
-test("data validation verifies the publication, physical types and every demo assertion", {
-  skip: !HAS_DEMO_DATA,
-}, async () => {
-  const report = await validateKernelPackage(DEMO_DIR, DEMO_DATA_DIR);
-  assert.deepEqual(report.issues, []);
-  assert.equal(report.units.length, 31);
-  assert.equal(report.views.length, 6);
-  assert.deepEqual(report.assertions, {
-    declared: DECLARED_ASSERTIONS,
-    passed: DECLARED_ASSERTIONS,
-  });
-  assert.deepEqual(report.invariants, { declared: 6, passed: 6 });
-  assert.deepEqual(report.fixtures, { declared: 12, passed: 12 });
-  const manifest = JSON.parse(
-    await readFile(join(DEMO_DATA_DIR, "current", "manifest.json"), "utf8"),
-  ) as { vintage: string; files: Record<string, unknown> };
-  assert.deepEqual(report.publication, {
-    vintage: manifest.vintage,
-    verified_files: Object.keys(manifest.files).length,
-  });
-  assert.match(
-    formatKernelReport(report),
-    /校验通过（发布版本 .*回归断言 65\/65 条[\s\S]*代数不变量 6\/6 条[\s\S]*微样本夹具 12\/12 条/s,
-  );
-});
+test.if(HAS_DEMO_DATA)(
+  "data validation verifies the publication, physical types and every demo assertion",
+  async () => {
+    const report = await validateKernelPackage(DEMO_DIR, DEMO_DATA_DIR);
+    assert.deepEqual(report.issues, []);
+    assert.equal(report.units.length, 31);
+    assert.equal(report.views.length, 6);
+    assert.deepEqual(report.assertions, {
+      declared: DECLARED_ASSERTIONS,
+      passed: DECLARED_ASSERTIONS,
+    });
+    assert.deepEqual(report.invariants, { declared: 6, passed: 6 });
+    assert.deepEqual(report.fixtures, { declared: 12, passed: 12 });
+    const manifest = JSON.parse(
+      await readFile(join(DEMO_DATA_DIR, "current", "manifest.json"), "utf8"),
+    ) as { vintage: string; files: Record<string, unknown> };
+    assert.deepEqual(report.publication, {
+      vintage: manifest.vintage,
+      verified_files: Object.keys(manifest.files).length,
+    });
+    assert.match(
+      formatKernelReport(report),
+      /校验通过（发布版本 .*回归断言 65\/65 条[\s\S]*代数不变量 6\/6 条[\s\S]*微样本夹具 12\/12 条/s,
+    );
+  },
+);
 
-test("发布区间覆盖所有记录，完整周期源首末期有行，旧清单兼容", { skip: !HAS_DEMO_DATA }, () =>
+test.if(HAS_DEMO_DATA)("发布区间覆盖所有记录，完整周期源首末期有行，旧清单兼容", () =>
   withCopy(true, async ({ pkg, data, publication }) => {
     const manifestPath = join(publication, "manifest.json");
     const original = await readFile(manifestPath, "utf8");
@@ -172,9 +176,8 @@ test("发布区间覆盖所有记录，完整周期源首末期有行，旧清�
   }),
 );
 
-test(
+test.if(HAS_DEMO_DATA)(
   "data validation fails closed on assertion drift, governance, watermark, digest and type tampering",
-  { skip: !HAS_DEMO_DATA },
   () =>
     withCopy(true, async ({ pkg, data, publication }) => {
       // Assertion drift and a policy.yml that no longer governs its catalog source
@@ -484,7 +487,7 @@ test("fixture dates, watermark references, PII and closed domains fail closed in
     assert.ok(issue(badFixtureDomain, "DOMAIN_VIOLATION", "fixtures/edge_cases.yml"));
   }));
 
-test("live Parquet values must belong to the declared domain", { skip: !HAS_DEMO_DATA }, () =>
+test.if(HAS_DEMO_DATA)("live Parquet values must belong to the declared domain", () =>
   withCopy(true, async ({ pkg, data }) => {
     await edit(join(pkg, "catalog.yml"), (t) => t.replace("        - 中级\n", ""));
     const badParquetDomain = await validateKernelPackage(pkg, data);
@@ -523,9 +526,8 @@ test("official view validation isolates syntax, lifecycle, duplicates, missing r
       assert.ok(issue(report, code, `views/${file}.json`), JSON.stringify(report.issues));
   }));
 
-test(
+test.if(HAS_DEMO_DATA)(
   "unwrapped view executes its own assertions and invariants with inherited grouping",
-  { skip: !HAS_DEMO_DATA },
   () =>
     withCopy(true, async ({ pkg, data }) => {
       const clock = { kind: "point", at: "2026-11" };

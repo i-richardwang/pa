@@ -1,4 +1,5 @@
-import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
+// @vitest-environment happy-dom
+import { afterAll, afterEach, beforeAll, beforeEach, expect, jest, test } from "bun:test";
 import type { CertificationEvidence, MetricInspection } from "@pa/server/console-protocol";
 import { agentHarness, cardOf, headcountRecipe } from "../../tests/agent_harness";
 import { countOf } from "../../tests/definitions";
@@ -11,7 +12,13 @@ beforeAll(async () => {
   harness = await agentHarness();
   ({ CertifyDialog } = await import("./CertifyDialog"));
 });
-afterEach(() => harness.reset());
+beforeEach(() => {
+  jest.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+});
+afterEach(() => {
+  harness.reset();
+  jest.useRealTimers();
+});
 afterAll(() => harness.close());
 
 const personal = { id: "headcount_custom", version: "3", title: "上海在职人数" };
@@ -74,10 +81,9 @@ const planned = (evidence: CertificationEvidence[] = [snapshot], digest = DIGEST
     sql: { blocks: [{ text: "SELECT 2;" }] },
   },
 });
-/** Longer than the form waits for its reader to stop typing. */
 const settle = () =>
   harness.rtl.act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 350));
+    jest.advanceTimersByTime(300);
   });
 const plans = () => harness.called("planCertificationFn") as PlanInput[];
 const refused = (node_id: string, message: string) => ({

@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { test } from "node:test";
+import { test } from "bun:test";
 import { type CrystalBoxPayload, CrystalBoxPayloadSchema } from "@pa/kernel";
 import { formatQueryForAgent } from "../src/kernel/agent_format.ts";
 import { boardMonthClock, KernelBoardService } from "../src/kernel/boards.ts";
@@ -10,6 +10,7 @@ import { type ExecutionEnvelope, ExecutionGate } from "../src/kernel/execution.t
 import { KernelStore } from "../src/kernel/store.ts";
 import { sharedToolSurface } from "../src/kernel/tools.ts";
 import { PlatformError } from "../src/platform/errors.ts";
+import { RuntimeLifecycle } from "../src/platform/lifecycle.ts";
 import type { SqliteDatabase } from "../src/storage/sqlite.ts";
 import {
   HEADCOUNT_UNIT,
@@ -342,7 +343,10 @@ test("新发布只阻断原本可查的明细，权限和不支持原因在旧�
   }));
 
 test("the execution gate bounds concurrency, admits waiters in arrival order and refuses overflow", async () => {
-  const gate = new ExecutionGate({ maxConcurrentQueries: 2, maxQueuedQueries: 1 });
+  const gate = new ExecutionGate(new RuntimeLifecycle(), {
+    maxConcurrentQueries: 2,
+    maxQueuedQueries: 1,
+  });
   const started: string[] = [];
   const finish = new Map<string, () => void>();
   const hold = (name: string, signal?: AbortSignal) =>
@@ -376,7 +380,10 @@ test("the execution gate bounds concurrency, admits waiters in arrival order and
 });
 
 test("the gate's deadline covers queueing and reads as a timeout, a caller's cancellation stays a cancellation", async () => {
-  const gate = new ExecutionGate({ queryTimeoutMs: 20, maxConcurrentQueries: 1 });
+  const gate = new ExecutionGate(new RuntimeLifecycle(), {
+    queryTimeoutMs: 20,
+    maxConcurrentQueries: 1,
+  });
   for (const pending of [gate.run({}, untilAborted), gate.run({}, untilAborted)])
     await assert.rejects(pending, refused(504, "QUERY_TIMEOUT"));
   await assert.rejects(gate.run({ timeoutMs: 1 }, untilAborted), refused(504, "QUERY_TIMEOUT"));
@@ -780,7 +787,7 @@ test("a cancelled action is recorded as cancelled whatever it failed with", () =
   }));
 
 test("a budgeted action stops querying when its shared time is spent", async () => {
-  const gate = new ExecutionGate({ queryTimeoutMs: 20 });
+  const gate = new ExecutionGate(new RuntimeLifecycle(), { queryTimeoutMs: 20 });
   const attempts = async (envelope: ExecutionEnvelope) => {
     let started = 0;
     for (let i = 0; i < 12; i++)

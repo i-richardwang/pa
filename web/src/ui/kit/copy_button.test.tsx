@@ -1,17 +1,23 @@
-import { expect, spyOn, test } from "bun:test";
-import { installHappyDom } from "../../../tests/happy_dom";
+// @vitest-environment happy-dom
+import { afterEach, expect, spyOn, test } from "bun:test";
+import { act, cleanup, render } from "@testing-library/react";
+import { copyText } from "../../lib/clipboard";
+import { CopyButton } from "./copy_button";
+import { toastManager } from "../primitives/toast";
+
+afterEach(() => {
+  Reflect.deleteProperty(navigator, "clipboard");
+  Reflect.deleteProperty(document, "execCommand");
+});
 
 test("连续复制只反馈最新操作，内容切换清除回执，提示不含原文", async () => {
-  const restore = installHappyDom();
-  const { render, act, cleanup } = await import("@testing-library/react/pure");
-  const { CopyButton } = await import("./copy_button");
-  const { toastManager } = await import("../primitives/toast");
   const add = spyOn(toastManager, "add").mockReturnValue("receipt");
   const close = spyOn(toastManager, "close").mockImplementation(() => {});
   try {
     const first = Promise.withResolvers<void>();
     let writes = 0;
     Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
       value: {
         async writeText() {
           if (++writes === 1) return first.promise;
@@ -19,7 +25,7 @@ test("连续复制只反馈最新操作，内容切换清除回执，提示不�
         },
       },
     });
-    Object.defineProperty(document, "execCommand", { value: () => false });
+    Object.defineProperty(document, "execCommand", { configurable: true, value: () => false });
     const view = (value: string) => <CopyButton label="复制密钥" value={value} />;
     const { container, rerender } = render(view("secret"));
     const control = container.querySelector("button")!;
@@ -48,19 +54,17 @@ test("连续复制只反馈最新操作，内容切换清除回执，提示不�
     cleanup();
     add.mockRestore();
     close.mockRestore();
-    await restore();
   }
 });
 
 test("HTTP 回退按实际结果返回，清理临时文本并恢复焦点", async () => {
-  const restore = installHappyDom();
+  const control = document.body.appendChild(document.createElement("button"));
   try {
-    const { copyText } = await import("../../lib/clipboard");
-    Object.defineProperty(navigator, "clipboard", { value: undefined });
-    const control = document.body.appendChild(document.createElement("button"));
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: undefined });
     control.focus();
     let allowed = true;
     Object.defineProperty(document, "execCommand", {
+      configurable: true,
       value: (name: string) => {
         if (!allowed) throw new Error();
         return name === "copy" && document.querySelector("textarea")?.value === "secret";
@@ -72,6 +76,6 @@ test("HTTP 回退按实际结果返回，清理临时文本并恢复焦点", asy
     expect(document.activeElement).toBe(control);
     expect(document.querySelector("textarea")).toBeNull();
   } finally {
-    await restore();
+    control.remove();
   }
 });

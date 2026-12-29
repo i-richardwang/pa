@@ -1,4 +1,5 @@
-import { afterEach, expect, test } from "bun:test";
+// @vitest-environment happy-dom
+import { expect, onTestFinished, test } from "bun:test";
 import { act, cleanup, fireEvent, render, renderHtml } from "./_dom.ts";
 import type {
   BaselineComparison,
@@ -38,8 +39,6 @@ import {
   type,
   wide,
 } from "./_card.ts";
-
-afterEach(cleanup);
 
 const HIDDEN: KernelCell = { value: null, suppressed: true };
 
@@ -548,6 +547,9 @@ test("全屏里就地编辑参数时，第一次 Esc 只取消编辑并把焦点
 test("全屏接管焦点与页面滚动，Tab 在卡片内循环，退出后原样交还", async () => {
   const { host } = recorder({ dimensions });
   const { container } = render(<CrystalBoxCard payload={pointCard} host={host} />);
+  onTestFinished(() => {
+    document.body.style.removeProperty("overflow");
+  });
   document.body.style.overflow = "clip";
   const opener = labelled(container, "全屏");
   await act(() => opener.focus());

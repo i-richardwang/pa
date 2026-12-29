@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { test } from "bun:test";
 import { DuckDBInstance } from "@duckdb/node-api";
 import { seedDemo, seedPresetAccessPacks } from "../src/cli/seed_demo.ts";
 import { DEMO_DATA_DIR, DEMO_KERNEL_DIR as DEMO_PACKAGE_DIR, HAS_DEMO_DATA } from "./demo_paths.ts";
@@ -12,130 +12,132 @@ import { localAdmin } from "../src/core/auth.ts";
 import { ConflictError, ValidationError } from "../src/platform/errors.ts";
 import { openRuntime } from "../src/runtime.ts";
 
-test("seed_demo seeds shared cards, a live dashboard, a frozen report and public-member terms once", {
-  skip: !HAS_DEMO_DATA,
-}, async () => {
-  const state = await mkdtemp(join(tmpdir(), "pa-seed-demo-"));
-  try {
-    const runtime = await openRuntime(
-      readConfig({
-        PA_ALLOW_OPEN: "1",
-        PA_SERVER_DATA_DIR: state,
-        PA_SEMANTIC_PACKAGE_DIR: DEMO_PACKAGE_DIR,
-        PA_SEMANTIC_DATA_DIR: DEMO_DATA_DIR,
-      }),
-    );
+test.if(HAS_DEMO_DATA)(
+  "seed_demo seeds shared cards, a live dashboard, a frozen report and public-member terms once",
+  async () => {
+    const state = await mkdtemp(join(tmpdir(), "pa-seed-demo-"));
     try {
-      const first = await seedDemo(runtime);
-      assert.equal(first.dashboard.preset, "dashboard");
-      assert.equal(first.report.preset, "report");
-      assert.equal(first.dashboard.tiles.length, 4);
-      assert.ok(first.dashboard.tiles.every((tile) => tile.kind === "artifact"));
-      assert.equal(first.dashboard.tiles[0]?.layout.y, 0);
-      assert.equal(first.report.tiles.length, 4);
-
-      const again = await seedDemo(runtime);
-      assert.equal(again.dashboard.id, first.dashboard.id);
-      assert.equal(again.report.id, first.report.id);
-
-      const artifacts = await runtime.kernel.views.listArtifacts(localAdmin);
-      assert.equal(artifacts.length, 6);
-      assert.ok(artifacts.every((a) => a.visibility === "shared"));
-      const headcount = artifacts.find((a) => a.title === "各组织在职人数");
-      assert.deepEqual(headcount?.view_spec?.group_by, ["organization_name"]);
-
-      assert.ok(artifacts.every((a) => a.view_spec?.metrics.every((m) => m.version === "1")));
-      assert.ok(artifacts.some((a) => a.view_spec?.id === "org_health_snapshot"));
-      const lineage = await runtime.kernel.metrics.inspectMetric(localAdmin, "ytd_avg_headcount");
-      assert.ok(lineage.official_views.some((v) => v.id === "org_health_snapshot"));
-      assert.ok(
-        lineage.boards.some((b) => b.official_views.includes("org_health_snapshot")),
-        "a board showing the metric through a saved official view names that view",
+      const runtime = await openRuntime(
+        readConfig({
+          PA_ALLOW_OPEN: "1",
+          PA_SERVER_DATA_DIR: state,
+          PA_SEMANTIC_PACKAGE_DIR: DEMO_PACKAGE_DIR,
+          PA_SEMANTIC_DATA_DIR: DEMO_DATA_DIR,
+        }),
       );
-      assert.ok(
-        lineage.boards.every((b) =>
-          b.official_views.every((id) => lineage.official_views.some((v) => v.id === id)),
-        ),
-      );
-      assert.equal(
-        (
-          runtime.db
-            .prepare("select count(*) as n from kernel_unit where space='certified'")
-            .get() as { n: number }
-        ).n,
-        0,
-      );
-      const packs = runtime.accessPacks.list(localAdmin);
-      assert.deepEqual(packs.map((p) => p.id).sort(), [
-        "core_hr",
-        "employee_drilldown",
-        "headcount_plan",
-      ]);
-      const terms = runtime.terms.listAdmin(localAdmin);
-      assert.equal(terms.length, 4);
-      for (const term of terms)
+      try {
+        const first = await seedDemo(runtime);
+        assert.equal(first.dashboard.preset, "dashboard");
+        assert.equal(first.report.preset, "report");
+        assert.equal(first.dashboard.tiles.length, 4);
+        assert.ok(first.dashboard.tiles.every((tile) => tile.kind === "artifact"));
+        assert.equal(first.dashboard.tiles[0]?.layout.y, 0);
+        assert.equal(first.report.tiles.length, 4);
+
+        const again = await seedDemo(runtime);
+        assert.equal(again.dashboard.id, first.dashboard.id);
+        assert.equal(again.report.id, first.report.id);
+
+        const artifacts = await runtime.kernel.views.listArtifacts(localAdmin);
+        assert.equal(artifacts.length, 6);
+        assert.ok(artifacts.every((a) => a.visibility === "shared"));
+        const headcount = artifacts.find((a) => a.title === "各组织在职人数");
+        assert.deepEqual(headcount?.view_spec?.group_by, ["organization_name"]);
+
+        assert.ok(artifacts.every((a) => a.view_spec?.metrics.every((m) => m.version === "1")));
+        assert.ok(artifacts.some((a) => a.view_spec?.id === "org_health_snapshot"));
+        const lineage = await runtime.kernel.metrics.inspectMetric(localAdmin, "ytd_avg_headcount");
+        assert.ok(lineage.official_views.some((v) => v.id === "org_health_snapshot"));
         assert.ok(
-          Object.values(term.member_status).every((status) => status === "active"),
-          `${term.name} links only known non-PII catalog members`,
+          lineage.boards.some((b) => b.official_views.includes("org_health_snapshot")),
+          "a board showing the metric through a saved official view names that view",
         );
-      assert.ok(terms.find((t) => t.name === "编制达成")?.members.includes("planned_headcount"));
+        assert.ok(
+          lineage.boards.every((b) =>
+            b.official_views.every((id) => lineage.official_views.some((v) => v.id === id)),
+          ),
+        );
+        assert.equal(
+          (
+            runtime.db
+              .prepare("select count(*) as n from kernel_unit where space='certified'")
+              .get() as { n: number }
+          ).n,
+          0,
+        );
+        const packs = runtime.accessPacks.list(localAdmin);
+        assert.deepEqual(packs.map((p) => p.id).sort(), [
+          "core_hr",
+          "employee_drilldown",
+          "headcount_plan",
+        ]);
+        const terms = runtime.terms.listAdmin(localAdmin);
+        assert.equal(terms.length, 4);
+        for (const term of terms)
+          assert.ok(
+            Object.values(term.member_status).every((status) => status === "active"),
+            `${term.name} links only known non-PII catalog members`,
+          );
+        assert.ok(terms.find((t) => t.name === "编制达成")?.members.includes("planned_headcount"));
+      } finally {
+        await runtime.close();
+      }
     } finally {
-      await runtime.close();
+      await rm(state, { recursive: true, force: true });
     }
-  } finally {
-    await rm(state, { recursive: true, force: true });
-  }
-});
+  },
+);
 
-test("seedPresetAccessPacks prepares preset packs ahead of authenticated admin creation and seedDemo requires explicit pack grants", {
-  skip: !HAS_DEMO_DATA,
-}, async () => {
-  const state = await mkdtemp(join(tmpdir(), "pa-seed-auth-"));
-  try {
-    const runtime = await openRuntime(
-      readConfig({
-        PA_ALLOW_OPEN: "0",
-        PA_AUTH_SECRET: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-        PA_SERVER_DATA_DIR: state,
-        PA_SEMANTIC_PACKAGE_DIR: DEMO_PACKAGE_DIR,
-        PA_SEMANTIC_DATA_DIR: DEMO_DATA_DIR,
-      }),
-    );
+test.if(HAS_DEMO_DATA)(
+  "seedPresetAccessPacks prepares preset packs ahead of authenticated admin creation and seedDemo requires explicit pack grants",
+  async () => {
+    const state = await mkdtemp(join(tmpdir(), "pa-seed-auth-"));
     try {
-      const packs = await seedPresetAccessPacks(runtime);
-      assert.deepEqual(packs.map((p) => p.id).sort(), [
-        "core_hr",
-        "employee_drilldown",
-        "headcount_plan",
-      ]);
-      const created = await runtime.users.create(localAdmin, {
-        email: "empty-admin@example.test",
-        name: "无包管理员",
-        role: "admin",
-        password: "password-1234",
-        orgScope: { kind: "all" },
-        packIds: [],
-      });
-      await assert.rejects(
-        () => seedDemo(runtime, created.email),
-        /管理员账号尚未分配任何数据权限包/,
+      const runtime = await openRuntime(
+        readConfig({
+          PA_ALLOW_OPEN: "0",
+          PA_AUTH_SECRET: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+          PA_SERVER_DATA_DIR: state,
+          PA_SEMANTIC_PACKAGE_DIR: DEMO_PACKAGE_DIR,
+          PA_SEMANTIC_DATA_DIR: DEMO_DATA_DIR,
+        }),
       );
-      await runtime.users.updateAuthorization(localAdmin, created.id, {
-        role: "admin",
-        orgScope: { kind: "all" },
-        packIds: packs.map((p) => p.id),
-        revision: created.revision,
-      });
-      const seeded = await seedDemo(runtime, created.email);
-      assert.equal(seeded.dashboard.tiles.length, 4);
-      assert.equal(seeded.report.tiles.length, 4);
+      try {
+        const packs = await seedPresetAccessPacks(runtime);
+        assert.deepEqual(packs.map((p) => p.id).sort(), [
+          "core_hr",
+          "employee_drilldown",
+          "headcount_plan",
+        ]);
+        const created = await runtime.users.create(localAdmin, {
+          email: "empty-admin@example.test",
+          name: "无包管理员",
+          role: "admin",
+          password: "password-1234",
+          orgScope: { kind: "all" },
+          packIds: [],
+        });
+        await assert.rejects(
+          () => seedDemo(runtime, created.email),
+          /管理员账号尚未分配任何数据权限包/,
+        );
+        await runtime.users.updateAuthorization(localAdmin, created.id, {
+          role: "admin",
+          orgScope: { kind: "all" },
+          packIds: packs.map((p) => p.id),
+          revision: created.revision,
+        });
+        const seeded = await seedDemo(runtime, created.email);
+        assert.equal(seeded.dashboard.tiles.length, 4);
+        assert.equal(seeded.report.tiles.length, 4);
+      } finally {
+        await runtime.close();
+      }
     } finally {
-      await runtime.close();
+      await rm(state, { recursive: true, force: true });
     }
-  } finally {
-    await rm(state, { recursive: true, force: true });
-  }
-});
+  },
+);
 
 test("seedDemo and seedPresetAccessPacks validate whole seed.json before writing and commit packs & terms atomically", async () => {
   const root = await mkdtemp(join(tmpdir(), "pa-seed-atomic-"));

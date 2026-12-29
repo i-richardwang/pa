@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { copyFile, mkdir, readdir, rename, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { test } from "node:test";
+import { test } from "bun:test";
 import { fileURLToPath } from "node:url";
 import { DuckDBInstance } from "@duckdb/node-api";
 import {
@@ -122,7 +122,7 @@ const byDepartment = {
 };
 
 test("0007_kernel_v3 adds the kernel tables additively with CHECK and JSON constraints", async () => {
-  const db = await openSqlite(":memory:");
+  const db = openSqlite(":memory:");
   try {
     assert.deepEqual(
       await migrateDatabase(db),
@@ -228,7 +228,7 @@ test("0007_kernel_v3 adds the kernel tables additively with CHECK and JSON const
 });
 
 test("compileEffectiveAccess maps grants, packs and view clauses to CNF clauses and fails closed", async () => {
-  const db = await openSqlite(":memory:");
+  const db = openSqlite(":memory:");
   try {
     await migrateDatabase(db);
     seedFixtureAccessPacks(db);
@@ -2023,7 +2023,7 @@ test("0008_kernel_v33 upgrades existing 0007 databases additively and fails clos
       (n) => n.endsWith(".sql") && Number(n.slice(0, 4)) <= 7,
     ))
       await copyFile(join(migSrc, name), join(v0007Dir, name));
-    const legacyDb = await openSqlite(":memory:");
+    const legacyDb = openSqlite(":memory:");
     try {
       const applied0007 = await migrateDatabase(legacyDb, v0007Dir);
       assert.equal(applied0007.at(-1), 7);
@@ -2117,7 +2117,7 @@ test("upgrading a 0007 database with legacy unpinned certified calls quarantines
       (n) => n.endsWith(".sql") && Number(n.slice(0, 4)) <= 7,
     ))
       await copyFile(join(migSrc, name), join(v0007Dir, name));
-    const upgradedDb = await openSqlite(":memory:");
+    const upgradedDb = openSqlite(":memory:");
     let upgradedService: KernelService | undefined;
     try {
       await migrateDatabase(upgradedDb, v0007Dir);
@@ -2173,7 +2173,7 @@ test("upgrading a 0007 database with legacy unpinned certified calls quarantines
       const healthy = ok(await certified(upgradedService, analystA));
       assert.deepEqual(plain(healthy.rows), [{ org_name: "Org A", headcount: 6 }]);
     } finally {
-      upgradedService?.close();
+      await upgradedService?.close();
       upgradedDb.close();
     }
   }));

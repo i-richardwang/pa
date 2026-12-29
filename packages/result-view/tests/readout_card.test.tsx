@@ -1,3 +1,4 @@
+// @vitest-environment happy-dom
 import { RankRows } from "../src/components/RankRows.tsx";
 import type { Sign } from "@pa/kernel/protocol";
 import { expect, test } from "bun:test";

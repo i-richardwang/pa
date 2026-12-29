@@ -1,6 +1,7 @@
 import { compareUnitVersions, type KernelDiagnostic, KernelError } from "@pa/kernel";
 import type { z } from "zod";
 import { getUserProfiles } from "../core/auth.ts";
+import type { RuntimeLifecycle } from "../platform/lifecycle.ts";
 import type { Principal } from "../platform/principal.ts";
 import type {
   AuditedView,
@@ -28,6 +29,7 @@ export function requestedId(raw: unknown, key: string): string | undefined {
 }
 
 export type Audited<T> = { value: T; audit?: Partial<Omit<KernelAuditEntry, "user_id">> };
+export type MaybeAudited<T> = Audited<T> | { value: T; audit: null };
 export type AuditedAction = Omit<
   KernelAuditEntry,
   "user_id" | "outcome" | "channel" | "source" | "proposal_id"
@@ -106,6 +108,7 @@ function diagnosticsOf(error: unknown): KernelDiagnostic[] | undefined {
 }
 
 export class AuditService {
+  private readonly lifecycle: RuntimeLifecycle;
   private readonly store: KernelStore;
   private readonly now: () => Date;
   private readonly authDb?: SqliteDatabase;
@@ -122,9 +125,11 @@ export class AuditService {
   constructor(
     store: KernelStore,
     now: () => Date,
+    lifecycle: RuntimeLifecycle,
     authDb?: SqliteDatabase,
     metadata?: AuditMetadataDeps,
   ) {
+    this.lifecycle = lifecycle;
     this.store = store;
     this.now = now;
     this.authDb = authDb;
@@ -179,31 +184,29 @@ export class AuditService {
    * The audit boundary of one caller action: it claims the action behind `envelope` and writes its
    * single entry. A boundary reached under an already claimed action only runs.
    */
-  async audited<T>(
+  audited<T>(
     principal: Principal,
     envelope: ExecutionEnvelope,
     entry: AuditedAction,
     run: () => Promise<Audited<T>>,
   ): Promise<T> {
-    const action = actionOf(envelope);
-    if (this.claimed.has(action)) return (await run()).value;
-    this.claimed.add(action);
-    return this.recorded(principal, envelope, entry, run, () => true);
+    return this.lifecycle.run(async () => {
+      const action = actionOf(envelope);
+      if (this.claimed.has(action)) return (await run()).value;
+      this.claimed.add(action);
+      return this.recorded(principal, envelope, entry, run, () => true);
+    });
   }
 
   /** Records a call under `entry` only when it ended without crossing an audit boundary. */
-  async auditedUnlessClaimed<T>(
+  auditedUnlessClaimed<T>(
     principal: Principal,
     envelope: ExecutionEnvelope,
     entry: AuditedAction,
-    run: () => Promise<Audited<T>>,
+    run: () => Promise<MaybeAudited<T>>,
   ): Promise<T> {
-    return this.recorded(
-      principal,
-      envelope,
-      entry,
-      run,
-      () => !this.claimed.has(actionOf(envelope)),
+    return this.lifecycle.run(() =>
+      this.recorded(principal, envelope, entry, run, () => !this.claimed.has(actionOf(envelope))),
     );
   }
 
@@ -211,7 +214,7 @@ export class AuditService {
     principal: Principal,
     envelope: ExecutionEnvelope,
     entry: AuditedAction,
-    run: () => Promise<Audited<T>>,
+    run: () => Promise<MaybeAudited<T>>,
     due: () => boolean,
   ): Promise<T> {
     const start = performance.now();
@@ -243,7 +246,7 @@ export class AuditService {
     };
     try {
       const { value, audit } = await run();
-      write(audit ?? {});
+      if (audit !== null) write(audit ?? {});
       return value;
     } catch (error) {
       write({

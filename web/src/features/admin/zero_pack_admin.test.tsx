@@ -1,4 +1,6 @@
+// @vitest-environment happy-dom
 import { afterAll, afterEach, beforeAll, describe, expect, mock, test } from "bun:test";
+import * as rtl from "../../../tests/query_dom";
 import { resolve } from "node:path";
 import type {
   AdminUser,
@@ -10,7 +12,6 @@ import type {
 } from "@pa/server/console-protocol";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { groupProtections } from "./governance_format";
-import { installHappyDom } from "../../../tests/happy_dom";
 
 const ZERO_PACK_GOVERNANCE: LiveGovernanceInfo = {
   publication_version: "pkg_v4_2026_11_ab12cd",
@@ -80,8 +81,6 @@ describe("零权限包管理员控制面完全解耦测试", () => {
   let originalAdminExports: Record<string, unknown>;
   let originalExploreExports: Record<string, unknown>;
   let originalBoardsExports: Record<string, unknown>;
-  let teardown: () => Promise<void>;
-  let rtl: typeof import("@testing-library/react/pure");
 
   let GovernancePanel: typeof import("./GovernancePanel").GovernancePanel;
   let TermEditorDialog: typeof import("./TermEditorDialog").TermEditorDialog;
@@ -173,8 +172,6 @@ describe("零权限包管理员控制面完全解耦测试", () => {
       listBoardsFn: forbid("listBoardsFn"),
     }));
 
-    teardown = installHappyDom();
-    rtl = await import("@testing-library/react/pure");
     ({ GovernancePanel } = await import("./GovernancePanel"));
     ({ TermEditorDialog } = await import("./TermEditorDialog"));
     ({ TermsAdminPanel } = await import("./TermsAdminPanel"));
@@ -185,18 +182,16 @@ describe("零权限包管理员控制面完全解耦测试", () => {
   });
 
   afterEach(() => {
-    rtl.cleanup();
     forbiddenCalls = [];
     updatedTerms = [];
     archivedCalls = [];
     updatedUserAuths = [];
   });
 
-  afterAll(async () => {
+  afterAll(() => {
     mock.module(adminFnPath, () => originalAdminExports);
     mock.module(exploreFnPath, () => originalExploreExports);
     mock.module(boardsFnPath, () => originalBoardsExports);
-    await teardown();
   });
 
   function renderQuery(node: React.ReactElement) {
