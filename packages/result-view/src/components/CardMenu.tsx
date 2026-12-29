@@ -154,7 +154,7 @@ export function CardMenu({
                       : { role: "menuitemradio", "aria-checked": entry.checked })}
                     disabled={entry.disabled}
                     tabIndex={active === index ? 0 : -1}
-                    className="flex w-full shrink-0 cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-primary text-xs outline-none hover:bg-trans-5 focus:bg-trans-5 disabled:cursor-default disabled:opacity-45 [&_svg]:size-3.5 [&_svg]:shrink-0"
+                    className="flex w-full shrink-0 cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 pointer-coarse:min-h-9 text-left text-primary text-xs outline-none hover:bg-trans-5 focus:bg-trans-5 disabled:cursor-default disabled:opacity-45 [&_svg]:size-3.5 [&_svg]:shrink-0"
                     {...getItemProps({
                       onClick: () => {
                         if ("panel" in entry) return enter(entry);

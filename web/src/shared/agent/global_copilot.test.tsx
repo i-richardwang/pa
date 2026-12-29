@@ -359,7 +359,93 @@ describe("布局与会话交接", () => {
   });
 });
 
+describe("引用正在编辑的报告", () => {
+  test("直接修改只随当前引用发送，离开页面、切换对话或重新引用不会恢复授权", async () => {
+    const current = { ...board, editRevision: 3 };
+    const shell = await openDrawer(current);
+    const direct = () => shell.view.getByRole("button", { name: "直接修改" });
+    const enabled = () => direct().getAttribute("aria-pressed");
+    expect(enabled()).toBe("false");
+    await shell.press("直接修改");
+    expect(enabled()).toBe("true");
+    await shell.goTo({ ...board, board_id: "b2", editRevision: 1 });
+    expect(shell.view.queryByRole("button", { name: "直接修改" })).toBeNull();
+    await shell.goTo(current);
+    expect(enabled()).toBe("false");
+    await shell.press("直接修改");
+    await harness.rtl.act(async () => copilot.removeMention(copilot.mentions[0]!));
+    await shell.press("引用当前页");
+    expect(enabled()).toBe("false");
+    await shell.press("直接修改");
+    harness.server.receipt = receipt(2);
+    await shell.send("改第二段");
+    expect(harness.server.started[0]?.direct_edit).toEqual({ board_id: "b1", revision: 3 });
+    expect(enabled()).toBe("true");
+    await harness.rtl.act(async () => copilot.selectSession(undefined));
+    await harness.rtl.act(async () => copilot.selectSession("s1"));
+    expect(enabled()).toBe("false");
+  });
+
+  test("只引用报告或关闭直接修改后，发送不会授权写入", async () => {
+    const shell = await openDrawer({ ...board, editRevision: 3 });
+    await shell.press("直接修改");
+    await shell.press("直接修改");
+    harness.server.receipt = receipt(2);
+    await shell.send("直接改吧");
+    expect(harness.server.started[0]).not.toHaveProperty("direct_edit");
+  });
+  test("先等保存完成，再让助手读取当前页", async () => {
+    const saving = Promise.withResolvers<boolean>();
+    const shell = await openDrawer({ ...board, saveDraft: () => saving.promise });
+    harness.server.receipt = receipt(2);
+    await shell.send("精简月报第二段");
+    expect(harness.server.started).toHaveLength(0);
+    await harness.rtl.act(async () => saving.resolve(true));
+    expect(harness.server.started).toHaveLength(1);
+    expect(harness.server.started[0]?.context?.mentions).toEqual([{ kind: "board", id: "b1" }]);
+  });
+
+  test("保存失败保留问题和引用，移除引用后可独立提问", async () => {
+    const shell = await openDrawer({ ...board, saveDraft: async () => false });
+    harness.server.receipt = receipt(2);
+    await shell.send("精简月报第二段");
+    expect(harness.server.started).toHaveLength(0);
+    expect(copilot.failure).toContain("问题未发送");
+    expect(shell.input().value).toBe("精简月报第二段");
+    expect(copilot.mentions[0]?.id).toBe("b1");
+    await harness.rtl.act(async () => copilot.removeMention(copilot.mentions[0]!));
+    await shell.send("公司人数");
+    expect(harness.server.started).toHaveLength(1);
+  });
+});
+
 describe("后台轮次", () => {
+  test("结果先到时保留查看入口，下一步查询与正文生成依次接替进度", async () => {
+    harness.server.receipt = receipt(2);
+    const { view, send } = await openDrawer(board);
+    await send("上海有多少人");
+    const [turn] = harness.server.followed;
+    await turn!.send({ type: "turn_state", turn_id: 2, status: "running", seq: 1 });
+    await turn!.send({
+      type: "card_ref",
+      run_id: "run_a",
+      title: "人数",
+      row_count: 1,
+      trust_badge: "certified",
+      seq: 2,
+    });
+    expect(view.getByText("正在分析结果")).toBeTruthy();
+    const preview = view.getByRole("button", { name: "查看 1 张卡片" });
+    const call = { call_id: "c1", tool: "query", title: "查询数据" };
+    await turn!.send({ type: "tool_status", ...call, status: "running", seq: 3 });
+    expect(view.getByRole("button", { name: "正在查询数据" })).toBeTruthy();
+    await turn!.send({ type: "tool_status", ...call, status: "succeeded", seq: 4 });
+    expect(view.getByRole("button", { name: "正在分析结果" })).toBeTruthy();
+    await turn!.send({ type: "text_delta", delta: "上海有", seq: 5 });
+    expect(view.getByRole("button", { name: "正在生成" })).toBeTruthy();
+    expect(view.getByRole("button", { name: "查看 1 张卡片" }) === preview).toBe(true);
+  });
+
   test("换页不打断正在进行的一轮，收起再打开仍接着显示", async () => {
     harness.server.receipt = receipt(2);
     const { view, send, goTo, press } = await openDrawer(board);
@@ -517,18 +603,29 @@ describe("提问的上下文", () => {
 
   test("开场的问题针对当前页面；移除页面后改为通用问题", async () => {
     const { view, press } = await openDrawer(board);
-    expect(view.getByRole("heading").textContent).toBe("想了解这个看板的什么？");
+    expect(view.getByRole("heading").textContent).toBe("分析这个看板");
     await press("移除引用：看板「经营总览」");
     expect(view.getByRole("heading").textContent).toBe("想了解哪方面的人员情况？");
   });
 
+  test("多项引用不预设相同口径，移除后回到对应对象的提问", async () => {
+    const { view, press } = await openDrawer(board);
+    await harness.rtl.act(async () =>
+      copilot.addMention({ kind: "view", id: "v1", title: "在职概览" }),
+    );
+    expect(view.getByRole("heading").textContent).toBe("一起看这 2 项引用");
+    expect(view.getByText("哪些口径需要先核对？")).toBeTruthy();
+    await press("移除引用：看板「经营总览」");
+    expect(view.getByRole("heading").textContent).toBe("解读这个视图");
+  });
+
   test("带着卡片开场时问的是这张卡片，点选的问题连同卡片一起送出", async () => {
     harness.server.receipt = receipt(2);
-    const { view, press } = await openDrawer(board);
+    const { view, press } = await openDrawer();
     await harness.rtl.act(async () =>
       copilot.addMention({ kind: "card", id: "run_a", title: "卡片 A" }),
     );
-    expect(view.getByRole("heading").textContent).toBe("想了解这张卡片的什么？");
+    expect(view.getByRole("heading").textContent).toBe("解读这张卡片");
     await press("这张卡片说明了什么？");
     expect(harness.server.started).toMatchObject([
       { message: "这张卡片说明了什么？", context: { cards: ["run_a"] } },

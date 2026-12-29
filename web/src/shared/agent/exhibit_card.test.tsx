@@ -7,6 +7,7 @@ import { UNTOLD } from "../../../tests/definitions";
 import { installHappyDom } from "../../../tests/happy_dom";
 import { AppClientError } from "#/lib/errors";
 import { queryKeys } from "#/queries";
+import type { BriefHost } from "./brief_host";
 
 const CARD_PAYLOAD: CrystalBoxPayload = {
   run_id: "run_sensitive_1",
@@ -173,13 +174,119 @@ describe("ExhibitCard 只读简报", () => {
     expect(inspect.mock.calls).toEqual(Array(2).fill([run_id]));
   });
 
+  test("看板旁只按用户选择收合，探索旁只自动收合同一次运行，标题保留焦点", async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
+    const { run_id, title, trust_badge, rows } = CARD_PAYLOAD;
+    const card = { run_id, title, trust_badge, row_count: rows.length };
+    const beside = (adjacent: Partial<BriefHost>) => (
+      <QueryClientProvider client={client}>
+        <ExhibitCard card={card} host={{ inspect: () => {}, navigate: () => {}, ...adjacent }} />
+      </QueryClientProvider>
+    );
+    const view = rtl.render(beside({ adjacentBoard: "b1" }));
+    const original = await view.findByText("机密事业部");
+    const trigger = view.getByRole("button", { name: `收起卡片：${title}` });
+    const toggle = (button: HTMLElement) =>
+      rtl.act(async () => {
+        button.focus();
+        rtl.fireEvent.click(button);
+      });
+    await toggle(trigger);
+    expect(document.activeElement === trigger).toBe(true);
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    expect(original.closest("[hidden]")).not.toBeNull();
+    expect(view.container.querySelector("[data-exhibit-slice]")?.textContent).toContain("按事业部");
+    for (const adjacent of [{ adjacentBoard: "b2" }, {}, { adjacentRun: "other" }]) {
+      view.rerender(beside(adjacent));
+      expect(original.closest("[hidden]")).toBeNull();
+      expect(view.queryByText("已在左侧打开")).toBeNull();
+    }
+    view.rerender(beside({ adjacentRun: run_id }));
+    const match = view.getByRole("button", { name: /已在左侧打开/ });
+    expect(original.closest("[hidden]")).not.toBeNull();
+    await toggle(match);
+    expect(document.activeElement === match).toBe(true);
+    expect(match.getAttribute("aria-expanded")).toBe("true");
+    expect(original.closest("[hidden]")).toBeNull();
+    expect(view.getByText("机密事业部") === original).toBe(true);
+    expect(view.container.querySelectorAll("header h3")).toHaveLength(1);
+
+    await toggle(match);
+    await rtl.act(async () => {
+      client.setQueryData(queryKeys.shownCards.detail(run_id), {
+        payload: CARD_PAYLOAD,
+        stale: true,
+      });
+    });
+    await view.findByText("查看最新结果");
+    expect(view.queryByRole("button", { name: /已在左侧打开/ })).toBeNull();
+    expect(original.closest("[hidden]")).toBeNull();
+  });
+
+  test("窄卡只留放大和卡片操作，查看待确认提案不另存，退出全屏后焦点交给提案", async () => {
+    const client = new QueryClient();
+    const { run_id, title, trust_badge, rows } = CARD_PAYLOAD;
+    const original = globalThis.ResizeObserver;
+    globalThis.ResizeObserver = class extends original {
+      constructor(callback: ResizeObserverCallback) {
+        super(callback);
+        this.observe = (node) => {
+          if (!node.matches('[data-slot="exhibit-body"]')) return;
+          Object.defineProperty(node, "clientWidth", { configurable: true, value: 320 });
+          callback([], this);
+        };
+      }
+    };
+    try {
+      const proposal = document.createElement("section");
+      proposal.tabIndex = -1;
+      const review = mock(() => proposal.focus());
+      const view = rtl.render(
+        <QueryClientProvider client={client}>
+          <ExhibitCard
+            grouped
+            card={{ run_id, title, trust_badge, row_count: rows.length }}
+            host={{ inspect: () => {}, navigate: () => {}, adjacentRun: run_id }}
+            onReviewProposal={review}
+          />
+        </QueryClientProvider>,
+      );
+      view.container.append(proposal);
+      await view.findByText("机密事业部");
+      const header = rtl.within(view.container.querySelector("header")!);
+      expect(header.getAllByRole("button")).toHaveLength(2);
+      const zoom = header.getByRole("button", { name: `放大查看：${title}` });
+      const click = (node: HTMLElement) =>
+        rtl.act(async () => {
+          rtl.fireEvent.click(node);
+        });
+      await click(header.getByRole("button", { name: "卡片操作" }));
+      await click(view.getByRole("menuitem", { name: /口径|运行依据/ }));
+      await click(view.getByRole("button", { name: "返回卡片操作" }));
+      for (const name of ["另存为视图", "添加到看板", "复制表格", "在探索中调整"])
+        expect(view.getByRole("menuitem", { name })).toBeTruthy();
+      await click(view.getByRole("menuitem", { name: "查看待确认提案" }));
+      expect(review).toHaveBeenCalledTimes(1);
+      zoom.focus();
+      await click(zoom);
+      await click(view.getByRole("button", { name: "保存这张卡片" }));
+      await click(view.getByRole("menuitem", { name: "查看待确认提案" }));
+      expect(view.queryByRole("dialog")).toBeNull();
+      expect(review).toHaveBeenCalledTimes(2);
+      expect(document.activeElement).toBe(proposal);
+      expect(client.getMutationCache().getAll()).toHaveLength(0);
+    } finally {
+      globalThis.ResizeObserver = original;
+    }
+  });
+
   function exhibit(client: QueryClient, cells?: RecordCell[]) {
     const { run_id, title, trust_badge, rows } = withList;
     return (
       <QueryClientProvider client={client}>
         <ExhibitCard
           card={{ run_id, title, trust_badge, row_count: rows.length, records: cells }}
-          host={{ inspect: () => {}, navigate: () => {} }}
+          host={{ inspect: () => {}, navigate: () => {}, adjacentBoard: "b1" }}
         />
       </QueryClientProvider>
     );
@@ -190,6 +297,7 @@ describe("ExhibitCard 只读简报", () => {
     const client = new QueryClient();
     const view = rtl.render(exhibit(client, [records]));
     await view.findByText("示例员工");
+    expect(view.queryByRole("button", { name: /收起卡片/ })).toBeNull();
     expect(view.getByRole("region", { name: "人员名单" })).toBeTruthy();
     expect(view.queryByRole("dialog")).toBeNull();
     expect(view.queryByText("E009")).toBeNull();
@@ -339,10 +447,13 @@ describe("ExhibitCard 只读简报", () => {
     );
     const view = rtl.within(baseElement);
 
-    // 1. 首次加载展示卡片内容
+    // 定位答案时卡片可能仍在读取，加载和报错都不应丢失焦点。
+    const card = view.getByRole("region", { name: `卡片 · ${CARD_PAYLOAD.title}` });
+    card.focus();
     expect(await view.findByText(/机密事业部/)).toBeTruthy();
+    expect(document.activeElement).toBe(card);
 
-    // 2. 模拟远端权限回收后 refetch 返回 403（保留旧 data 的场景）
+    // 模拟远端权限回收后 refetch 返回 403（保留旧 data 的场景）
     fetchCard = async () => {
       throw new AppClientError({ code: "FORBIDDEN", message: "无权查看该卡片数据" }, 403);
     };
@@ -350,8 +461,9 @@ describe("ExhibitCard 只读简报", () => {
       await client.refetchQueries({ queryKey: queryKeys.shownCards.detail(CARD_PAYLOAD.run_id) });
     });
 
-    // 3. 即使缓存中仍有旧 data，ExhibitCard 必须优先渲染 LoadFailure 且完全隐藏旧内容
+    // 即使缓存中仍有旧 data，ExhibitCard 必须优先渲染 LoadFailure 且完全隐藏旧内容
     expect(await view.findByText("无权查看该卡片数据")).toBeTruthy();
+    expect(document.activeElement).toBe(card);
     expect(view.queryByText(/机密事业部/)).toBeNull();
   });
 });

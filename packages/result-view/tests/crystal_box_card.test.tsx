@@ -1464,7 +1464,7 @@ test("重算中保留原表格并禁用操作，操作失败以可关闭提示�
   expect(container.querySelector("article")?.getAttribute("aria-busy")).toBe("true");
   expect(container.querySelector('[data-stage="table"]')).not.toBeNull();
   expect(container.querySelector('[role="status"][aria-label="重算进度"]')?.textContent).toContain(
-    "正在重算…",
+    "正在重算，仍显示上次结果",
   );
   for (const label of ["观察时点", "分组", "职级", "调整查询"])
     expect(pill(container, label).matches(':disabled, [aria-disabled="true"]')).toBe(true);

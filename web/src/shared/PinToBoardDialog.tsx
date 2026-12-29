@@ -246,7 +246,7 @@ function PinToBoardForm({
           </Field>
 
           {boards.isPending || (boards.isFetching && !boards.data) ? (
-            <LoadingMark className="py-4" />
+            <LoadingMark label="正在读取看板列表" className="py-4" />
           ) : boards.error && !boards.data ? (
             <LoadFailure error={boards.error} retry={() => void boards.refetch()} />
           ) : (

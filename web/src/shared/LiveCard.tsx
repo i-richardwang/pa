@@ -67,7 +67,12 @@ export function LiveCard({
   const directory = useQuery(orgDirectoryQueryOptions);
   const certified = useQuery(certifiedUnitsQueryOptions);
   const personal = useQuery(personalMetricsQueryOptions);
-  const { mutate: rerun, reset: resetRerun, isPending: rerunning } = useRerunCardMutation();
+  const {
+    mutate: rerun,
+    reset: resetRerun,
+    isPending: rerunning,
+    variables,
+  } = useRerunCardMutation();
   const [edits] = useState(createRequestCoordinator);
   const [drill, setDrill] = useState<DrillTarget | null>(null);
   const { stale } = payload;
@@ -138,7 +143,11 @@ export function LiveCard({
     );
   }
 
+  const groups = rerunning ? variables?.input.group_by : undefined;
+  const target =
+    groups?.length === 1 ? context?.dimensions?.find((d) => d.key === groups[0])?.title : undefined;
   const host: CardHost = {
+    busyLabel: target ? `正在按${target}重算，仍显示上次结果` : undefined,
     edit,
     busy: busyExternal || rerunning,
     opening: busyExternal,

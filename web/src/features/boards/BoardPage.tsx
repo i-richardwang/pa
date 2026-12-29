@@ -1,5 +1,6 @@
 import {
   boardLayout,
+  isWorkingCopy,
   type BoardView,
   type BoardTileView,
   nextTileLayout,
@@ -8,7 +9,15 @@ import {
   TILE_ROWS,
 } from "@pa/server/console-protocol";
 import { useQuery } from "@tanstack/react-query";
-import { FileTextIcon, LayoutDashboardIcon, MinimizeIcon, PlusIcon } from "lucide-react";
+import {
+  CheckIcon,
+  HistoryIcon,
+  SlidersHorizontalIcon,
+  FileTextIcon,
+  LayoutDashboardIcon,
+  MinimizeIcon,
+  PlusIcon,
+} from "lucide-react";
 import {
   lazy,
   startTransition,
@@ -88,6 +97,7 @@ function CanvasActions({ actions }: { actions: ReactNode }) {
 }
 
 type BoardNavigation = {
+  saveDraft?: () => Promise<boolean>;
   onDirty?: (dirty: boolean, save?: () => Promise<boolean>) => void;
   viewport: BoardViewport;
   onViewportChange: (viewport: BoardViewport) => void;
@@ -98,6 +108,7 @@ type BoardNavigation = {
 
 export function BoardPage({
   boardId,
+  saveDraft,
   ...navigation
 }: BoardNavigation & { boardId: string }): ReactElement {
   const { onNavigateList } = navigation;
@@ -111,7 +122,17 @@ export function BoardPage({
 
   usePageTitle(title);
 
-  useRegisterPageContext(board && { label: `看板「${board.title}」`, board_id: board.id });
+  useRegisterPageContext(
+    board && {
+      label: `${boardLayout(board) === "document" ? "报告" : "看板"}「${board.title}」`,
+      board_id: board.id,
+      editRevision:
+        board.owner === "self" && !board.archived && isWorkingCopy(board)
+          ? board.revision
+          : undefined,
+      saveDraft,
+    },
+  );
   useSetDetailCrumb(
     useMemo(
       () =>
@@ -194,6 +215,7 @@ function BoardCanvas({
     target?.scrollIntoView?.({ block: "nearest" });
   }, [overlay, board.revision]);
   const flow = boardLayout(board) === "document";
+  const [filtersOpen, setFiltersOpen] = useState(false);
   // Permission to start an edit is independent of owning an already-open draft.
   const writingDocument = flow && mode === "edit";
   const { remember, restore } = useReportPosition(root, mode);
@@ -392,18 +414,30 @@ function BoardCanvas({
       finishInsertion,
     );
   }
+  const offersLatest =
+    board.preset === "report" ||
+    viewport.latest ||
+    drifted.some(({ artifact }) => driftTargets(artifact.drift).vintage);
+  const preview = offersLatest ? (
+    <Button
+      unavailable={editing}
+      aria-pressed={viewport.latest}
+      icon={viewport.latest ? <CheckIcon /> : <HistoryIcon />}
+      onClick={() => onViewportChange({ ...viewport, latest: !viewport.latest })}
+      variant="tertiary"
+      size="xs"
+    >
+      预览最新数据
+    </Button>
+  ) : null;
   const filters = !showsViews ? null : (
     <BoardFilters
       board={board}
       asOf={asOf}
-      offersLatest={
-        board.preset === "report" ||
-        viewport.latest ||
-        drifted.some(({ artifact }) => driftTargets(artifact.drift).vintage)
-      }
+      preview={flow ? null : preview}
       onChange={onViewportChange}
       editing={editing}
-      summaryOnly={presenting || editing || !!draft}
+      summaryOnly={presenting || (flow ? editing || !filtersOpen : !!draft && !editing)}
       viewport={viewport}
     />
   );
@@ -468,6 +502,26 @@ function BoardCanvas({
           board={board}
           latest={viewport.latest}
           watermark={watermark}
+          filterAction={
+            flow &&
+            filters &&
+            !presenting && (
+              <div className="ml-auto -mr-2 -my-1 flex shrink-0 items-center gap-1">
+                {preview}
+                <Button
+                  size="xs"
+                  variant="tertiary-subtle"
+                  aria-label="筛选与对比"
+                  title="筛选与对比"
+                  aria-expanded={filtersOpen}
+                  onClick={() => setFiltersOpen(!filtersOpen)}
+                >
+                  <SlidersHorizontalIcon aria-hidden="true" className="size-3.5" />
+                  <span className="@max-sm/board:hidden">筛选与对比</span>
+                </Button>
+              </div>
+            )
+          }
         >
           {filters}
         </BoardMasthead>

@@ -273,7 +273,7 @@ function RecordsBody({
         {fetchError ? (
           <LoadFailure error={fetchError} retry={() => setAttempt(attempt + 1)} />
         ) : !page ? (
-          <LoadingMark className="py-16" />
+          <LoadingMark label="正在读取明细" className="py-16" />
         ) : page.rows.length === 0 ? (
           result.term ? (
             <EmptyPanel
@@ -422,7 +422,7 @@ function RecordsTable({
       className={cn(
         "pa-frozen-table",
         inline && "h-auto max-h-[min(20rem,45dvh)]",
-        busy && "opacity-60",
+        busy && "pa-refreshing",
       )}
       clampContentMinWidth={false}
       ref={scroller}

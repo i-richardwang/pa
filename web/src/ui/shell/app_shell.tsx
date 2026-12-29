@@ -281,7 +281,11 @@ function ShellTitlebar({
   useEffect(() => {
     const heading = detailCrumb?.heading?.current;
     if (!heading || typeof IntersectionObserver === "undefined") return;
-    const observer = new IntersectionObserver(([entry]) => setPastHeading(!entry.isIntersecting));
+    const observer = new IntersectionObserver((entries) => {
+      // A resize can hide and reveal the heading in the same delivery.
+      const latest = entries.at(-1);
+      if (latest) setPastHeading(!latest.isIntersecting);
+    });
     observer.observe(heading);
     return () => {
       observer.disconnect();

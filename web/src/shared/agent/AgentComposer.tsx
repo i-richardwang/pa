@@ -1,8 +1,11 @@
 import {
+  ArrowDownIcon,
   ArrowDownToLineIcon,
   ArrowUpIcon,
   AtSignIcon,
+  CheckIcon,
   PlusIcon,
+  PencilIcon,
   SquareIcon,
   XIcon,
 } from "lucide-react";
@@ -28,6 +31,7 @@ import {
 } from "./copilot_context";
 import { MentionPicker } from "./MentionPicker";
 import { typedMention } from "./mentions";
+import type { ThreadNavigation } from "./use_thread_reading";
 
 const MENTION_LABELS = {
   card: "卡片",
@@ -45,12 +49,14 @@ function ContextChip({
   icon,
   title,
   removeLabel,
+  children,
   onRemove,
 }: {
   kind: string;
   icon: ReactNode;
   title: string;
   removeLabel: string;
+  children?: ReactNode;
   onRemove: () => void;
 }): ReactElement {
   return (
@@ -62,6 +68,7 @@ function ContextChip({
       {icon}
       <span className="sr-only">{kind}</span>
       <span className="min-w-0 truncate text-primary">{title}</span>
+      {children}
       <Button
         aria-label={removeLabel}
         className="text-secondary"
@@ -82,15 +89,21 @@ const typesOnScreen = () => window.matchMedia("(pointer: coarse)").matches;
 export function AgentComposer({
   active = true,
   className,
-  jumpToEnd,
+  navigation,
 }: {
   active?: boolean;
   className?: string;
-  jumpToEnd?: () => void;
+  navigation?: ThreadNavigation;
 }): ReactElement {
   const copilot = useAgentCopilot();
   const { draft, setDraft, mentions, page, isRunning, isRunningHere, slotKey } = copilot;
   const { focusKey, claimFocus, runningSessionId, locked, asking } = copilot;
+  // A reference belongs to one draft. Removing it, leaving the page or changing chats ends the scope.
+  const [editing, setEditing] = useState<Mention>();
+  const editable =
+    page?.editRevision !== undefined &&
+    mentions.find((m) => m.kind === "board" && m.id === page.board_id);
+  if (editing && (editing !== editable || !active)) setEditing(undefined);
   const input = useRef<HTMLTextAreaElement>(null);
   const box = useRef<HTMLDivElement>(null);
   /** Where the `@` that opened the picker stands in the draft. */
@@ -133,6 +146,10 @@ export function AgentComposer({
       .filter(Boolean)
       .join(" ");
   };
+  const pending = navigation?.pending;
+  const pendingLabel =
+    pending &&
+    (pending.count > 1 ? `查看待确认提案（${pending.count} 项）` : `查看${pending.label}`);
   const mentionsFull = mentions.length >= MAX_MENTIONS;
   const sending = asking !== undefined;
   const canStop = isRunningHere && !sending;
@@ -156,9 +173,26 @@ export function AgentComposer({
   function returnToDraft(): void {
     if (!typesOnScreen()) input.current?.focus({ preventScroll: true });
   }
+  const offerPage = ref && !mentions.some((m) => mentionKey(m) === mentionKey(ref)) && (
+    <Button
+      disabled={mentionsFull}
+      title={`引用当前页：${ref.title}`}
+      size="xs"
+      variant="tertiary-subtle"
+      onClick={() => {
+        copilot.addMention(ref);
+        returnToDraft();
+      }}
+    >
+      <PlusIcon aria-hidden="true" className="size-3.5" />
+      <span className={pending && !mentions.length ? "sr-only @lg/page:not-sr-only" : undefined}>
+        引用当前页
+      </span>
+    </Button>
+  );
   function send(): void {
     if (!canSend) return;
-    copilot.sendDraft();
+    copilot.sendDraft(undefined, editing);
     if (typesOnScreen()) input.current?.blur();
     else returnToDraft();
   }
@@ -193,8 +227,13 @@ export function AgentComposer({
         className="flex flex-col rounded-3xl border border-hairline bg-field shadow-control transition-[border-color,box-shadow] duration-(--duration-fast) ease-standard has-[textarea:focus]:border-focus has-[textarea:focus]:shadow-(--cromma-focus-shade)"
         ref={box}
       >
-        {ref || mentions.length > 0 ? (
+        {mentions.length > 0 ? (
           <div className="mx-3 mt-3 flex max-h-[min(7rem,18dvh)] flex-wrap items-center gap-1.5 overflow-y-auto">
+            {mentionsFull && (
+              <span className="text-micro text-ink-2" role="status">
+                最多引用 {MAX_MENTIONS} 项
+              </span>
+            )}
             {mentions.map((mention) => (
               <ContextChip
                 icon={<AtSignIcon aria-hidden="true" />}
@@ -206,28 +245,40 @@ export function AgentComposer({
                 }}
                 removeLabel={`移除引用：${mentionLabel(mention)}`}
                 title={mentionLabel(mention)}
-              />
-            ))}
-            {ref && !mentions.some((m) => mentionKey(m) === mentionKey(ref)) && (
-              <Button
-                disabled={mentionsFull}
-                title={ref.title}
-                size="xs"
-                variant="tertiary-subtle"
-                onClick={() => {
-                  copilot.addMention(ref);
-                  returnToDraft();
-                }}
               >
-                <PlusIcon aria-hidden="true" className="size-3.5" />
-                引用当前页
-              </Button>
-            )}
+                {mention === editable && (
+                  <Button
+                    size="xs"
+                    variant={editing ? "secondary" : "tertiary-subtle"}
+                    aria-pressed={!!editing}
+                    title={
+                      editing
+                        ? "关闭后，后续修改需逐次确认"
+                        : "本次对话直接改正文、调整顺序或换用已有视图，仅限这份原件"
+                    }
+                    onClick={() => {
+                      setEditing(editing ? undefined : mention);
+                      returnToDraft();
+                    }}
+                    className="shrink-0"
+                  >
+                    {editing ? (
+                      <CheckIcon aria-hidden="true" className="size-3" />
+                    ) : (
+                      <PencilIcon aria-hidden="true" className="size-3" />
+                    )}
+                    直接修改
+                  </Button>
+                )}
+              </ContextChip>
+            ))}
+
+            {offerPage}
           </div>
         ) : null}
         <Textarea
           aria-label="向 AI 助手提问"
-          className="flex [&_textarea]:max-h-[min(15rem,30dvh)] [&_textarea]:min-h-16 [&_textarea]:px-4 [&_textarea]:pt-3 [&_textarea]:pb-1 [&_textarea]:text-body [&_textarea]:leading-6 pointer-coarse:[&_textarea]:text-base"
+          className="flex [&_textarea]:max-h-[min(15rem,30dvh)] [&_textarea]:min-h-11 @lg/page:[&_textarea]:min-h-16 [&_textarea]:px-4 [&_textarea]:pt-3 [&_textarea]:pb-1 [&_textarea]:text-body [&_textarea]:leading-6 pointer-coarse:[&_textarea]:text-base"
           maxLength={MAX_LENGTH}
           onChange={({ target: { value, selectionStart } }) => {
             const at = typedMention(draft, value, selectionStart);
@@ -238,13 +289,19 @@ export function AgentComposer({
           }}
           disabled={unavailable}
           onKeyDown={handleKeyDown}
-          placeholder={locked ? "对话已锁定，请开启新对话" : "问一个人员分析问题"}
+          placeholder={
+            locked
+              ? "对话已锁定，请开启新对话"
+              : mentions.length
+                ? "围绕引用内容提问"
+                : "问一个人员分析问题"
+          }
           ref={input}
-          rows={2}
+          rows={1}
           unstyled
           value={draft}
         />
-        <div className="flex items-center gap-2 px-2.5 pb-2.5">
+        <div className="flex items-center gap-1 px-2.5 pb-2.5 @md/page:gap-2">
           <MentionPicker
             composer={box}
             disabled={mentionsFull || unavailable}
@@ -264,20 +321,33 @@ export function AgentComposer({
             open={active && picking}
             returnFocus={active ? input : false}
           />
-          {jumpToEnd && (
+          {mentions.length === 0 && offerPage}
+          {pending && (
+            <Button
+              aria-label={pendingLabel}
+              title={pendingLabel}
+              className="min-w-0 shrink!"
+              onClick={() => navigation.reveal(pending.node)}
+              size="xs"
+              variant="secondary"
+            >
+              {pending.above ? (
+                <ArrowUpIcon aria-hidden="true" />
+              ) : (
+                <ArrowDownIcon aria-hidden="true" />
+              )}
+              <span className="truncate">{pending.label}</span>
+            </Button>
+          )}
+          {navigation?.latest && (
             <IconButton
               icon={<ArrowDownToLineIcon />}
               label="回到最新消息"
-              onClick={jumpToEnd}
+              onClick={navigation.latest}
               size="sm"
             />
           )}
-          {mentionsFull ? (
-            <span className="text-micro text-ink-2" role="status">
-              最多引用 {MAX_MENTIONS} 项
-            </span>
-          ) : null}
-          <span className="ml-auto text-micro text-ink-2 tabular-nums">
+          <span className="ml-auto shrink-0 text-micro text-ink-2 tabular-nums">
             {draft.length >= MAX_LENGTH * 0.9 ? `${draft.length} / ${MAX_LENGTH}` : null}
           </span>
           <Button

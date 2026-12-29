@@ -8,6 +8,7 @@ import { filterFieldTitle, measureName } from "./format.ts";
 export function queryOrderSummary(
   { sort, limit }: Pick<CrystalBoxPayload["view_spec"], "sort" | "limit">,
   title: (column: string) => string,
+  returnedRows?: number,
 ) {
   const order = sort
     ?.map(
@@ -15,7 +16,12 @@ export function queryOrderSummary(
         `${title(column)}${value && value !== "current" ? { delta: "差值", abs_delta: "差值绝对值", pct_change: "变化率" }[value] : ""}${direction === "asc" ? "升序" : "降序"}`,
     )
     .join("、");
-  return [order, limit !== undefined && `前 ${limit} 项`].filter(Boolean).join(" · ") || undefined;
+  const limited =
+    limit !== undefined &&
+    (returnedRows !== undefined && returnedRows < limit
+      ? `最多取前 ${limit} 项`
+      : `前 ${limit} 项`);
+  return [order, limited].filter(Boolean).join(" · ") || undefined;
 }
 
 export function scopeLabel(card: CrystalBoxPayload) {
@@ -86,6 +92,7 @@ export function resultContext(payload: CrystalBoxPayload, { measure }: { measure
     order: queryOrderSummary(
       payload.view_spec,
       (key) => payload.columns.find((c) => c.key === key)?.title ?? key,
+      payload.rows.length,
     ),
   };
 }

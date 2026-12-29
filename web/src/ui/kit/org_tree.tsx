@@ -9,7 +9,7 @@ import {
   countVisibleOrgRows,
   hasSelectedAncestor,
   isNodeExplicitlySelected,
-  LoadingMark,
+  ProgressNote,
   ORG_HISTORY_ATTRIBUTION_NOTE,
   representedOrgOf,
   searchOrgTree,
@@ -296,9 +296,8 @@ export function OrgTree({
   return (
     <div className={cn("flex min-w-0 flex-col gap-3", className)} data-slot="org-tree">
       {isLoading && !directory ? (
-        <div className="flex items-center gap-2 py-4 text-secondary text-xs" role="status">
-          <LoadingMark decorative size="small" />
-          <span>正在加载组织目录…</span>
+        <div className="flex items-center py-4 text-xs">
+          <ProgressNote>正在加载组织目录…</ProgressNote>
         </div>
       ) : null}
 

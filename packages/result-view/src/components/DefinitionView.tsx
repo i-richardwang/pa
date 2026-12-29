@@ -9,6 +9,7 @@ import {
 import { type ReactNode, useId, useLayoutEffect, useRef, useState } from "react";
 import type { CardHost, CardDefinition } from "../card_host.ts";
 import { changedSteps, keptNames, toYaml } from "../compiler/recipe_yaml.ts";
+import { ProgressNote } from "./LoadingMark.tsx";
 import { PanelError } from "./PanelError.tsx";
 import { Segmented } from "./control_kit.tsx";
 import { CopyButton } from "./CopyButton.tsx";
@@ -169,11 +170,7 @@ export function DefinitionView({
       )}
       {open && (
         <div id={id}>
-          {load && panel.loading && (
-            <p role="status" className="text-secondary">
-              正在加载定义…
-            </p>
-          )}
+          {load && panel.loading && <ProgressNote>正在加载定义…</ProgressNote>}
           {load && panel.error && (
             <PanelError message={panel.error} onRetry={() => panel.retry(load)} />
           )}

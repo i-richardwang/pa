@@ -34,7 +34,7 @@ export type TraceStep =
       status: AgentToolStatus;
       /** How long the call took; absent while it runs. */
       duration_ms?: number;
-      /** The proposal a write became instead of running. */
+      /** The proposal recording a write, including one authorized in advance. */
       proposal_id?: string;
     };
 
@@ -73,6 +73,14 @@ export function canReplayBriefCard(payload: CardPayload): boolean {
   return !isAttribution(payload) && (!payload.comparison || !!payload.view_spec.compare_to);
 }
 
+/** Private working copies can accept in-place edits. Sharing and finalization end that scope. */
+export function isWorkingCopy(board: {
+  visibility: BoardVisibility;
+  preset: BoardPreset;
+}): boolean {
+  return board.visibility === "private" && board.preset === "dashboard";
+}
+
 export type ProposalEffect = "mutate" | "destructive";
 /** `expired` can no longer be confirmed: it waited too long, or its execution was interrupted. */
 export type ProposalStatus = "pending" | "executing" | "executed" | "dismissed" | "expired";
@@ -95,10 +103,32 @@ export interface ViewOpening {
   view: "chart" | "table" | "kpi";
   summary?: string;
 }
-export type BoardTileChange =
-  /** `view_id` names a saved view; a tile made from a run saves its view with the board. */
-  | ({ kind: "view"; title: string; view_id?: string; opens?: ViewOpening } & ViewFollows)
-  | { kind: "markdown"; content: string };
+export interface TextRevision {
+  tile_id: string;
+  paragraph: number;
+  before: string;
+  after: string;
+}
+export type BoardViewChange = {
+  kind: "view";
+  title: string;
+  view_id?: string;
+  run_id?: string;
+  opens?: ViewOpening;
+} & ViewFollows;
+export type BoardTileChange = BoardViewChange | { kind: "markdown"; content: string };
+export interface ViewReplacement {
+  tile_id: string;
+  position: number;
+  before: BoardViewChange;
+  after: BoardViewChange;
+}
+export interface BoardOrderItem {
+  tile_id: string;
+  title: string;
+  from: number;
+  to: number;
+}
 /** A write as it would happen now, resolved under its author's permissions but not carried out. */
 export type WriteChange = ChangeBase &
   (
@@ -138,22 +168,29 @@ export type WriteChange = ChangeBase &
         /** Left out where the result decides how the view opens. */
         opens?: ViewOpening;
       } & ViewFollows)
-    | {
+    | ({
         kind: "board.write";
-        mode: "create" | "add_tile";
-        board_id?: string;
         board_title: string;
         preset: BoardPreset;
         layout_mode?: BoardLayout;
         visibility: BoardVisibility;
         description?: string;
-        tiles: BoardTileChange[];
         /**
          * The write puts text on a shared board: its title and description when it creates one, and
          * any text tile. Every reader sees that text as written, whatever data they may query.
          */
         unscoped_text?: true;
-      }
+      } & (
+        | { mode: "create" | "add_tile"; board_id?: string; tiles: BoardTileChange[] }
+        | {
+            mode: "edit_text" | "revise";
+            replacements?: ViewReplacement[];
+            order?: BoardOrderItem[];
+            board_id: string;
+            revision: number;
+            tiles: (TextRevision & { kind: "paragraph"; position: number })[];
+          }
+      ))
     | {
         kind: "archive";
         target_kind: "view" | "board";
@@ -175,6 +212,16 @@ export function writeHeadline(change: WriteChange): string {
       return `存为视图「${change.title}」`;
     case "board.write": {
       const kind = boardLayout(change) === "document" ? "报告" : "看板";
+      if (change.mode === "revise") {
+        const changes = [
+          ...(change.tiles.length ? ["改写正文"] : []),
+          ...(change.replacements?.length ? ["替换视图"] : []),
+          ...(change.order ? ["调整顺序"] : []),
+        ];
+        return `「${change.title}」${changes.join("、")}`;
+      }
+      if (change.mode === "edit_text")
+        return `改写「${change.title}」的${change.tiles.length === 1 ? "" : ` ${change.tiles.length} 段`}正文`;
       return change.mode === "create"
         ? `新建${kind}「${change.title}」`
         : `向${kind}「${change.title}」添加 ${change.tiles.length} 项`;

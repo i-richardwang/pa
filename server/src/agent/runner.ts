@@ -7,6 +7,7 @@ import {
   type Clarification,
   type TraceStep,
   writeHeadline,
+  isWorkingCopy,
 } from "../protocol/agent.ts";
 import {
   type ContextLimits,
@@ -60,6 +61,11 @@ interface TurnTask {
   questionId: number;
   prompt: string;
   page: PageContext;
+  directEdit?: {
+    board_id: string;
+    revision: number;
+    apply: (id: string, digest: string, signal: AbortSignal) => Promise<AgentProposal>;
+  };
   /** Proposals the model does not know the state of. */
   proposals: readonly AgentProposal[];
 }
@@ -405,7 +411,7 @@ export class TurnRun {
     };
   }
 
-  /** Files a write for the user to confirm; one that could not run fails as it would have. */
+  /** Only the sender can pre-confirm a revision. Inspect the resolved effects, never raw arguments. */
   private async propose(
     principal: Principal,
     tool: string,
@@ -425,6 +431,35 @@ export class TurnRun {
     });
     const proposal_id = proposal.id;
     this.proposed = true;
+    const edit = this.task.directEdit;
+    if (
+      edit &&
+      change.kind === "board.write" &&
+      (change.mode === "edit_text" || change.mode === "revise") &&
+      change.board_id === edit.board_id &&
+      change.revision === edit.revision &&
+      isWorkingCopy(change) &&
+      !change.replacements?.some(({ after }) => !after.view_id || after.run_id)
+    ) {
+      const result = await edit.apply(proposal_id, change.digest, this.signal);
+      const applied = result.status === "executed";
+      // Only our own successful commit can move the authorized version forward.
+      if (applied) edit.revision++;
+      return {
+        status: applied ? "succeeded" : "failed",
+        proposal_id,
+        content: JSON.stringify({
+          ok: applied,
+          proposal_id,
+          status: applied ? "executed" : "not_applied",
+          message: applied
+            ? "已写入原件。简要说明实际改动，无需再次确认。"
+            : "未写入原件，请说明原因，不要重复提交。",
+          ...(applied ? { result: result.result } : { reason: result.unavailable_reason }),
+        }),
+        announce: () => this.live.publish({ type: "proposal", proposal: result }),
+      };
+    }
     return {
       status: "succeeded",
       content: JSON.stringify({
@@ -432,7 +467,8 @@ export class TurnRun {
         proposal_created: true,
         proposal_id,
         status: "pending_user_confirmation",
-        message: "尚未执行，已生成提案等待用户确认，请勿宣称已完成保存或重复提交。",
+        message:
+          "尚未执行，界面会显示提案和确认入口。只需概述改动和影响，不要要求用户回复确认或重复提交。",
       }),
       proposal_id,
       announce: () => this.live.publish({ type: "proposal", proposal: { ...proposal, change } }),

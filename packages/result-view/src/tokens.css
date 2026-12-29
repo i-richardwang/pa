@@ -308,6 +308,12 @@
     background: var(--trans-20);
   }
   > button:is(:hover, [aria-expanded="true"]) { color: var(--primary); }
+  /* Keep keyboard focus inside the clipped row, including wrapped chips. */
+  > button:focus-visible {
+    box-shadow: none;
+    outline: 1.5px solid var(--interactive-base);
+    outline-offset: -1.5px;
+  }
   .pa-query-chevron { display: none; }
   .pa-query-value { text-wrap: balance; }
 }
@@ -622,22 +628,19 @@
   }
 }
 
-@layer components {
-  @keyframes pa-sweep {
-    from {
-      transform: scaleY(0.3);
-    }
-    to {
-      transform: scaleY(1);
-    }
-  }
+/* Short requests leave the current result untouched. Only the visual cue waits. */
+.pa-progress {
+  animation: pa-reveal-progress var(--duration-fast, 140ms) var(--ease-standard, ease)
+    var(--duration-fast, 140ms) backwards;
+}
+@keyframes pa-reveal-progress {
+  from { opacity: 0; }
+}
 
-  .pa-loader-bar {
-    display: block;
-    background: currentColor;
-    transform-origin: 0 100%;
-    animation: pa-sweep 0.5s ease-in-out infinite alternate both;
-  }
+.pa-refreshing {
+  opacity: .6;
+  transition: opacity var(--duration-slow, 300ms) var(--ease-standard, ease)
+    var(--duration-fast, 140ms);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -647,21 +650,6 @@
     animation: none !important;
     transition: none !important;
   }
-}
-
-.pa-calculating {
-  width: min(16%, 4rem);
-  height: 2px;
-  border-radius: 999px;
-  background: currentColor;
-  @media (prefers-reduced-motion: no-preference) {
-    animation: pa-calculating 900ms ease-in-out infinite alternate;
-  }
-}
-
-@keyframes pa-calculating {
-  from { opacity: .28; transform: scaleX(.4); }
-  to { opacity: 1; transform: scaleX(1); }
 }
 
 /* Match the paper and 14px side notches of Cromma's TornPieces in every card host. */

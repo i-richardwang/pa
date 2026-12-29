@@ -1,4 +1,4 @@
-import { queryOptions, useMutation, useQueryClient } from "@tanstack/react-query";
+import { type QueryClient, queryOptions, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   cloneFreezeBoardFn,
   batchUpgradeBoardFn,
@@ -47,6 +47,12 @@ export function useCreateBoardMutation() {
   });
 }
 
+export const refreshBoard = (queryClient: QueryClient, id: string) =>
+  Promise.all([
+    queryClient.invalidateQueries({ queryKey: queryKeys.boards.lists, refetchType: "all" }),
+    queryClient.invalidateQueries({ queryKey: queryKeys.boards.detail(id) }),
+  ]);
+
 /**
  * Settles only once every board list and this board are fresh, so callers that navigate on
  * success land on current data. Tile results re-run only when the mutation changed their pins.
@@ -65,11 +71,6 @@ function useBoardMutation<T, R extends { id: string }>(
   },
 ) {
   const queryClient = useQueryClient();
-  const refresh = (id: string) =>
-    Promise.all([
-      queryClient.invalidateQueries({ queryKey: queryKeys.boards.lists, refetchType: "all" }),
-      queryClient.invalidateQueries({ queryKey: queryKeys.boards.detail(id) }),
-    ]);
   return useMutation({
     mutationFn: run,
     onSuccess: async (board) => {
@@ -77,7 +78,7 @@ function useBoardMutation<T, R extends { id: string }>(
       if (repinsTiles)
         void queryClient.invalidateQueries({ queryKey: queryKeys.boards.tileRuns(board.id) });
       await Promise.all([
-        refresh(board.id),
+        refreshBoard(queryClient, board.id),
         // A board write can save a shared view and copy its owner's private dependencies.
         ...(invalidatesArtifacts
           ? [queryKeys.artifacts.all, queryKeys.personalMetrics].map((queryKey) =>
@@ -88,7 +89,7 @@ function useBoardMutation<T, R extends { id: string }>(
     },
     onError: (_, input) => {
       const id = edits(input);
-      if (id) void refresh(id);
+      if (id) void refreshBoard(queryClient, id);
     },
   });
 }
@@ -150,11 +151,16 @@ export function useBatchUpgradeBoardMutation() {
   );
 }
 
-/** One tile under the board's viewport; keyed by every viewport field so filters refetch. */
-export function tileRunQueryOptions(input: TileRunInput) {
+/** A tile can change its view without changing its ID. The server resolves the view at run time. */
+export function tileRunQueryOptions(input: TileRunInput, artifactId: string) {
+  const identity = { ...input, artifact_id: artifactId };
   return queryOptions({
-    queryKey: queryKeys.boards.tileRun(input),
-    queryFn: ({ signal }) => runTileFn({ data: input, signal }),
+    queryKey: queryKeys.boards.tileRun(identity),
+    queryFn: async ({ signal }) => {
+      const result = await runTileFn({ data: input, signal });
+      if (result.artifact_id !== artifactId) throw new Error("视图已更换，请刷新页面");
+      return result;
+    },
     staleTime: 5 * 60_000,
   });
 }

@@ -41,10 +41,11 @@ function BoardDetailRoute(): ReactElement {
     saveBeforeLeave.current = save;
     setDirty(pending);
   }, []);
+  const saveDraft = useCallback(async () => (await saveBeforeLeave.current?.()) ?? false, []);
   // A submitted write cannot be discarded. Resolve it first and only ask about unsaved work.
   const blocker = useBlocker({
     disabled: !dirty,
-    shouldBlockFn: async () => !(await saveBeforeLeave.current?.()),
+    shouldBlockFn: async () => !(await saveDraft()),
     withResolver: true,
   });
   const proceed = blocker.proceed;
@@ -81,6 +82,7 @@ function BoardDetailRoute(): ReactElement {
       ) : null}
       <BoardPage
         onDirty={trackDraft}
+        saveDraft={dirty ? saveDraft : undefined}
         boardId={boardId}
         key={boardId}
         onNavigateList={toList}

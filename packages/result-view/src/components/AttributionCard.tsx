@@ -18,7 +18,11 @@ export function AttributionCard({
     >
       <CardTitle title={attribution.title} badge={attribution.trust_badge} />
       <ActionFeedback feedback={feedback} />
-      <AttributionPanel attribution={attribution} explain={explain} />
+      <AttributionPanel
+        frameTitle={attribution.title}
+        attribution={attribution}
+        explain={explain}
+      />
     </article>
   );
 }

@@ -303,7 +303,7 @@ export function FilterEditor({
               </p>
             )}
             {list.values === null ? (
-              <LoadingMark className="py-6" />
+              <LoadingMark label="正在读取筛选选项" className="py-6" />
             ) : (
               <div
                 data-searchable={rows.length > 8 || undefined}

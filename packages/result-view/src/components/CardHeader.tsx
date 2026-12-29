@@ -29,6 +29,7 @@ import { createPortal } from "react-dom";
 import { CardToolbarKit, CardToolbar, CardTrigger } from "./CardToolbar.tsx";
 import type { Disclosure } from "./ActionButton.tsx";
 import { CardMenu, type MenuEntry } from "./CardMenu.tsx";
+import { ProgressNote } from "./LoadingMark.tsx";
 import { CardPopup } from "./CardPopup.tsx";
 import { iconTrigger } from "./control_kit.tsx";
 import { observeElementSize } from "../theme/element_size.ts";
@@ -251,13 +252,10 @@ export function CardHeader({
         </div>
       )}
       {host.busy && (
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-x-0 -top-4 flex h-4 items-center justify-center gap-2 text-2xs text-secondary"
-        >
-          <span className="pa-calculating" />
-          {host.opening ? "正在打开新卡片…" : "正在重算…"}
-          <span className="pa-calculating" />
+        <div className="pointer-events-none absolute -top-4 left-0 flex h-4 max-w-full items-center text-2xs">
+          <ProgressNote decorative>
+            {host.opening ? "正在打开新卡片…" : (host.busyLabel ?? "正在重算，仍显示上次结果")}
+          </ProgressNote>
         </div>
       )}
       <div className="pa-title-block flex flex-wrap items-start gap-x-2 gap-y-1">
@@ -395,25 +393,15 @@ export function ActionFeedback({ feedback }: { feedback: CardHost["feedback"] })
   return null;
 }
 
-/** What a tile's frame offers to read about it: the measure its title names, and what its run met. */
-export function TileCaliber({
-  payload,
-  host = {},
-}: {
-  payload: CrystalBoxPayload;
-  host?: Pick<CardHost, "copyText" | "metricRecipe">;
-}) {
+/** A tile and its compact menu share the same definition and run basis. */
+export function tileCaliberEntry(
+  payload: CrystalBoxPayload,
+  host: Pick<CardHost, "copyText" | "metricRecipe"> = {},
+) {
   const measure = titledMeasure(payload);
   const label = measure ? measureLabel(measure) : "运行依据";
-  return (
-    <CardPopup
-      key={payload.run_id}
-      title={label}
-      className={iconTrigger}
-      label={label}
-      wide
-      trigger={<Info />}
-    >
+  const panel = (
+    <>
       {measure ? (
         <>
           <DefinitionHost value={host}>
@@ -427,6 +415,29 @@ export function TileCaliber({
       <div className="p-1.5">
         <RunBasis payload={payload} copyText={host.copyText} />
       </div>
+    </>
+  );
+  return { key: "caliber", label, icon: <Info />, panel, wide: true };
+}
+
+export function TileCaliber({
+  payload,
+  host,
+}: {
+  payload: CrystalBoxPayload;
+  host?: Pick<CardHost, "copyText" | "metricRecipe">;
+}) {
+  const { label, icon, panel } = tileCaliberEntry(payload, host);
+  return (
+    <CardPopup
+      key={payload.run_id}
+      title={label}
+      className={iconTrigger}
+      label={label}
+      wide
+      trigger={icon}
+    >
+      {panel}
     </CardPopup>
   );
 }

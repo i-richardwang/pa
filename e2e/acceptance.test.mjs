@@ -33,6 +33,13 @@ const briefBoardTitle = "验收对话看板";
 const proposedViewTitle = "验收提案视图";
 const ASK_DERIVED = "请帮我查看上海在职人数并与官方口径对比";
 const ASK_PROPOSAL = "给出最新一期并帮我存成视图";
+const ASK_DIRECT_EDIT = "把说明改成：";
+const ASK_REPORT_EDIT = "月报里这两段重复了，只精简第二段，保留数字";
+const reportOriginal = "本月末在职人数与上月末相比增加了六人。";
+const reportRevision = "本月末在职人数净增六人。";
+const originalView = "各组织在职人数";
+const replacementView = "近 12 个月人员流动";
+const ASK_REPORT_REVISE = `把「${originalView}」换成已存视图「${replacementView}」，并把图移到文字之前`;
 const ASK_UNKNOWN = "有没有现成的离职风险评分口径";
 const ASK_DRIVERS = "年初至今主动离职率同比变化由什么驱动";
 const turnoverRate = "ytd_voluntary_turnover_rate";
@@ -272,11 +279,106 @@ async function shanghaiHeadcount({ semanticDir }) {
   }
 }
 
+function inspectReport(_, prompt) {
+  const id = prompt.match(/board_id=([^）]+)）/)?.[1];
+  assert.ok(id, "改写须使用随问题发送的报告引用");
+  return { calls: [["catalog", { inspect: { boards: [id] } }]] };
+}
+
 /**
  * What the model does in each turn, by the question it answers: one entry per step, given the tool
- * results of the turn so far. `hold` keeps the stream open after the first piece of its text.
+ * results of the turn so far and the prompt. `hold` keeps the stream open after the first piece of its text.
  */
 const MODEL_TURNS = {
+  [ASK_DIRECT_EDIT]: [
+    inspectReport,
+    (
+      [
+        {
+          boards: [board],
+        },
+      ],
+      prompt,
+    ) => {
+      const text = board.tiles.find((tile) => tile.kind === "markdown");
+      const after = prompt.split("\n")[0].slice(ASK_DIRECT_EDIT.length);
+      return {
+        calls: [
+          [
+            "board",
+            {
+              action: "revise",
+              board_id: board.id,
+              revision: board.revision,
+              edits: [{ tile_id: text.id, paragraph: 1, before: text.markdown_text.trim(), after }],
+            },
+          ],
+        ],
+      };
+    },
+    ([, outcome]) => {
+      assert.equal(outcome.status, "executed", JSON.stringify(outcome));
+      return { text: "已更新图下方的说明。" };
+    },
+  ],
+  [ASK_REPORT_EDIT]: [
+    inspectReport,
+    ([{ boards }]) => {
+      const [board] = boards;
+      const text = board.tiles.find((tile) => tile.kind === "markdown");
+      assert.deepEqual(text.paragraph_lines, [1, 3]);
+      assert.equal(text.markdown_text.trim(), [reportOriginal, reportOriginal].join("\n\n"));
+      return {
+        calls: [
+          [
+            "board",
+            {
+              action: "edit_text",
+              board_id: board.id,
+              revision: board.revision,
+              edits: [
+                { tile_id: text.id, paragraph: 2, before: reportOriginal, after: reportRevision },
+              ],
+            },
+          ],
+        ],
+      };
+    },
+    ([, proposed]) => {
+      assert.equal(proposed.status, "pending_user_confirmation", JSON.stringify(proposed));
+      return { text: "请确认第二段的改写。" };
+    },
+  ],
+  [ASK_REPORT_REVISE]: [
+    inspectReport,
+    () => ({ calls: [["catalog", { search: replacementView }]] }),
+    ([{ boards }, { saved_views }]) => {
+      const [board] = boards;
+      const [text, figure] = board.tiles;
+      assert.equal(text.kind, "markdown");
+      assert.equal(figure.kind, "artifact");
+      const view = saved_views.find((item) => item.title === replacementView);
+      assert.ok(view, "替换须使用目录中可见的已存视图");
+      return {
+        calls: [
+          [
+            "board",
+            {
+              action: "revise",
+              board_id: board.id,
+              revision: board.revision,
+              replacements: [{ tile_id: figure.id, view_id: view.id }],
+              order: [figure.id, text.id],
+            },
+          ],
+        ],
+      };
+    },
+    ([, , proposed]) => {
+      assert.equal(proposed.status, "pending_user_confirmation", JSON.stringify(proposed));
+      return { text: "请确认视图替换与顺序调整。" };
+    },
+  ],
   [ASK_RECORDS]: [
     () => ({
       calls: [
@@ -336,7 +438,7 @@ const MODEL_TURNS = {
     }),
     ([, proposed]) => {
       assert.equal(proposed.status, "pending_user_confirmation", JSON.stringify(proposed));
-      return { text: "最新一期如下，保存视图等待你确认。" };
+      return { text: "已查到最新一期，保存视图等待你确认。" };
     },
   ],
   [ASK_DRIVERS]: [
@@ -346,7 +448,7 @@ const MODEL_TURNS = {
       const [dimension] = explained.dimensions ?? [];
       assert.ok(dimension?.slices.length, JSON.stringify(explained).slice(0, 400));
       const points = (explained.delta * 100).toFixed(2);
-      return { text: `${attributionLead}${points} 个百分点，按${dimension.title}拆解如上。` };
+      return { text: `${attributionLead}${points} 个百分点，按${dimension.title}拆解。` };
     },
   ],
   [ASK_UNKNOWN]: [
@@ -392,7 +494,7 @@ async function startMockOpenAiServer() {
     )?.[1];
     const asked = turn.filter((m) => m.role === "assistant" && m.tool_calls).length;
     assert.ok(steps?.[asked], `No scripted step ${asked} for: ${prompt.slice(0, 200)}`);
-    const { text = "", calls = [], hold } = steps[asked](results);
+    const { text = "", calls = [], hold } = steps[asked](results, prompt);
 
     res.writeHead(200, {
       "Content-Type": "text/event-stream; charset=utf-8",
@@ -795,9 +897,15 @@ async function verifyAgentDefinitionBaselineAndCertify(page, baseURL, publicatio
   assert.equal(await nextSteps.getByRole("button", { name: /只看卡片/ }).count(), 0);
   const trace = brief.getByRole("button", { name: /^分析过程 · \d+ 步$/ });
   assert.equal(await trace.getAttribute("aria-expanded"), "false");
+  const copyAnswer = button(brief, "复制回答");
+  const copyBefore = await copyAnswer.boundingBox();
   await trace.click();
   await brief.getByText("先核对目录中的官方口径。").waitFor();
   await brief.locator("[data-trace]").getByText("查询数据").waitFor();
+  assert.ok(
+    Math.abs((await copyAnswer.boundingBox()).y - copyBefore.y) < 2,
+    "展开分析过程时，复制回答留在原位",
+  );
   await trace.click();
 
   const exhibit = chat.getByRole("region", { name: `卡片 · ${derivedCardTitle}` });
@@ -848,6 +956,15 @@ async function verifyAgentDefinitionBaselineAndCertify(page, baseURL, publicatio
   const derivedCard = readyCard(stage);
   await derivedCard.getByRole("heading", { name: derivedCardTitle }).waitFor();
   await trustedCard(stage, "derived").waitFor();
+  const dock = page.getByRole("complementary", { name: "AI 助手" });
+  const companion = dock.getByRole("region", { name: `卡片 · ${derivedCardTitle}` });
+  const disclosure = companion.getByRole("button", { name: /已在左侧打开/ });
+  await disclosure.waitFor();
+  assert.equal(await disclosure.getAttribute("aria-expanded"), "false");
+  assert.equal(await readyCard(companion).isVisible(), false);
+  await disclosure.click();
+  await readyCard(companion).waitFor();
+  await disclosure.click();
 
   await derivedCard.locator('[data-stage="table"] [data-delta]').first().waitFor();
   assert.equal(await derivedCard.locator("[data-comparison] table").count(), 0);
@@ -873,13 +990,15 @@ async function verifyAgentDefinitionBaselineAndCertify(page, baseURL, publicatio
   await button(await openControl(page, stage, /^对比/, "选择对比方式"), "无对比").click();
   await withoutControl(page, stage, /^对比/);
   assert.notEqual(new URL(page.url()).searchParams.get("run"), presentedRun);
-  const dock = page.getByRole("complementary", { name: "AI 助手" });
+  await readyCard(companion).waitFor();
+  assert.equal(await disclosure.count(), 0);
   await dock.getByText(agentAnswerText).waitFor();
   assert.equal(await page.getByLabel("向 AI 助手提问").count(), 1);
   await button(page, "最近打开").click();
   await page.getByRole("menu", { name: "最近打开" }).getByRole("menuitem").first().click();
   await controlPill(stage, /^对比\s*环比$/).waitFor();
-  await button(dock, "在探索中调整").click();
+  await disclosure.waitFor();
+  assert.equal(await disclosure.getAttribute("aria-expanded"), "false");
   await page.waitForURL((url) => url.searchParams.get("run") === presentedRun);
   const analysisUrl = page.url();
   await button(dock, "展开全屏").click();
@@ -889,7 +1008,8 @@ async function verifyAgentDefinitionBaselineAndCertify(page, baseURL, publicatio
   await button(dock, "展开全屏").click();
   await page.waitForURL(`/chat/${answeredSession}`);
   await page.setViewportSize({ width: 390, height: 812 });
-  await button(exhibit, "在探索中调整").click();
+  await button(exhibit, "卡片操作").click();
+  await page.getByRole("menuitem", { name: "在探索中调整" }).click();
   await page.waitForURL(analysisUrl);
   await readyCard(stage).getByRole("heading", { name: derivedCardTitle }).waitFor();
   assert.equal(await dock.count(), 0);
@@ -1207,13 +1327,19 @@ async function verifyProposalAndBriefBoard(page, session) {
   await page.goto(`/chat/${session}`);
   const chat = page.getByRole("region", { name: "AI 对话" });
   await chat.getByText(agentAnswerText).waitFor();
+  const viewport = page.viewportSize();
+  await page.setViewportSize({ width: 390, height: 685 });
   await chat.getByLabel("向 AI 助手提问").fill(ASK_PROPOSAL);
   await button(chat, "发送").click();
-  await chat.getByText("最新一期如下，保存视图等待你确认。").waitFor();
+  await chat.getByText("已查到最新一期，保存视图等待你确认。").waitFor();
   const proposal = chat.locator("[data-proposal]");
   await proposal.getByText("待确认", { exact: true }).waitFor();
   assert.equal(await proposal.getAttribute("data-proposal"), "pending");
   assert.equal(await chat.getByRole("group", { name: "下一步分析" }).count(), 0);
+  await button(chat, "查看待确认视图").click();
+  await proposal.and(page.locator(":focus")).waitFor();
+  assert.equal(await proposal.getAttribute("data-proposal"), "pending");
+  await page.setViewportSize(viewport);
   await page.reload();
   await button(proposal, "修改文字").click();
   await proposal.getByLabel("标题").fill(proposedViewTitle);
@@ -1247,10 +1373,22 @@ async function verifyProposalAndBriefBoard(page, session) {
   const pieces = await dialog.getByRole("checkbox", { checked: true }).count();
   await button(dialog, "存为看板").click();
   await page.waitForURL(/\/boards\/[^/?]+$/);
-  // The notice names the board too, and shows while the conversation is still on screen.
   await page.getByRole("heading", { name: briefBoardTitle, exact: true }).waitFor();
   await readyCard(page.getByRole("region", { name: derivedCardTitle })).waitFor();
   await page.getByRole("region", { name: "文本" }).getByText(agentAnswerText).waitFor();
+  const dock = page.getByRole("complementary", { name: "AI 助手" });
+  const source = dock.getByRole("button", { name: /已整理到看板/ });
+  await source.waitFor();
+  assert.equal(await source.getAttribute("aria-expanded"), "false");
+  assert.equal(await dock.getByText(agentAnswerText).count(), 0);
+  await dock.locator("[data-context-chip]").filter({ hasText: briefBoardTitle }).waitFor();
+  assert.equal(await button(dock, "直接修改").getAttribute("aria-pressed"), "false");
+  await source.click();
+  await dock.getByText(agentAnswerText).waitFor();
+  await readyCard(dock.getByRole("region", { name: `卡片 · ${derivedCardTitle}` })).waitFor();
+  await source.click();
+  assert.equal(await source.getAttribute("aria-expanded"), "false");
+  await dock.getByText("已查到最新一期，保存视图等待你确认。").waitFor();
   assert.equal(await page.locator("[data-board-grid] > section").count(), pieces);
   assert.equal(
     await page.locator('[data-slot="stale-narrative"]').count(),
@@ -1476,8 +1614,31 @@ async function verifyLongReply(page, mockLlm) {
   await answer.evaluate((element) =>
     element.closest('[data-slot="scroll-area-viewport"]').scrollBy(0, 210),
   );
+  assert.ok((await measure()).remaining > 48);
+  const paragraph = page.locator("[data-turn]").last().getByText("分析段落 9", { exact: true });
+  const baseline = () =>
+    paragraph.evaluate(async (node) => {
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      return (
+        node.getBoundingClientRect().top -
+        node.closest('[data-slot="scroll-area-viewport"]').getBoundingClientRect().top
+      );
+    });
+  await paragraph.evaluate((el) => el.scrollIntoView({ block: "start" }));
+  const before = await baseline();
+  await button(page, "在看板旁打开").click();
+  await button(page, "展开全屏").waitFor();
+  assert.ok(Math.abs((await baseline()) - before) < 3, "在边栏保留同一段落");
+  await button(page, "展开全屏").click();
+  await chat.waitFor();
+  assert.ok(Math.abs((await baseline()) - before) < 3, "回到全屏保留同一段落");
+  await button(chat, "回到最新消息").click();
+  assert.ok((await measure()).remaining < 2);
+  await answer.evaluate((element) =>
+    element.closest('[data-slot="scroll-area-viewport"]').scrollBy(0, -32),
+  );
   const reading = await measure();
-  assert.ok(reading.remaining > 48);
+  assert.ok(Math.abs(reading.remaining - 32) < 2);
   mockLlm.release();
   await answer.getByText("已全部生成。").waitFor();
   await button(answer, "复制回答").waitFor({ state: "attached" });
@@ -1529,7 +1690,7 @@ async function verifyRecalculation(page) {
       await button(popup, next).press("Enter");
       await stage.locator('article[aria-busy="true"]').waitFor();
       await focused.waitFor();
-      assert.equal((await status.innerText()).trim(), "正在重算…");
+      assert.equal((await status.innerText()).trim(), `正在按${next}重算，仍显示上次结果`);
       assert.equal(await trigger.getAttribute("aria-disabled"), "true");
       await page.keyboard.press("Enter");
       assert.equal(await popup.count(), 0);
@@ -2854,16 +3015,191 @@ async function verifyClientConsent(page, base, signIn) {
   assert.ok(await button(page, "允许访问").isEnabled());
 }
 
-async function verifyDocumentAutosave(page) {
+async function createBlankReport(page, title) {
   await page.goto("/boards");
   await button(page, "新建看板或报告").first().click();
   const create = page.getByRole("dialog", { name: "新建看板或报告" });
-  await create.getByRole("textbox").first().fill("持续跟踪");
+  await create.getByRole("textbox").first().fill(title);
   await create.getByRole("radio", { name: /分析报告/ }).click();
   await button(create, "创建").click();
   await page.waitForURL(/\/boards\/[^/?]+$/);
   const field = page.getByLabel("内容（支持 Markdown）");
   await field.and(page.locator(":focus")).waitFor();
+  return field;
+}
+
+async function openReportAssistant(page, title) {
+  const dock = page.getByRole("complementary", { name: "AI 助手" });
+  await page.keyboard.press("ControlOrMeta+j");
+  await dock.locator("[data-context-chip]").filter({ hasText: title }).waitFor();
+  return dock;
+}
+
+async function verifyAgentReportEdit(page) {
+  const title = "人员月报 · 协作改写";
+  const field = await createBlankReport(page, title);
+  const dock = await openReportAssistant(page, title);
+  const composer = dock.getByLabel("向 AI 助手提问");
+  await composer.fill(ASK_REPORT_EDIT);
+
+  // Hold the editor's actual save. Sending the question must wait for it, even inside the debounce window.
+  const release = Promise.withResolvers();
+  const saving = Promise.withResolvers();
+  const hold = async (route) => {
+    if (route.request().postData()?.includes(reportOriginal)) {
+      saving.resolve();
+      await release.promise;
+    }
+    await route.continue();
+  };
+  await page.route("**/_serverFn/*", hold);
+  try {
+    await field.click();
+    await page.keyboard.insertText(reportOriginal);
+    await page.keyboard.press("Enter");
+    await page.keyboard.insertText(reportOriginal);
+    await button(dock, "发送").click();
+    await Promise.race([
+      saving.promise,
+      delay(5000).then(() => {
+        throw new Error("未观察到报告保存");
+      }),
+    ]);
+    await dock.getByRole("button", { name: /^正在发送/ }).waitFor();
+  } finally {
+    release.resolve();
+    await page.unrouteAll({ behavior: "wait" });
+  }
+  const proposal = dock.locator("[data-proposal]");
+  await button(proposal, "应用修改").waitFor();
+  assert.equal(await proposal.getAttribute("data-change"), "board.write");
+  assert.equal(await proposal.getAttribute("data-proposal"), "pending");
+  const paragraphs = field.locator(":scope > p");
+  assert.deepEqual(await paragraphs.allTextContents(), [reportOriginal, reportOriginal]);
+  const draft = "接下来看看人员结构";
+  await composer.fill(draft);
+  await button(proposal, "应用修改").click();
+  await proposal.getByText("已完成", { exact: true }).waitFor();
+  await field.getByText(reportRevision, { exact: true }).waitFor();
+  assert.deepEqual(await paragraphs.allTextContents(), [reportOriginal, reportRevision]);
+  assert.equal(await composer.inputValue(), draft);
+
+  // Split the newly revised paragraph while the editor and the next question are still live.
+  await paragraphs.last().click({ position: { x: 1, y: 10 } });
+  for (let i = 0; i < 3; i++) await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("/");
+  await page.getByRole("menuitem", { name: "数据视图" }).click();
+  await insertOriginalView(page, field);
+  assert.deepEqual(await paragraphs.allTextContents(), [
+    reportOriginal,
+    reportRevision.slice(0, 3),
+    reportRevision.slice(3),
+  ]);
+  assert.equal(await composer.inputValue(), draft);
+  await paragraphs.first().click({ position: { x: 1, y: 10 } });
+  await page.keyboard.insertText("手动补充：");
+  await button(page, "完成").click();
+  await button(page, "编辑").waitFor();
+  await page.reload();
+  const prose = page.locator("[data-content-kind=markdown]");
+  await readyCard(page.getByRole("region", { name: originalView, exact: true })).waitFor();
+  assert.deepEqual(await prose.locator("p").allTextContents(), [
+    `手动补充：${reportOriginal}`,
+    reportRevision.slice(0, 3),
+    reportRevision.slice(3),
+  ]);
+}
+
+async function insertOriginalView(page, field) {
+  const pick = page.getByRole("dialog", { name: "添加视图" });
+  await pick.getByRole("tab", { name: /已存视图/ }).click();
+  await pick.getByLabel("搜索视图或指标").fill(originalView);
+  await pick
+    .getByRole("button", { name: new RegExp(originalView) })
+    .first()
+    .click();
+  await pick.waitFor({ state: "hidden" });
+  await readyCard(field.getByRole("region", { name: originalView })).waitFor();
+}
+
+async function verifyAgentReportRevision(page) {
+  const title = "人员月报 · 图文编排";
+  let note = "观察人员规模的变化时，也要留意入职与离职。";
+  const field = await createBlankReport(page, title);
+  await page.keyboard.insertText(note);
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("/");
+  await page.getByRole("menuitem", { name: "数据视图" }).click();
+  await insertOriginalView(page, field);
+  await button(page, "完成").click();
+  await button(page, "编辑").waitFor();
+
+  const checkReport = async (name, order) => {
+    const card = readyCard(page.getByRole("region", { name, exact: true }));
+    await card.waitFor();
+    if (name === replacementView)
+      await card.locator('[data-slot="chart-canvas"] svg').first().waitFor();
+    assert.deepEqual(await page.locator("[data-content-kind=markdown] p").allTextContents(), [
+      note,
+    ]);
+    assert.deepEqual(
+      await page
+        .locator("[data-content-kind]")
+        .evaluateAll((tiles) => tiles.map((t) => t.dataset.contentKind)),
+      order,
+    );
+  };
+  await checkReport(originalView, ["markdown", "artifact"]);
+  const dock = await openReportAssistant(page, title);
+  await dock.getByLabel("向 AI 助手提问").fill(ASK_REPORT_REVISE);
+  await button(dock, "发送").click();
+  const proposal = dock.locator("[data-proposal]");
+  await button(proposal, "应用修改").waitFor();
+  assert.equal(await proposal.count(), 1);
+  assert.equal(await proposal.getAttribute("data-proposal"), "pending");
+  await checkReport(originalView, ["markdown", "artifact"]);
+  await button(page, "编辑").click();
+  const before = field.getByRole("region", { name: originalView, exact: true });
+  await readyCard(before).waitFor();
+  await button(proposal, "应用修改").click();
+  await proposal.getByText("已完成", { exact: true }).waitFor();
+  const after = field.getByRole("region", { name: replacementView, exact: true });
+  await readyCard(after).locator('[data-slot="chart-canvas"] svg').first().waitFor();
+  assert.equal(await before.count(), 0);
+  assert.ok(
+    (await after.boundingBox()).y < (await field.getByText(note, { exact: true }).boundingBox()).y,
+  );
+  await button(page, "完成").click();
+  await checkReport(replacementView, ["artifact", "markdown"]);
+
+  // Consent stays with the attached original while revising it, never with the transcript.
+  await button(dock, "引用当前页").click();
+  const direct = button(dock, "直接修改");
+  assert.equal(await direct.getAttribute("aria-pressed"), "false");
+  await direct.click();
+  const composer = dock.getByLabel("向 AI 助手提问");
+  for (const sentence of ["结合入职、离职解读趋势。", "近一年人员流动，按月展示。"]) {
+    assert.equal(await direct.getAttribute("aria-pressed"), "true");
+    await composer.fill(ASK_DIRECT_EDIT + sentence);
+    await composer.press("Enter");
+    await page
+      .locator("[data-content-kind=markdown]")
+      .getByText(sentence, { exact: true })
+      .waitFor();
+    await button(dock, "发送").waitFor();
+    note = sentence;
+    await checkReport(replacementView, ["artifact", "markdown"]);
+    assert.equal(await dock.locator('[data-proposal="pending"]').count(), 0);
+    assert.equal(await composer.evaluate((el) => document.activeElement === el), true);
+  }
+  await direct.click();
+  assert.equal(await direct.getAttribute("aria-pressed"), "false");
+  await page.reload();
+  await checkReport(replacementView, ["artifact", "markdown"]);
+}
+
+async function verifyDocumentAutosave(page) {
+  const field = await createBlankReport(page, "持续跟踪");
   await page.reload();
   await field.and(page.locator(":focus")).waitFor();
   const history = page.getByRole("toolbar", { name: "正文历史" });
@@ -3018,6 +3354,15 @@ async function verifyReportContinuity(page, report) {
   const gap = page.getByRole("region", { name: "编制缺口（定稿）" });
   const figureTop = async () => (await gap.boundingBox()).y;
   await readyCard(gap).waitFor();
+  const preview = button(page, "预览最新数据");
+  const filters = button(page, "筛选与对比");
+  const position = await preview.boundingBox();
+  assert.ok(position && position.x >= 0 && position.x + position.width <= 320);
+  await filters.click();
+  await button(page, "同比").waitFor();
+  assert.deepEqual(await preview.boundingBox(), position, "展开筛选后预览入口跳位");
+  await filters.click();
+  assert.equal(await filters.getAttribute("aria-expanded"), "false");
   await button(page, "目录").click();
   await page.getByRole("menuitem", { name: /编制缺口/ }).click();
   await gap.and(page.locator(":focus")).waitFor();
@@ -4741,7 +5086,11 @@ async function verifyMcpAndWidget(page, baseURL, mcpCall) {
   await selectDisplay(widget, widgetCard, "表格");
   await widget.locator("tbody tr").first().waitFor();
   await widget.locator('[data-stage="table"] [data-delta]').first().waitFor();
-  await button(widget.locator("thead"), "差值").first().click();
+  await widget
+    .locator("thead")
+    .getByRole("button", { name: / 差值」排序当前结果$/ })
+    .first()
+    .click();
   await widget.locator('thead th[aria-sort="descending"]').first().waitFor();
   assert.equal(await widget.locator("[data-comparison] table").count(), 0);
   await widget.locator('button[data-drilldown-cell="true"]').first().click();
@@ -5709,6 +6058,10 @@ async function main() {
     await verifyConsent(admin, baseURL);
     console.log("✓ Server-verified OAuth consent with client_id & redirect_uri");
 
+    await verifyAgentReportEdit(admin);
+    console.log("✓ 月报协作 · 保存后提问、重复段落精确改写、确认前后草稿与手改回读");
+    await verifyAgentReportRevision(admin);
+    console.log("✓ 月报协作 · 合并换图与重排，连续直接改稿，保留焦点并刷新核对");
     await verifyDocumentAutosave(admin);
     await verifyArchivedDraft(admin, errors);
     await verifyBoardsAndFreezeCow(admin, dashboard, report);

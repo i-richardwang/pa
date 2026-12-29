@@ -1,58 +1,44 @@
 import { expect, test } from "bun:test";
 import { renderHtml } from "./_dom.ts";
-import { LoadingMark, type LoadingMarkSize } from "../src/components/LoadingMark.tsx";
-
-const SIZES: LoadingMarkSize[] = ["default", "small"];
+import { CardSpinner, LoadingMark, ProgressNote } from "../src/components/LoadingMark.tsx";
 
 const statusRegions = (html: string) => [...html.matchAll(/role="status"/g)].length;
-const bars = (html: string) => [...html.matchAll(/class="pa-loader-bar"/g)].length;
 
-test("加载标记本身是 role=status 区域，屏幕上不显示文字", async () => {
-  for (const size of SIZES) {
+test("独立结果卡无需宿主即可渲染两种尺寸，加载标记只播报一次", async () => {
+  for (const size of ["default", "small"] as const) {
     const html = await renderHtml(<LoadingMark size={size} />);
-    expect(statusRegions(html), `${size} 尺寸缺少 role="status" 区域`).toBe(1);
-    expect(html, `${size} 尺寸的状态区域缺少 aria-label`).toContain('aria-label="正在加载"');
-    expect(html.replace(/<[^>]*>/g, "").trim(), `${size} 尺寸的加载标记不应显示文字`).toBe("");
-    expect(bars(html), `${size} 尺寸应有四根竖条`).toBe(4);
+    expect(statusRegions(html)).toBe(1);
+    expect(html).toContain('aria-label="正在加载"');
+    expect(html).toContain("pa-progress");
+    expect(html).toContain("<svg");
+    expect(html).toContain(size === "small" ? "size-3" : "size-5");
+    expect(html.replace(/<[^>]*>/g, "").trim()).toBe("");
   }
-  expect(statusRegions('<div role="status"></div><div role="status"></div>')).toBe(2);
-  expect(bars("")).toBe(0);
 });
 
-test("加载条的动画延迟依次错开", async () => {
-  const html = await renderHtml(<LoadingMark />);
-  const delays = [...html.matchAll(/animation-delay:\s*(-?[\d.]+)s/g)].map((m) => m[1]);
-  expect(delays).toEqual(["-0.1", "-0.2", "-0.3", "-0.4"]);
-});
-
-test("空间较小时使用 small 尺寸", async () => {
-  const wide = await renderHtml(<LoadingMark />);
-  const narrow = await renderHtml(<LoadingMark size="small" />);
-  expect(wide).toMatch(/height:\s*18px/);
-  expect(narrow).toMatch(/height:\s*11px/);
-  expect(wide.replace(/18px/g, "").replace(/3px/g, "")).toBe(
-    narrow.replace(/11px/g, "").replace(/2px/g, ""),
+test("宿主提供转轮时，面板和行内进度各用对应尺寸，沿用原来的读屏语义", async () => {
+  const html = await renderHtml(
+    <CardSpinner value={({ size }) => <span aria-hidden="true" data-spinner={size} />}>
+      <LoadingMark label="正在预览" className="py-16" />
+      <ProgressNote>正在加载定义…</ProgressNote>
+    </CardSpinner>,
   );
-});
-
-test("组件不设高度，只在宿主给定的区域内居中", async () => {
-  expect(await renderHtml(<LoadingMark className="py-16" />)).toContain("py-16");
-  expect(await renderHtml(<LoadingMark />)).not.toMatch(/\bpy-|\bh-\d|min-h-/);
-});
-
-test("装饰模式不是状态区域，颜色继承宿主", async () => {
-  const html = await renderHtml(<LoadingMark decorative />);
-  expect(statusRegions(html), "装饰模式不应再设状态区域，否则读屏器会读两遍").toBe(0);
-  expect(html, "装饰模式不应设 aria-label").not.toContain("aria-label");
-  expect(html).toContain('aria-hidden="true"');
-  expect(html.toLowerCase(), "装饰模式应使用当前文字颜色").toMatch(/color:\s*currentcolor/);
-  expect(bars(html)).toBe(4);
-  expect(statusRegions(await renderHtml(<LoadingMark />))).toBe(1);
-});
-
-test("自定义 label 覆盖默认的状态名称", async () => {
-  const html = await renderHtml(<LoadingMark label="正在预览" />);
-  expect(statusRegions(html)).toBe(1);
+  expect(html).toContain('data-spinner="lg"');
+  expect(html).toContain('data-spinner="sm"');
+  expect(html).not.toContain("<svg");
+  expect(html).toContain("py-16");
   expect(html).toContain('aria-label="正在预览"');
-  expect(await renderHtml(<LoadingMark />)).toContain('aria-label="正在加载"');
+  expect(html).toContain("正在加载定义…");
+  expect(statusRegions(html)).toBe(2);
+});
+
+test("已有进度播报时装饰标记不增加状态区域", async () => {
+  for (const html of [
+    await renderHtml(<LoadingMark decorative />),
+    await renderHtml(<ProgressNote decorative>正在重算…</ProgressNote>),
+  ]) {
+    expect(statusRegions(html)).toBe(0);
+    expect(html).not.toContain("aria-label");
+    expect(html).toContain('aria-hidden="true"');
+  }
 });

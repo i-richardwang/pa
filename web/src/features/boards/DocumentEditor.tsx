@@ -100,7 +100,7 @@ export default function DocumentEditor({
 }) {
   const sync = useDocumentSync(board);
   const titleRef = useRef<HTMLTextAreaElement>(null);
-  const { session, busy, conflict, meta } = sync;
+  const { session, busy, conflict, meta, receiveRevision } = sync;
   const [insertion, setInsertion] = useState<Insertion | null>(null);
   const [discard, setDiscard] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
@@ -149,6 +149,9 @@ export default function DocumentEditor({
   });
   const held = busy || sync.dirty;
   useLayoutEffect(() => {
+    if (conflict && editor && !held && !insertion) receiveRevision(editor, board);
+  }, [board, conflict, editor, held, insertion, receiveRevision]);
+  useLayoutEffect(() => {
     onDirty?.(held, () => leave.current());
     return () => onDirty?.(false);
   }, [held, onDirty]);
@@ -173,7 +176,7 @@ export default function DocumentEditor({
       // focus immediately, even if the previous edit is still being acknowledged.
       dismissCommand(active);
       const key = randomUuid();
-      const transaction = stageView(active, key, after);
+      const transaction = stageView(active, session, key, after);
       setProblem(null);
       sync.resetInsertion();
       setInsertion({ transaction, key });
@@ -195,7 +198,9 @@ export default function DocumentEditor({
         visibility: "private",
         tiles: tiles.map(({ id, ...tile }) => {
           if (tile.kind === "retain") throw new Error("草稿中有不可用视图，无法完整复制");
-          return tile.kind === "markdown" ? { ...tile, copy_of: id } : tile;
+          if (tile.kind !== "markdown") return tile;
+          const { markdown_text, kind, layout } = tile;
+          return { markdown_text, kind, layout, copy_of: id };
         }),
       });
       toastManager.add({ type: "success", title: `已另存到看板列表：${result.title}` });

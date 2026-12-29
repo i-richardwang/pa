@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { answered, asked, attributionOf, cardOf } from "../../../tests/agent_harness";
-import { briefSections } from "./brief_board";
+import { briefSections, completeAnswers } from "./brief_board";
 
 test("按提问分组，先卡片后文字；重复的卡片、空白文字与未完成的轮次不参与", () => {
   const plain = cardOf("run_plain");
@@ -21,4 +21,24 @@ test("按提问分组，先卡片后文字；重复的卡片、空白文字与�
     ],
     ["再看一次", [{ kind: "prose", turn_id: 4 }]],
   ]);
+});
+
+test("只收起同一轮完整选中的回答，原卡不能替代另一轮的同名卡或明细", () => {
+  const turns = [
+    answered(2, [cardOf("a"), cardOf("b")], { content: "结论" }),
+    answered(4, [cardOf("a")], { content: "" }),
+    answered(6, [], { content: "仅正文" }),
+    answered(8, [cardOf("c")], { content: "" }),
+  ];
+  turns[3]!.cards![0]!.records = [{ row: 0, measure: "x" }];
+  const partial = [
+    { kind: "prose", turn_id: 2 },
+    { kind: "card", turn_id: 2, run_id: "a" },
+    { kind: "prose", turn_id: 6 },
+    { kind: "card", turn_id: 8, run_id: "c" },
+  ] as const;
+  expect([...completeAnswers(turns, [...partial])]).toEqual([6]);
+  expect([
+    ...completeAnswers(turns, [...partial, { kind: "card", turn_id: 2, run_id: "b" }]),
+  ]).toEqual([2, 6]);
 });

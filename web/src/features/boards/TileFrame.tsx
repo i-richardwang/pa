@@ -1,4 +1,4 @@
-import { type BoardTileView, GRID_COLUMNS } from "@pa/server/console-protocol";
+import { type BoardTileView, GRID_COLUMNS, isModelText } from "@pa/server/console-protocol";
 import {
   ArrowDownIcon,
   EllipsisIcon,
@@ -204,7 +204,7 @@ function TileTools({
               后移
             </MenuItem>
           </PopupSection>
-          {(tile.kind === "artifact" ? tile.available : !tile.authored_publication_version) ? (
+          {(tile.kind === "artifact" ? tile.available : !isModelText(tile)) ? (
             <MenuItem icon={<CopyIcon />} onClick={() => insert("duplicate")}>
               复制到{location}
             </MenuItem>

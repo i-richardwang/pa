@@ -419,7 +419,11 @@ export function CrystalBoxCard({
       </article>
       {/* 更新中的 article 会延迟播报其内部的实时区域。 */}
       <span role="status" aria-label={host.opening ? "打开进度" : "重算进度"} className="sr-only">
-        {host.opening ? "正在打开新卡片，当前显示上一张卡片。" : host.busy ? "正在重算…" : ""}
+        {host.opening
+          ? "正在打开新卡片，当前显示上一张卡片。"
+          : host.busy
+            ? (host.busyLabel ?? "正在重算，仍显示上次结果")
+            : ""}
       </span>
     </DefinitionHost>
   );

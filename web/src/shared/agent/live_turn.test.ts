@@ -34,6 +34,15 @@ describe("跟随中的一轮", () => {
     expect(concluded.turn).toBe(answer);
   });
 
+  test("写入失败时提案不挂到前一次查询上", () => {
+    const { turn } = after(tool("query", "succeeded"), tool("board", "failed"), {
+      type: "proposal",
+      proposal,
+    });
+    expect(turn.trace?.[0]).not.toHaveProperty("proposal_id");
+    expect(turn.trace?.[1]).toMatchObject({ proposal_id: proposal.id, status: "failed" });
+  });
+
   test("工具步骤原地更新状态，提案记在产生它的那一步", () => {
     const { turn } = after(
       tool("c1", "running"),

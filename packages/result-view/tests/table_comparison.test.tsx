@@ -342,6 +342,8 @@ test("对照列和差值列可排序，搜索后只复制匹配行及完整表�
   );
   const table = container.querySelector('[data-stage="table"] table')!;
   const delta = labelled(table, "按「在职人数 差值」排序当前结果");
+  expect(delta.textContent).toBe("差值");
+  expect(delta.closest("th")?.querySelectorAll("button")).toHaveLength(1);
   await click(delta);
   expect(table.querySelector("tbody tr")?.textContent).toContain("Org A");
   await click(delta);

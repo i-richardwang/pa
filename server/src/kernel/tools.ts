@@ -788,7 +788,7 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
             name: "board",
             title: "编排看板",
             description:
-              "创建看板或分析报告、追加内容、定稿或归档。创建时 layout_mode 选 grid（网格，按 width 排版）或 document（报告，按数组顺序）。preset 控制数据策略，dashboard 可动态追踪，report 只容纳固定视图。freeze_report 定稿并保留排版。add_tile 必传非空 tiles 数组，每项填 run_id 保存为视图瓦片（保留局部指标与业务对照，不自动登记个人指标），也可填 view_id 或 markdown。",
+              "创建、修订、追加、定稿或归档看板和报告。修订先用 catalog({inspect:{boards:[id]}}) 读原件。revise 传 board_id、revision，可组合 edits、replacements、order，一次提交。edits 只润色文字，沿用数据依据。每项填 tile_id、paragraph（块内从 1 起的普通段序号，paragraph_lines 列出起始行）、before（完整原段 Markdown）、after（改后单段）。replacements 每项填原 tile_id 和新 view_id 或 run_id（可带 presentation），仅换本页引用。order 按最终阅读顺序列出全部原 tile_id 各一次，网格沿用原格位，不可用项不动。创建时 layout_mode 选 grid（网格，按 width 排版）或 document（报告，按数组顺序）。preset 控制数据策略，dashboard 可动态追踪，report 只容纳固定视图。freeze_report 定稿并保留排版。add_tile 必传非空 tiles 数组，每项填 run_id 保存为视图瓦片（保留局部指标与业务对照，不自动登记个人指标），也可填 view_id 或 markdown。",
             visibility: "model",
             writes: ["mutate", "destructive"],
             effectOf: archiving,

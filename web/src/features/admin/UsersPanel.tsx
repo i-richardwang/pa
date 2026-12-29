@@ -285,7 +285,7 @@ export function UsersPanel({
                   <TableHead className="w-12" />
                 </TableRow>
               </TableHeader>
-              <TableBody inert={updating} className="inert:opacity-50">
+              <TableBody inert={updating} className={updating ? "pa-refreshing" : undefined}>
                 {data.users.map((user) => (
                   <UserRow
                     currentUserId={currentPrincipal.userId}
@@ -311,7 +311,7 @@ export function UsersPanel({
               </TableBody>
             </ListTable>
 
-            <div inert={updating} className="inert:opacity-50">
+            <div inert={updating} className={updating ? "pa-refreshing" : undefined}>
               <TablePager
                 offset={(data.page - 1) * data.page_size}
                 onOffset={(nextOffset) => setPage(Math.floor(nextOffset / data.page_size) + 1)}

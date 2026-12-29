@@ -162,6 +162,8 @@ export interface CardHost {
   ) => void;
   /** A host request for this card is in flight; the current result stays on screen. */
   busy?: boolean;
+  /** Description of an edit in progress, based on its submitted parameters. */
+  busyLabel?: string;
   /** The previous result remains readable during a navigation. */
   opening?: boolean;
   feedback?: { error?: string | null; notice?: string | null; dismiss?: () => void };

@@ -35,6 +35,13 @@ test("计算范围只含视图选择和实参，将行数限制、观察时间�
     "用工类型：正式员工",
     "职级：P5",
   ]);
+  expect(
+    resultContext({
+      ...scoped,
+      rows: scoped.rows.slice(0, 1),
+      view_spec: { ...scoped.view_spec, limit: 5 },
+    }).order,
+  ).toBe("在职人数降序 · 最多取前 5 项");
   expect(context.order).toBe("在职人数降序 · 前 1 项");
   expect(resultContext(scoped, { measure: "leave_rate" }).scope).toEqual(context.scope);
   expect(resultContext(scoped, { measure: "unknown" }).arguments).toEqual([]);

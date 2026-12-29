@@ -17,37 +17,30 @@ import {
   recordLabel,
   clockSummary,
   tableColumns,
-  TileCaliber,
   TRUST,
 } from "@pa/result-view";
 import { useQuery } from "@tanstack/react-query";
 import {
   BookmarkPlusIcon,
+  FileCheck2Icon,
   LayoutDashboardIcon,
   ChevronDownIcon,
   LockKeyholeIcon,
   Maximize2Icon,
   SlidersHorizontalIcon,
+  ChevronRightIcon,
 } from "lucide-react";
 import { type ReactElement, type ReactNode, useLayoutEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
+import { cn } from "#/lib/cn";
 import { errorText } from "#/lib/errors";
 import { fetchAttribution, shownCardQueryOptions, useRerunCardMutation } from "#/queries";
-import { definitionHost } from "#/shared/definition_host";
 import { ReadingLiveCard, useReadingExport } from "#/shared/ReadingLiveCard";
 import { drillContextLabel, RecordsView } from "#/shared/RecordsSheet";
 import { LoadFailure } from "#/shared/LoadFailure";
 import { PinToBoardDialog } from "#/shared/PinToBoardDialog";
 import { SaveArtifactDialog } from "#/shared/SaveArtifactDialog";
-import {
-  useObjectOverlay,
-  Button,
-  Menu,
-  MenuPopup,
-  MenuTrigger,
-  MenuItem,
-  IconButton,
-  Skeleton,
-} from "#/ui/index";
+import { useObjectOverlay, Button, IconButton, Skeleton } from "#/ui/index";
 import type { BriefHost } from "./brief_host";
 
 const COMPARED: Record<QueryComparisonKind, string> = {
@@ -60,7 +53,7 @@ const COMPARED: Record<QueryComparisonKind, string> = {
 };
 
 /** What tells apart two exhibits of one metric: its grouping, its comparison and its clock. */
-function sliceSummary(payload: CrystalBoxPayload): ReactNode {
+function sliceSummary(payload: CrystalBoxPayload, folded: boolean): ReactNode {
   const { comparison, clock, meta, trust_badge } = payload;
   const groups = tableColumns(payload)
     .filter(({ column, code }) => column.role === "dimension" && !code)
@@ -73,7 +66,13 @@ function sliceSummary(payload: CrystalBoxPayload): ReactNode {
   return (
     <>
       {groups.length > 0 && (
-        <span className="group-has-[[data-stage=table],[data-stage=matrix]]/exhibit:sr-only">
+        <span
+          className={
+            folded
+              ? undefined
+              : "group-has-[[data-stage=table],[data-stage=matrix]]/exhibit:sr-only"
+          }
+        >
           按{groups.join("、")}
           {summary && " · "}
         </span>
@@ -101,54 +100,95 @@ function OpenCardButton({
 }
 
 /** What every exhibit is framed in, also while its card is on the way. */
-function ExhibitFrame({
-  card: { run_id, title },
+function ExhibitContents({
+  title,
   subtitle,
   actions,
+  disclosure,
   footer,
   children,
 }: {
-  card: TurnCard;
+  title: string;
   subtitle?: ReactNode;
   actions?: ReactNode;
+  disclosure?: { folded: boolean; sameRun: boolean; toggle: () => void };
   footer?: ReactNode;
   children: ReactNode;
 }): ReactElement {
+  const folded = disclosure?.folded;
   return (
-    <section
-      aria-label={`卡片 · ${title}`}
-      className="@container/exhibit group/exhibit flex min-w-0 scroll-mt-4 flex-col rounded-2xl border border-hairline bg-page"
-      data-exhibit={run_id}
-      tabIndex={-1}
-    >
-      <header className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-2 px-3 pt-3 pb-2 @xs/exhibit:px-4">
-        <h3
-          className="wrap-anywhere text-pretty font-medium text-heading text-ink leading-6"
-          title={title}
-        >
-          {title}
-        </h3>
-        {subtitle ? (
-          <p
-            className="col-span-full row-start-2 mt-0.5 wrap-anywhere text-caption text-ink-2 tabular-nums"
-            data-exhibit-slice
+    <>
+      <header
+        className={cn(
+          "grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-2 px-3 pb-2 @xs/exhibit:px-4",
+          disclosure ? "pt-2" : "pt-3",
+        )}
+      >
+        <div className="col-start-1 row-start-1 flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-0.5 self-center">
+          <h3
+            className={cn(
+              "min-w-0 wrap-anywhere text-pretty font-medium text-heading text-ink leading-6",
+              disclosure && "-mx-1.5 grow basis-full",
+            )}
+            title={title}
           >
-            {subtitle}
-          </p>
-        ) : null}
+            {disclosure ? (
+              <Button
+                variant="tertiary"
+                className="w-full justify-start! px-1.5! h-auto! min-h-7 text-left"
+                aria-label={`${folded ? "展开" : "收起"}卡片：${title}${disclosure.sameRun ? "，已在左侧打开" : ""}`}
+                aria-expanded={!folded}
+                onClick={disclosure.toggle}
+              >
+                <ChevronRightIcon
+                  aria-hidden="true"
+                  className={cn(
+                    "size-3.5 text-tertiary transition-transform motion-reduce:transition-none",
+                    !folded && "rotate-90",
+                  )}
+                />
+                <span className={folded ? "truncate" : "min-w-0 whitespace-normal wrap-anywhere"}>
+                  {title}
+                </span>
+                {folded && disclosure.sameRun && (
+                  <span className="ml-auto shrink-0 text-caption text-secondary">已在左侧打开</span>
+                )}
+              </Button>
+            ) : (
+              title
+            )}
+          </h3>
+          {subtitle && !(folded && disclosure.sameRun) ? (
+            <p
+              className="min-w-0 wrap-anywhere text-caption text-ink-2 tabular-nums"
+              data-exhibit-slice
+            >
+              {subtitle}
+            </p>
+          ) : null}
+        </div>
         {actions ? (
-          <div className="col-start-2 row-start-1 -mr-1 flex items-center gap-0.5 text-ink-2">
+          <div
+            hidden={folded}
+            className={
+              folded
+                ? undefined
+                : "col-start-2 row-start-1 -mr-1 flex items-center gap-0.5 text-ink-2"
+            }
+          >
             {actions}
           </div>
         ) : null}
       </header>
-      {children}
-      {footer ? (
+      <div hidden={folded} className={folded ? undefined : "contents"}>
+        {children}
+      </div>
+      {footer && !folded ? (
         <footer className="flex flex-wrap items-center gap-x-1 gap-y-1 px-4 pb-3 text-caption text-ink-2">
           {footer}
         </footer>
       ) : null}
-    </section>
+    </>
   );
 }
 
@@ -236,6 +276,7 @@ function RecordSection({
 
 function QueryExhibit({
   grouped,
+  onReviewProposal,
   card,
   payload,
   stale,
@@ -243,6 +284,7 @@ function QueryExhibit({
 }: {
   card: TurnCard;
   grouped: boolean;
+  onReviewProposal?: () => void;
   payload: CrystalBoxPayload;
   stale: boolean;
   host: BriefHost;
@@ -251,13 +293,15 @@ function QueryExhibit({
   const [narrow, setNarrow] = useState(false);
   useLayoutEffect(() => {
     const node = body.current;
-    if (!node || grouped || typeof ResizeObserver === "undefined") return;
-    const measure = () => setNarrow(node.clientWidth < 480);
+    if (!node || typeof ResizeObserver === "undefined") return;
+    const measure = () => {
+      if (node.clientWidth) setNarrow(node.clientWidth < 480);
+    };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(node);
     return () => observer.disconnect();
-  }, [grouped]);
+  }, []);
   const [saving, setSaving] = useState<{ kind: "view" | "board"; source: SaveSource } | null>(null);
   const { shown, overlay } = useObjectOverlay(saving, () =>
     setSaving((current) => (current === saving ? null : current)),
@@ -267,6 +311,15 @@ function QueryExhibit({
   const [tools, setTools] = useState<HTMLElement | null>(null);
   const { exportCsv } = useReadingExport();
   const { run_id } = payload;
+  const sameRun = host.adjacentRun === run_id;
+  const canFold =
+    (sameRun || !!host.adjacentBoard) && !stale && !card.records?.length && !onReviewProposal;
+  const [choice, setChoice] = useState<{ board?: string; folded: boolean }>();
+  const folded =
+    canFold &&
+    !expanded &&
+    !shown &&
+    (choice && choice.board === host.adjacentBoard ? choice.folded : sameRun);
   // The card footer already explains freshness. Keep restrictions a refresh cannot fix.
   const cells = (card.records ?? []).filter(({ measure, row }) => {
     if (!stale) return true;
@@ -282,26 +335,60 @@ function QueryExhibit({
     setExpanded(false);
     host.inspect(run_id);
   };
+  function saveEntries(source: SaveSource) {
+    const entries = [
+      {
+        key: "view",
+        label: onReviewProposal ? "另存为视图" : "存为视图",
+        icon: <BookmarkPlusIcon />,
+        onSelect: () => setSaving({ kind: "view", source }),
+      },
+      {
+        key: "board",
+        label: "添加到看板",
+        icon: <LayoutDashboardIcon />,
+        onSelect: () => setSaving({ kind: "board", source }),
+      },
+    ];
+    if (onReviewProposal)
+      entries.unshift({
+        key: "proposal",
+        label: "查看待确认提案",
+        icon: <FileCheck2Icon />,
+        onSelect: () => {
+          // Restore the full-screen opener before handing focus to the proposal.
+          if (expanded) flushSync(() => setExpanded(false));
+          onReviewProposal();
+        },
+      });
+    return entries;
+  }
   return (
-    <ExhibitFrame
+    <ExhibitContents
+      disclosure={
+        canFold
+          ? {
+              folded,
+              sameRun,
+              toggle: () => setChoice({ board: host.adjacentBoard, folded: !folded }),
+            }
+          : undefined
+      }
       actions={
         <>
-          <div className="flex items-center gap-0.5">
-            <div className="flex items-center" ref={setTools} />
-            <div className="flex items-center opacity-0 transition-opacity group-hover/exhibit:opacity-100 group-focus-within/exhibit:opacity-100 has-[[aria-expanded=true]]:opacity-100 pointer-coarse:opacity-100">
-              <TileCaliber payload={payload} host={definitionHost(payload.run_id)} />
-            </div>
-            <IconButton
-              label={`放大查看：${payload.title}`}
-              className="text-secondary"
-              icon={<Maximize2Icon />}
-              onClick={() => setExpanded(true)}
-            />
-          </div>
-          <IconButton icon={<SlidersHorizontalIcon />} label="在探索中调整" onClick={inspect} />
+          <IconButton
+            label={`放大查看：${payload.title}`}
+            className="text-secondary"
+            icon={<Maximize2Icon />}
+            onClick={() => setExpanded(true)}
+          />
+          {!compact && (
+            <IconButton icon={<SlidersHorizontalIcon />} label="在探索中调整" onClick={inspect} />
+          )}
+          <div className="flex items-center" ref={setTools} />
         </>
       }
-      card={card}
+      title={card.title}
       footer={
         stale ? (
           <StaleResult host={host} run_id={run_id} />
@@ -309,42 +396,20 @@ function QueryExhibit({
           <span className="text-micro text-secondary">AI 看不到实名明细</span>
         ) : null
       }
-      subtitle={sliceSummary(payload)}
+      subtitle={sliceSummary(payload, folded)}
     >
       <div
         ref={body}
+        data-slot="exhibit-body"
         className={`flex max-h-[min(28rem,65dvh)] min-w-0 flex-col overflow-auto px-3 pb-3 @xs/exhibit:px-4 ${compact ? "has-[[data-slot=chart-canvas]]:h-72" : "has-[[data-slot=chart-canvas]]:h-96"}`}
       >
         <ReadingLiveCard
-          saveAction={
-            card.view_unsupported
-              ? undefined
-              : (source) => (
-                  <Menu>
-                    <MenuTrigger
-                      render={<IconButton label="保存这张卡片" icon={<BookmarkPlusIcon />} />}
-                    />
-                    <MenuPopup align="end" aria-label="保存这张卡片">
-                      <MenuItem
-                        icon={<BookmarkPlusIcon />}
-                        onClick={() => setSaving({ kind: "view", source })}
-                      >
-                        存为视图
-                      </MenuItem>
-                      <MenuItem
-                        icon={<LayoutDashboardIcon />}
-                        onClick={() => setSaving({ kind: "board", source })}
-                      >
-                        添加到看板
-                      </MenuItem>
-                    </MenuPopup>
-                  </Menu>
-                )
-          }
+          condensedTools
+          saveEntries={card.view_unsupported ? undefined : saveEntries}
           allowDrilldown={expanded || !covered}
           expanded={expanded}
           onExpandedChange={setExpanded}
-          onExplore={inspect}
+          onExplore={compact || expanded ? inspect : undefined}
           exportCsv={() => exportCsv(run_id)}
           tools={tools}
           frame={compact ? "compact" : "standard"}
@@ -370,7 +435,7 @@ function QueryExhibit({
           multiple={cells.length > 1}
         />
       ))}
-    </ExhibitFrame>
+    </ExhibitContents>
   );
 }
 
@@ -386,7 +451,7 @@ function AttributionExhibit({
   host: BriefHost;
 }): ReactElement {
   return (
-    <ExhibitFrame
+    <ExhibitContents
       actions={
         <OpenCardButton
           hint="打开被拆解的卡片"
@@ -394,18 +459,19 @@ function AttributionExhibit({
           onClick={() => host.inspect(payload.base_run_id)}
         />
       }
-      card={card}
+      title={card.title}
       footer={stale ? "数据已更新，这里仍是当时的拆解。" : null}
     >
       <div className="px-4 pt-1 pb-3">
         <AttributionPanel
+          frameTitle={card.title}
           attribution={payload}
           explain={(input, signal) =>
             fetchAttribution({ run_id: payload.base_run_id, ...input }, signal)
           }
         />
       </div>
-    </ExhibitFrame>
+    </ExhibitContents>
   );
 }
 
@@ -413,22 +479,37 @@ type ExhibitProps = {
   card: TurnCard;
   host: BriefHost;
   grouped?: boolean;
+  onReviewProposal?: () => void;
 };
 
 export function ExhibitCard(props: ExhibitProps): ReactElement {
-  const { run_id, records } = props.card;
-  // 同轮汇总转为名单时重新核验权限，后续追加读数保留已展开或收起的名单。
-  return <AdmittedExhibit key={`${run_id}:${!!records?.length}`} {...props} />;
+  const { run_id, title, records } = props.card;
+  return (
+    <section
+      aria-label={`卡片 · ${title}`}
+      className="@container/exhibit group/exhibit flex min-w-0 scroll-mt-4 flex-col rounded-2xl border border-hairline bg-page"
+      data-exhibit={run_id}
+      tabIndex={-1}
+    >
+      {/* 核验名单权限时仅重建内容，让卡片在加载和重试期间保有焦点。 */}
+      <AdmittedExhibit key={`${run_id}:${!!records?.length}`} {...props} />
+    </section>
+  );
 }
 
-function AdmittedExhibit({ card, host, grouped = false }: ExhibitProps): ReactElement {
+function AdmittedExhibit({
+  card,
+  host,
+  grouped = false,
+  onReviewProposal,
+}: ExhibitProps): ReactElement {
   const { data, error, refetch, isFetchedAfterMount } = useQuery({
     ...shownCardQueryOptions(card.run_id),
     ...(card.records && { refetchOnMount: "always" as const }),
   });
   if (error || !data || (card.records && !isFetchedAfterMount))
     return (
-      <ExhibitFrame card={card}>
+      <ExhibitContents title={card.title}>
         <div className="px-4 pb-4">
           {error ? (
             <LoadFailure error={error} retry={() => void refetch()} />
@@ -443,10 +524,19 @@ function AdmittedExhibit({ card, host, grouped = false }: ExhibitProps): ReactEl
             </div>
           )}
         </div>
-      </ExhibitFrame>
+      </ExhibitContents>
     );
   const { payload, stale } = data;
   if (isAttribution(payload))
     return <AttributionExhibit card={card} host={host} payload={payload} stale={stale} />;
-  return <QueryExhibit grouped={grouped} card={card} host={host} payload={payload} stale={stale} />;
+  return (
+    <QueryExhibit
+      onReviewProposal={onReviewProposal}
+      grouped={grouped}
+      card={card}
+      host={host}
+      payload={payload}
+      stale={stale}
+    />
+  );
 }
