@@ -239,6 +239,12 @@ export type RowStep = { fp: Fp; site: Site } & (
       r: "match";
       keep: "both" | "left" | "matched" | "present" | "absent";
       with: string;
+      /** Left-hand relation title for aggregated result joins, so membership stays explicit. */
+      left_title?: string;
+      /** Leaf key in `Definition.figures` or `Definition.uses` naming the left side when unique. */
+      left_ref?: string;
+      /** Leaf key in `Definition.figures` or `Definition.uses` naming the right side when unique. */
+      target_ref?: string;
       /** Whose organization the outcome counts by, where the author settled it here. */
       org_context?: string;
     } & JoinTarget)
@@ -263,7 +269,7 @@ export type RowStep = { fp: Fp; site: Site } & (
   /** The rows of several others put together, by their keys in `Definition.rows`. */
   | { r: "union"; mode: "all" | "distinct"; rows: string[] }
   /** One row per group of the rows `of`; a called metric's result has none, its use says more. */
-  | { r: "group"; by: NamedColumn[]; of?: string }
+  | { r: "group"; by: NamedColumn[]; of?: string; use?: string }
   | { r: "anonymous_survey" }
 );
 const row = { fp: FpSchema, site: SiteSchema };
@@ -287,6 +293,9 @@ export const RowStepSchema: z.ZodType<RowStep> = z.discriminatedUnion("r", [
     r: z.literal("match"),
     keep: z.enum(["both", "left", "matched", "present", "absent"]),
     with: z.string(),
+    left_title: z.string().optional(),
+    left_ref: z.string().optional(),
+    target_ref: z.string().optional(),
     org_context: z.string().optional(),
     ...joinTarget,
   }),
@@ -331,6 +340,7 @@ export const RowStepSchema: z.ZodType<RowStep> = z.discriminatedUnion("r", [
     r: z.literal("group"),
     by: z.array(NamedColumnSchema),
     of: z.string().optional(),
+    use: z.string().optional(),
   }),
   z.strictObject({ ...row, r: z.literal("anonymous_survey") }),
 ]);
@@ -400,6 +410,7 @@ export interface MetricUse {
   version: string;
   local?: true;
   title: string;
+  description?: string;
   status: TrustBadge;
   measure_key: string;
   measure_title?: string;
@@ -426,6 +437,7 @@ const MetricUseSchema: z.ZodType<MetricUse> = z.strictObject({
   version: z.string(),
   local: z.literal(true).optional(),
   title: z.string(),
+  description: z.string().optional(),
   status: TrustBadgeSchema,
   measure_key: z.string(),
   measure_title: z.string().optional(),
@@ -452,6 +464,8 @@ export interface MeasureDef {
   quantity?: QuantityKind;
   value_unit?: ValueUnit;
   formula: Term;
+  /** Direct unmodified `use` keys whose `matched` wrapper carries no extra restriction or ambiguity. */
+  plain_uses?: string[];
 }
 export interface Definition {
   /** The unit's `calculation`, whatever its dimensions are bound to. */
@@ -474,6 +488,7 @@ export const DefinitionSchema: z.ZodType<Definition> = z.strictObject({
       quantity: QuantityKindSchema.optional(),
       value_unit: ValueUnitSchema.optional(),
       formula: TermSchema,
+      plain_uses: z.array(z.string()).min(1).optional(),
     }),
   ),
   figures: z.record(z.string(), FigureSchema),
@@ -574,6 +589,8 @@ export interface TermContext {
   labels: Readonly<Record<string, string>>;
   /** Values in place of parameters: `RunFacts.bound_params`, or the defaults of a definition. */
   params?: Readonly<Record<string, unknown>>;
+  /** Direct `use` keys whose `matched` wrapper may omit the `对应记录的` prefix in display text. */
+  plainUses?: ReadonlySet<string>;
 }
 
 const SYMBOL: Partial<Record<TermOp, string>> = {
@@ -725,12 +742,24 @@ function opText({ op, args }: Extract<Term, { t: "op" }>, ctx: TermContext): str
     case "month":
       return `${text(0)}的月份`;
     case "matched": {
-      const value = args[0]!.t === "op" ? `（${text(0)}）` : text(0);
+      const inner = args[0]!;
       const kept = args.slice(1).map((_, i) => text(i + 1));
+      if (!kept.length && inner.t === "use" && ctx.plainUses?.has(inner.key)) return text(0);
+      const unwrappedPlain =
+        inner.t === "op" &&
+        inner.op === "matched" &&
+        inner.args.length === 1 &&
+        inner.args[0]?.t === "use" &&
+        ctx.plainUses?.has(inner.args[0].key);
+      const value = inner.t === "op" && !unwrappedPlain ? `（${text(0)}）` : text(0);
       return kept.length ? `${value}（限 ${kept.join("，且 ")}）` : `对应记录的${value}`;
     }
-    case "union":
-      return `各分支的${[...new Set(args.map((_, i) => text(i)))].join("、")}`;
+    case "union": {
+      const names = args.map((_, i) => text(i));
+      return names.every((name) => name === names[0])
+        ? (names[0] ?? "")
+        : `各分支的${names.join("、")}`;
+    }
     default:
       return args.map((_, i) => operand(i)).join(SYMBOL[op]);
   }
@@ -817,7 +846,22 @@ export function formatRowStep(
     case "filter":
       return `仅保留 ${termText(step.where, ctx)}`;
     case "match": {
-      const target = `「${step.target_title}」`;
+      const targetName = (step.target_ref && own(ctx.labels, step.target_ref)) || step.target_title;
+      const target = `「${targetName}」`;
+      const keys = matchText(step.on, ctx);
+      const leftName = (step.left_ref && own(ctx.labels, step.left_ref)) || step.left_title;
+      if (unit === "分组" && leftName) {
+        const left = `「${leftName}」`;
+        const same = leftName === targetName;
+        const text = {
+          both: same ? "保留两侧全部分组" : `保留${left}与${target}全部分组`,
+          left: `仅保留${left}中的分组`,
+          matched: same ? "仅保留两侧共有的分组" : `仅保留${left}与${target}共有的分组`,
+          present: `仅保留在${target}中出现的分组`,
+          absent: `剔除在${target}中出现的分组`,
+        }[step.keep];
+        return `${text}${keys}`;
+      }
       const text = {
         both: `与${target}合并对齐，两侧都保留`,
         left: `关联${target}`,
@@ -825,7 +869,7 @@ export function formatRowStep(
         present: `仅保留在${target}中出现的${unit}`,
         absent: `剔除在${target}中出现的${unit}`,
       }[step.keep];
-      return `${text}${matchText(step.on, ctx)}${step.keep === "left" ? `，仅保留左侧${unit}` : ""}`;
+      return `${text}${keys}${step.keep === "left" ? `，仅保留左侧${unit}` : ""}`;
     }
     case "survival":
       return `对照「${step.target_title}」核对是否仍在职${matchText(step.on, ctx)}`;
@@ -839,8 +883,11 @@ export function formatRowStep(
       return `逐行计算${step.columns.map(({ title }) => `「${title}」`).join("、")}`;
     case "union":
       return `合并 ${step.rows.length} 个分支${step.mode === "distinct" ? "并去除重复记录" : ""}`;
-    case "group":
-      return step.by.length ? `按${titlesOf(step.by)}汇总，每组一行` : "全部汇总为一行";
+    case "group": {
+      const who = step.use ? own(ctx.labels, step.use) : undefined;
+      const grouping = step.by.length ? `按${titlesOf(step.by)}汇总，每组一行` : "全部汇总为一行";
+      return who ? `「${who}」（${grouping}）` : grouping;
+    }
     case "anonymous_survey":
       return "匿名问卷只按安全维度汇总";
   }
@@ -946,13 +993,18 @@ export function formulaRoot(definition: Definition, term: Term): Term {
 }
 
 /** Everything a term refers to by key, what those figures are made of included. */
-function referredKeys(terms: readonly Term[], definition: Definition): Set<string> {
-  const met = new Set<string>();
+function referredKeys(
+  terms: readonly Term[],
+  definition: Definition,
+): { keys: Set<string>; elided: boolean } {
+  const keys = new Set<string>();
+  let elided = false;
   const fields = fieldsOf(definition);
   const visit = (term: Term) => {
+    if (term.t === "elided") elided = true;
     if ("key" in term) {
-      if (met.has(term.key)) return;
-      met.add(term.key);
+      if (keys.has(term.key)) return;
+      keys.add(term.key);
       const figure = own(definition.figures, term.key);
       for (const part of [figure?.of, figure?.of_b, figure?.where]) if (part) visit(part);
       const field = own(fields, term.key);
@@ -961,7 +1013,7 @@ function referredKeys(terms: readonly Term[], definition: Definition): Set<strin
     for (const child of termChildren(term)) visit(child);
   };
   for (const term of terms) visit(term);
-  return met;
+  return { keys, elided };
 }
 
 const fieldsOf = (definition: Definition): Record<string, Field> =>
@@ -969,6 +1021,68 @@ const fieldsOf = (definition: Definition): Record<string, Field> =>
     string,
     Field
   >;
+
+/** Rows a step refers to; the result of a called metric has none, its use says more. */
+export function referredRows(step: RowStep): string[] {
+  if (step.r === "match") return [step.with];
+  if (step.r === "union") return step.rows;
+  return step.r === "group" && step.of ? [step.of] : [];
+}
+
+/** Leaf keys (`figures` or `uses`) a row step names directly for wording disambiguation. */
+export function stepRefs(step: RowStep): string[] {
+  if (step.r === "match")
+    return [step.left_ref, step.target_ref].filter((k): k is string => k !== undefined);
+  return step.r === "group" && step.use ? [step.use] : [];
+}
+
+export interface DirectRead {
+  fp: Fp;
+  source: string;
+  source_title: string;
+  time_label: string;
+}
+
+/**
+ * The lone top-level source read of a direct single-figure measure when no nested read or survival
+ * step enters its row pipeline. Shared by summary tickets and reading views so source and period
+ * deduplication uses one exact rule.
+ */
+export function directReadOf(
+  definition: Definition,
+  primaryMeasure?: string,
+): DirectRead | undefined {
+  const measure =
+    (primaryMeasure
+      ? definition.measures.find((item) => item.key === primaryMeasure)
+      : undefined) ?? definition.measures[0];
+  if (measure?.formula.t !== "figure") return undefined;
+  const figure = own(definition.figures, measure.formula.key);
+  const rows = figure && own(definition.rows, figure.rows);
+  if (!rows) return undefined;
+  const reads = rows.steps.filter((step) => step.r === "read");
+  if (reads.length !== 1) return undefined;
+  const seen = new Set<string>([rows.id]);
+  const hasOtherRead = (steps: readonly RowStep[], top: boolean): boolean =>
+    steps.some((step) => {
+      if (step.r === "survival") return true;
+      if (!top && step.r === "read") return true;
+      return referredRows(step).some((id) => {
+        if (seen.has(id)) return false;
+        seen.add(id);
+        const child = own(definition.rows, id);
+        return !!child && hasOtherRead(child.steps, false);
+      });
+    });
+  if (hasOtherRead(rows.steps, true)) return undefined;
+  const [read] = reads;
+  return {
+    fp: read!.fp,
+    source: read!.source,
+    source_title: read!.source_title,
+    time_label: read!.time_label,
+  };
+}
 
 /** The terms a step is made of. */
 export function stepTerms(step: RowStep): Term[] {
@@ -994,21 +1108,23 @@ export function stepTerms(step: RowStep): Term[] {
   }
 }
 
-/** Whether a step may leave out some of the rows it is taken over. */
-const leavesOut = (step: RowStep) =>
-  step.r !== "window" && (step.r !== "match" || (step.keep !== "both" && step.keep !== "left"));
+/** Whether a definition's post-aggregation pipeline (or a callee's) can change which groups exist. */
+const altersRows = (def: Definition): boolean =>
+  def.result.some((step) => step.r !== "window") ||
+  Object.values(def.uses).some((u) => altersRows(u.reading));
 
 /**
  * What the figure, use or computed column `key` computes, equal exactly for those that compute the
- * same. A use answers for the groups its metric leaves, so what left out the others counts too.
+ * same. A use answers for the groups its metric leaves, so its full output identity counts whenever
+ * any result step alters group membership.
  */
 export function identityOf(definition: Definition, key: string): string | undefined {
   const { figures, uses } = definition;
   const reading = own(uses, key)?.reading;
-  if (reading)
-    return [reading.measures[0]!.formula, ...reading.result.filter(leavesOut)]
-      .map(({ fp }) => fp)
-      .join(" ");
+  if (reading) {
+    const formula = reading.measures[0]!.formula.fp;
+    return altersRows(reading) ? `${formula} ${reading.fp}` : formula;
+  }
   return (own(figures, key) ?? own(fieldsOf(definition), key))?.fp;
 }
 
@@ -1039,7 +1155,7 @@ export function resolveLeafLabels(
     for (const part of referredKeys(
       [figure?.of, figure?.of_b].flatMap((t) => t ?? []),
       definition,
-    ))
+    ).keys)
       settle(part);
     const name = figure?.site.title ?? use?.title ?? field?.title;
     const whole = figure?.overall || use?.overall ? "（整体）" : "";
@@ -1086,14 +1202,14 @@ export function resolveLeafLabels(
     return field ? [[termText(field.term, plain)], [`步骤「${field.site.step}」`], [key]] : [[key]];
   }
 
-  const terms = [
-    ...(measure ? [measure.formula] : []),
-    ...definition.result.flatMap(stepTerms),
-    ...Object.values(rows).flatMap((r) => r.steps.flatMap(stepTerms)),
-  ];
+  const allSteps = [...definition.result, ...Object.values(rows).flatMap((r) => r.steps)];
+  const terms = [...(measure ? [measure.formula] : []), ...allSteps.flatMap(stepTerms)];
+  const referred = referredKeys(terms, definition);
   const keys = new Set([
-    ...referredKeys(terms, definition),
-    ...(measure ? [] : [figures, uses].flatMap((part) => Object.keys(part))),
+    ...referred.keys,
+    ...(measure && !referred.elided
+      ? allSteps.flatMap(stepRefs)
+      : [figures, uses].flatMap((part) => Object.keys(part))),
     ...Object.keys(fields),
   ]);
   const named = [...keys].flatMap((key): Named[] => {

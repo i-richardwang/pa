@@ -23,6 +23,7 @@ export interface CalledUnit {
   unit_id: string;
   version: string;
   title: string;
+  description?: string;
   status: AnalysisUnit["status"];
   /** The declared one, or the only measure it answers with. */
   primary_measure?: string;
@@ -123,11 +124,13 @@ export function linkCalls(
       const inst = instantiateCall(bound, callee, outputId);
       diags.push(...inst.diagnostics);
       if (inst.diagnostics.length) return undefined;
-      const { id: unit_id, version, title, status, params } = callee;
+      const { id: unit_id, version, title, description, status, params } = callee;
+      const summary = description?.trim();
       const called: CalledUnit = {
         unit_id,
         version,
         title,
+        ...(summary && summary !== title && { description: summary }),
         status,
         args: bound.args,
         ...(accepts && { group_by: groups }),

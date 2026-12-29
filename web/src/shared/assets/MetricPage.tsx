@@ -1,4 +1,4 @@
-import { periodText, referenceVersion } from "@pa/kernel/protocol";
+import { directReadOf, periodText, referenceVersion } from "@pa/kernel/protocol";
 import { DefinitionView, RecipeDiffView } from "@pa/result-view";
 import type { WorkspaceSource } from "@pa/server/console-protocol";
 import { useQuery } from "@tanstack/react-query";
@@ -115,6 +115,11 @@ export function MetricPage({
     )
   ) : null;
   const parent = d.derived_from;
+  const directRead = directReadOf(d.reading, d.recipe.primary_measure);
+  const shownRead =
+    inlineTitle && !workspace.error && d.sources.length === 1 && directRead?.source === d.sources[0]
+      ? directRead
+      : undefined;
   const groups = d.dimensions.filter((item) => item.groupable).map((item) => item.title);
   const showRecord = admin && metric.status === "certified";
 
@@ -176,11 +181,7 @@ export function MetricPage({
         ) : null}
         <DefinitionView
           summarized={!!inlineTitle}
-          shownSource={
-            inlineTitle && !workspace.error && d.sources.length === 1
-              ? sources.find((item) => item.id === d.sources[0])?.title
-              : undefined
-          }
+          shownRead={shownRead}
           currentVersions={versions}
           copyText={copyText}
           diff={d.diff}

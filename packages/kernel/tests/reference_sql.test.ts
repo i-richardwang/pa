@@ -59,7 +59,8 @@ test("unclocked empty input has one global count, clocked empty input has none",
 test("scan projects the same minimal row under different column grants, never a viewer or file", async () => {
   const u = probe([raw, agg]);
   const { sql } = await compareSql({ ...ctx, unit: u });
-  expect(sql).toContain("SELECT 1 AS _row");
+  expect(sql).toContain("SELECT COUNT(*) AS n");
+  expect(sql).not.toContain("WITH\n");
   expect(sql).not.toMatch(
     /employee_name|employee_id|perf_rating|withheld_|hrbp_|parquet|dept_path|salt/,
   );
@@ -311,12 +312,12 @@ test("weekly years retain week boundaries while daily sources may reduce a compl
 
 test("a step cannot shadow its source, and two aliases can use the same live field", async () => {
   const { sql } = await run([
-    { ...raw, id: "staff_snapshot" },
-    { ...agg, input: "staff_snapshot" },
+    raw,
+    { ...agg, id: "staff_snapshot", input: "raw" },
     {
       id: "shown",
       op: "select",
-      input: "counts",
+      input: "staff_snapshot",
       columns: [
         { column: "n", as: "first" },
         { column: "n", as: "second" },
@@ -334,8 +335,9 @@ test("reserved identifiers match the runtime DuckDB keyword catalog", async () =
   );
   expect([...RESERVED_IDENT].sort()).toEqual(rows.map((r) => String(r.keyword_name)).sort());
   const { sql } = await run([
-    { ...raw, id: "summarize" },
-    { ...agg, input: "summarize" },
+    raw,
+    { ...agg, id: "summarize", input: "raw" },
+    { id: "out", op: "select", input: "summarize", columns: [{ column: "n", as: "total" }] },
   ]);
   expect(sql).toContain('"summarize" AS (');
 });
@@ -485,7 +487,7 @@ test("arithmetic, nested comparison, NOT and null tests preserve the authored ex
     },
   ]);
   expect(sql).toContain("9 - (5 - 2)");
-  expect(sql).toContain("(NOT (i.employee_type = 'regular' OR i.job_level = 'P4')) IS NOT NULL");
+  expect(sql).toContain("(NOT (s.employee_type = 'regular' OR s.job_level = 'P4')) IS NOT NULL");
 });
 
 test("default OR predicate is one condition both in latest MAX and on selected rows", async () => {
@@ -584,4 +586,316 @@ test("only a proven calendar boundary survives a whole-month shift without trunc
     ]);
     expect(sql.match(/DATE_TRUNC\('month'/g)).toHaveLength(kind === "start_of_year" ? 1 : 2);
   }
+});
+
+test("shared nested calls deduplicate via CSE without ghost _row CTEs and preserve exact output", async () => {
+  const registry = new UnitRegistry();
+  const baseUnit = unit(
+    "staff_base",
+    [
+      raw,
+      {
+        id: "kept",
+        op: "select",
+        input: "raw",
+        columns: [{ column: "org_name" }, { column: "employee_id" }, { column: "job_level" }],
+      },
+      {
+        id: "by_org",
+        op: "aggregate",
+        input: "kept",
+        group_by: ["org_name"],
+        measures: { base_n: { op: "count_distinct", column: "employee_id" } },
+      },
+    ],
+    "by_org",
+    { title: "在职基数", status: "certified", space: "certified" },
+  );
+  const numeratorUnit = unit(
+    "senior_count",
+    [
+      { id: "base", op: "call", unit_id: "staff_base", version: "1", args: {} },
+      { id: "raw_s", op: "scan", source: "staff_snapshot", time: { mode: "at", point: clock } },
+      {
+        id: "senior",
+        op: "aggregate",
+        input: "raw_s",
+        group_by: ["org_name"],
+        measures: {
+          raw_n: {
+            op: "count_distinct",
+            column: "employee_id",
+            where: eq(col("job_level"), lit("P6")),
+          },
+        },
+      },
+      {
+        id: "aligned",
+        op: "join",
+        join_type: "left",
+        left: "base",
+        right: "senior",
+        on: [{ left: "org_name", right: "org_name" }],
+      },
+      {
+        id: "zeroed",
+        op: "derive",
+        input: "aligned",
+        columns: { senior_n: { expr: parseExpr("coalesce(raw_n, 0)") } },
+      },
+      {
+        id: "projected",
+        op: "select",
+        input: "zeroed",
+        columns: [{ column: "org_name" }, { column: "senior_n" }],
+      },
+    ],
+    "projected",
+    { title: "高级人数", status: "certified", space: "certified" },
+  );
+  const rateUnit = unit(
+    "senior_rate",
+    [
+      { id: "base", op: "call", unit_id: "staff_base", version: "1", args: {} },
+      { id: "num", op: "call", unit_id: "senior_count", version: "1", args: {} },
+      {
+        id: "aligned",
+        op: "join",
+        join_type: "left",
+        left: "base",
+        right: "num",
+        on: [{ left: "org_name", right: "org_name" }],
+      },
+      {
+        id: "calc",
+        op: "derive",
+        input: "aligned",
+        columns: { rate: { expr: parseExpr("safe_div(senior_n, base_n)") } },
+      },
+      {
+        id: "projected",
+        op: "select",
+        input: "calc",
+        columns: [{ column: "org_name" }, { column: "rate" }],
+      },
+    ],
+    "projected",
+    { title: "高级占比" },
+  );
+  registry.register(baseUnit);
+  registry.register(numeratorUnit);
+  const { sql, rows } = await compareSql({ ...ctx, registry, unit: rateUnit });
+  expect(rows.length).toBeGreaterThan(0);
+  expect(sql).not.toContain("1 AS _row");
+  expect(sql).not.toContain("base__kept");
+  expect(sql.match(/FROM staff_snapshot AS s/g)).toHaveLength(1);
+});
+
+test("output select reordering columns is preserved while join+derive output ordering stays unambiguous", async () => {
+  const { rows: reordered } = await run([
+    raw,
+    { ...agg, group_by: ["org_name"] },
+    {
+      id: "reordered",
+      op: "select",
+      input: "counts",
+      columns: [{ column: "n" }, { column: "org_name" }],
+    },
+  ]);
+  expect(reordered.length).toBeGreaterThan(0);
+  const { rows: joinedOut, sql } = await run([
+    raw,
+    { ...agg, group_by: ["org_name"] },
+    {
+      id: "joined",
+      op: "join",
+      join_type: "left",
+      left: "counts",
+      right: "counts",
+      on: [{ left: "org_name", right: "org_name" }],
+      right_prefix: "r_",
+    },
+    {
+      id: "bumped",
+      op: "derive",
+      input: "joined",
+      columns: { total: { expr: parseExpr("n + r_n") } },
+    },
+    {
+      id: "out",
+      op: "select",
+      input: "bumped",
+      columns: [{ column: "org_name" }, { column: "total" }],
+    },
+  ]);
+  expect(joinedOut.length).toBeGreaterThan(0);
+  expect(sql).toContain("AS result\nORDER BY result.org_name");
+});
+
+test("trailing un-limited sort preserves preceding column order and union distinct narrowing", async () => {
+  const { rows: reordered } = await run([
+    raw,
+    { ...agg, group_by: ["org_name"] },
+    {
+      id: "reordered",
+      op: "select",
+      input: "counts",
+      columns: [{ column: "n" }, { column: "org_name" }],
+    },
+    {
+      id: "ordered",
+      op: "sort_limit",
+      input: "reordered",
+      order_by: [{ column: "n", direction: "desc" }],
+    },
+  ]);
+  expect(reordered.length).toBeGreaterThan(0);
+
+  const { rows: narrowed } = await run([
+    raw,
+    {
+      id: "left_branch",
+      op: "select",
+      input: "raw",
+      columns: [{ column: "org_name" }, { column: "department_id" }],
+    },
+    {
+      id: "right_branch",
+      op: "select",
+      input: "raw",
+      columns: [{ column: "org_name" }, { column: "department_id" }],
+    },
+    { id: "distinct_rows", op: "union", inputs: ["left_branch", "right_branch"], mode: "distinct" },
+    { id: "only_org", op: "select", input: "distinct_rows", columns: [{ column: "org_name" }] },
+    {
+      id: "ordered",
+      op: "sort_limit",
+      input: "only_org",
+      order_by: [{ column: "org_name", direction: "desc" }],
+    },
+  ]);
+  expect(narrowed.length).toBeGreaterThan(0);
+
+  const { rows: filteredScan } = await run([
+    raw,
+    {
+      id: "reordered_raw",
+      op: "select",
+      input: "raw",
+      columns: [{ column: "department_id" }, { column: "org_name" }],
+    },
+    {
+      id: "kept_raw",
+      op: "filter",
+      input: "reordered_raw",
+      predicate: { kind: "unary", op: "is_not_null", arg: col("org_name") },
+    },
+  ]);
+  expect(filteredScan.length).toBeGreaterThan(0);
+
+  const { rows: shadowedMeasure, sql: shadowedSql } = await compareSql({
+    ...ctx,
+    viewer: VIEWERS.noPerf,
+    unit: probe([
+      raw,
+      {
+        id: "shadowed_counts",
+        op: "aggregate",
+        input: "raw",
+        group_by: ["org_name"],
+        measures: { perf_rating: { op: "count" } },
+      },
+      {
+        id: "sorted",
+        op: "sort_limit",
+        input: "shadowed_counts",
+        order_by: [{ column: "perf_rating", direction: "desc" }],
+      },
+    ]),
+  });
+  expect(shadowedMeasure.length).toBeGreaterThan(0);
+  expect(shadowedSql).toContain("AS result\nORDER BY result.perf_rating DESC");
+});
+
+test("CSE shared blocks respect root local ownership and prefer openable metric links", () => {
+  const registry = new UnitRegistry();
+  const baseAgg: AggregateNode = {
+    id: "agg",
+    op: "aggregate",
+    input: "raw",
+    group_by: ["org_name"],
+    measures: { n: { op: "count" } },
+  };
+  registry.register(unit("called_hc", [raw, baseAgg], "agg", { title: "被调人数" }));
+  registry.register(unit("private_hc", [raw, baseAgg], "agg", { title: "内部人数" }));
+  registry.register(unit("public_hc", [raw, baseAgg], "agg", { title: "公开人数" }));
+
+  // 1. Root metric has a local scan + filter sharing `raw` with `called_hc`.
+  const mixed = unit(
+    "mixed",
+    [
+      raw,
+      { id: "local_f", op: "filter", input: "raw", predicate: eq(col("job_level"), lit("P6")) },
+      { ...baseAgg, id: "local_agg", input: "local_f", measures: { local_n: { op: "count" } } },
+      { id: "c1", op: "call", unit_id: "called_hc", version: "1", args: {} },
+      {
+        id: "j",
+        op: "join",
+        left: "local_agg",
+        right: "c1",
+        join_type: "left",
+        on: [{ left: "org_name", right: "org_name" }],
+      },
+      {
+        id: "out",
+        op: "select",
+        input: "j",
+        columns: [{ column: "org_name" }, { column: "local_n" }, { column: "n" }],
+      },
+    ],
+    "out",
+  );
+  const checkedMixed = typeCheck({ ...ctx, registry, unit: mixed });
+  if (!checkedMixed.ok) throw new KernelError(checkedMixed.diagnostics);
+  const mixedDoc = renderMetricSql(checkedMixed.checked, { point, canOpenMetric: () => true });
+  const rawBlock = mixedDoc.blocks.find((b) => b.text.includes("raw AS ("))!;
+  const aggBlock = mixedDoc.blocks.find((b) => b.text.includes("c1 AS ("))!;
+  expect(rawBlock.metric).toBeUndefined();
+  expect(rawBlock.text).not.toContain("-- c1");
+  expect(aggBlock.metric).toEqual({ id: "called_hc", version: "1" });
+  expect(aggBlock.text).toContain("-- c1 · 被调人数");
+
+  // 2. Two identical calls share their sole emitted block; prefer the openable metric link.
+  const shared = unit(
+    "shared_calls",
+    [
+      { id: "c_priv", op: "call", unit_id: "private_hc", version: "1", args: {} },
+      { id: "c_pub", op: "call", unit_id: "public_hc", version: "1", args: {} },
+      {
+        id: "j",
+        op: "join",
+        left: "c_priv",
+        right: "c_pub",
+        join_type: "left",
+        on: [{ left: "org_name", right: "org_name" }],
+        right_prefix: "r_",
+      },
+      {
+        id: "out",
+        op: "select",
+        input: "j",
+        columns: [{ column: "org_name" }, { column: "n" }, { column: "r_n" }],
+      },
+    ],
+    "out",
+  );
+  const checkedShared = typeCheck({ ...ctx, registry, unit: shared });
+  if (!checkedShared.ok) throw new KernelError(checkedShared.diagnostics);
+  const sharedDoc = renderMetricSql(checkedShared.checked, {
+    point,
+    canOpenMetric: (id) => id === "public_hc",
+  });
+  expect(sharedDoc.blocks.flatMap((b) => (b.metric ? [b.metric] : []))).toEqual([
+    { id: "public_hc", version: "1" },
+  ]);
 });

@@ -16,10 +16,12 @@ import type {
 import type { CanonicalHybridStep } from "../protocol/hybrid_shape.ts";
 import {
   resolveLeafLabels,
+  stepRefs,
   stepTerms,
   termChildren,
   type Definition,
   type Figure,
+  type MetricUse,
   type Rows,
   type RowStep,
   type Site,
@@ -86,7 +88,19 @@ function pairUp<T>(
 /** What a step says apart from its terms and from the rows it refers to. */
 const shapeOf = (step: RowStep) =>
   JSON.stringify(step, (key, value: unknown) => {
-    if (["fp", "site", "with", "target_title"].includes(key)) return undefined;
+    if (
+      [
+        "fp",
+        "site",
+        "with",
+        "left_title",
+        "target_title",
+        "left_ref",
+        "target_ref",
+        "use",
+      ].includes(key)
+    )
+      return undefined;
     return typeof value === "object" && value !== null && "t" in value ? null : value;
   });
 
@@ -112,15 +126,75 @@ const isValue = ({ t }: Term) => t === "literal" || t === "param";
 const partsOf = (t: Term): Term[] =>
   t.t === "op" && t.op === "matched" ? t.args.slice(0, 1) : termChildren(t);
 
+const stepKey = (step: RowStep) =>
+  `${step.r} ${step.fp} ${[...(step.site.via ?? []), step.site.step].join(".")}`;
+
+function stepMap(def: Definition): Map<string, RowStep> {
+  const map = new Map<string, RowStep>();
+  const qualify = (via: readonly string[], key: string | undefined) =>
+    key && via.length ? `${via.join(".")}.${key}` : key;
+  const collect = (d: Definition, via: readonly string[]) => {
+    const put = (s: RowStep) => {
+      const fullVia = [...via, ...(s.site.via ?? [])];
+      const key = `${s.r} ${s.fp} ${[...fullVia, s.site.step].join(".")}`;
+      if (map.has(key)) return;
+      if (s.r === "match" && (s.left_ref || s.target_ref)) {
+        const left_ref = qualify(via, s.left_ref);
+        const target_ref = qualify(via, s.target_ref);
+        map.set(key, {
+          ...s,
+          ...(left_ref && { left_ref }),
+          ...(target_ref && { target_ref }),
+        });
+      } else if (s.r === "group" && s.use) {
+        map.set(key, { ...s, use: qualify(via, s.use) });
+      } else {
+        map.set(key, s);
+      }
+    };
+    for (const s of d.result) put(s);
+    for (const r of Object.values(d.rows)) for (const s of r.steps) put(s);
+    for (const u of Object.values(d.uses))
+      collect(u.reading, [...via, ...(u.site.via ?? []), u.site.step]);
+  };
+  collect(def, []);
+  return map;
+}
+
+const withRefs = (step: RowStep, annotated: RowStep | undefined): RowStep => {
+  if (!annotated) return step;
+  if (step.r === "match" && annotated.r === "match") {
+    return annotated.left_ref || annotated.target_ref
+      ? {
+          ...step,
+          ...(annotated.left_ref && { left_ref: annotated.left_ref }),
+          ...(annotated.target_ref && { target_ref: annotated.target_ref }),
+        }
+      : step;
+  }
+  if (step.r === "group" && annotated.r === "group" && annotated.use) {
+    return { ...step, use: annotated.use };
+  }
+  return step;
+};
+
 class Comparison {
   private readonly found = new Map<string, DefinitionChange>();
   /** Reads that took the place of another, as pairs of `readBy`. */
   private readonly replaced = new Set<string>();
+  private readonly comparedRows = new Set<string>();
+  private readonly baseSteps: Map<string, RowStep>;
+  private readonly headSteps: Map<string, RowStep>;
 
   constructor(
     private readonly base: Side,
     private readonly head: Side,
-  ) {}
+    before: Definition,
+    after: Definition,
+  ) {
+    this.baseSteps = stepMap(before);
+    this.headSteps = stepMap(after);
+  }
 
   get changes(): DefinitionChange[] {
     return [...this.found.values()];
@@ -357,6 +431,9 @@ class Comparison {
 
   private rows(a: Rows, b: Rows, reach: Affected[], part: "rows" | "result" = "rows") {
     if (a.fp === b.fp) return;
+    const visitKey = `${a.id} ${b.id} ${part} ${reach.map((r) => `${r.measure}:${r.figure ?? ""}`).join(",")}`;
+    if (this.comparedRows.has(visitKey)) return;
+    this.comparedRows.add(visitKey);
     // Computed columns answer for themselves where something reads them.
     const steps = (side: Side, rows: Rows) => side.stepsOf(rows).filter((s) => s.r !== "window");
     const [left, right] = unmatched(steps(this.base, a), steps(this.head, b));
@@ -367,10 +444,16 @@ class Comparison {
     ]);
     for (const [before, after] of pairs) {
       if (before && after && this.within(before, after, reach)) continue;
+      const shownBefore = before && withRefs(before, this.baseSteps.get(stepKey(before)));
+      const shownAfter = after && withRefs(after, this.headSteps.get(stepKey(after)));
       this.report(
-        { part, ...(before && { before }), ...(after && { after }) },
+        {
+          part,
+          ...(shownBefore && { before: shownBefore }),
+          ...(shownAfter && { after: shownAfter }),
+        },
         reach,
-        (after ?? before)!.site,
+        (shownAfter ?? shownBefore)!.site,
       );
     }
   }
@@ -425,18 +508,6 @@ class Comparison {
 
 /** Names of whatever `changes` refer to on one side. */
 function labelsOf(side: Side, terms: readonly Term[], definition: Definition) {
-  const everything: Definition = {
-    ...definition,
-    figures: Object.fromEntries(side.figures),
-    uses: Object.fromEntries(side.uses),
-    rows: Object.fromEntries(
-      [...side.rowsById].map(([id, rows], i) => [
-        id,
-        i ? rows : { ...rows, fields: Object.fromEntries(side.fields) },
-      ]),
-    ),
-  };
-  const labels = resolveLeafLabels(undefined, everything);
   const named = new Map(definition.measures.map(({ key, title }) => [key, title]));
   const mentioned = new Set<string>();
   const visit = (t: Term) => {
@@ -444,13 +515,48 @@ function labelsOf(side: Side, terms: readonly Term[], definition: Definition) {
     for (const child of termChildren(t)) visit(child);
   };
   for (const term of terms) visit(term);
-  return (keys: readonly string[]) =>
-    Object.fromEntries(
-      [...new Set([...keys, ...mentioned])].flatMap((key) => {
+  return (keys: readonly string[]) => {
+    const wanted = [...new Set([...keys, ...mentioned])];
+    const nestedUses: Record<string, MetricUse> = {};
+    const nestedFigures: Record<string, Figure> = {};
+    const nestedRows: Record<string, Rows> = {};
+    const gather = (d: Definition, via: readonly string[]) => {
+      if (via.length) {
+        const prefix = `${via.join(".")}.`;
+        // Only pull a callee's own leaves when a diff reference points inside that call.
+        if (!wanted.some((k) => k.startsWith(prefix) && k.slice(prefix.length).includes(".")))
+          return;
+        for (const [k, r] of Object.entries(d.rows)) nestedRows[`${prefix}${k}`] = r;
+        for (const [k, f] of Object.entries(d.figures))
+          nestedFigures[`${prefix}${k}`] = { ...f, rows: `${prefix}${f.rows}` };
+        for (const [k, u] of Object.entries(d.uses)) nestedUses[`${prefix}${k}`] = u;
+      }
+      for (const u of Object.values(d.uses))
+        gather(u.reading, [...via, ...(u.site.via ?? []), u.site.step]);
+    };
+    gather(definition, []);
+    const everything: Definition = {
+      ...definition,
+      figures: { ...nestedFigures, ...Object.fromEntries(side.figures) },
+      uses: { ...nestedUses, ...Object.fromEntries(side.uses) },
+      rows: {
+        ...nestedRows,
+        ...Object.fromEntries(
+          [...side.rowsById].map(([id, rows], i) => [
+            id,
+            i ? rows : { ...rows, fields: Object.fromEntries(side.fields) },
+          ]),
+        ),
+      },
+    };
+    const labels = resolveLeafLabels(undefined, everything);
+    return Object.fromEntries(
+      wanted.flatMap((key) => {
         const label = labels[key] ?? named.get(key);
         return label === undefined ? [] : [[key, label]];
       }),
     );
+  };
 }
 
 function termsIn(change: DefinitionChange, side: "before" | "after"): Term[] {
@@ -477,7 +583,7 @@ function definitionChanges(base: DefinedGraph, head: DefinedGraph) {
   const measured = ({ output_columns }: DefinedGraph) =>
     output_columns.filter((c) => c.role === "measure");
   const [before, after] = [from.definition(measured(base)), to.definition(measured(head))];
-  const comparison = new Comparison(from, to);
+  const comparison = new Comparison(from, to, before, after);
   type Measure = Definition["measures"][number];
   const primary = (x: Measure, y: Measure) =>
     x.key === base.unit.primary_measure && y.key === head.unit.primary_measure;
@@ -489,12 +595,16 @@ function definitionChanges(base: DefinedGraph, head: DefinedGraph) {
   const affected = changes.flatMap(({ affects }) =>
     affects.flatMap(({ measure, figure }) => [measure, ...(figure ? [figure] : [])]),
   );
-  const labels = (side: Side, definition: Definition, at: "before" | "after") =>
-    labelsOf(
+  const labels = (side: Side, definition: Definition, at: "before" | "after") => {
+    const refs = changes.flatMap((c) =>
+      (c.part === "rows" || c.part === "result") && c[at] ? stepRefs(c[at]) : [],
+    );
+    return labelsOf(
       side,
       changes.flatMap((c) => termsIn(c, at)),
       definition,
-    )(affected);
+    )([...affected, ...refs]);
+  };
   return {
     changes,
     labels: { base: labels(from, before, "before"), head: labels(to, after, "after") },

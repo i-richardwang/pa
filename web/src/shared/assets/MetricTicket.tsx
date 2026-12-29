@@ -1,4 +1,4 @@
-import { unitLabel } from "@pa/kernel/protocol";
+import { directReadOf, unitLabel } from "@pa/kernel/protocol";
 import type { MetricInspection } from "@pa/server/console-protocol";
 import { ArrowLeftRightIcon, HashIcon, LayersIcon } from "lucide-react";
 import type { ReactNode } from "react";
@@ -8,9 +8,8 @@ function summary({ metric, reading, recipe }: MetricInspection) {
   const measure =
     reading.measures.find((item) => item.key === recipe.primary_measure) ?? reading.measures[0];
   if (!measure) return { text: metric.description };
-  const { formula, quantity } = measure;
-  const figure = formula.t === "figure" ? reading.figures[formula.key] : undefined;
-  const read = figure && reading.rows[figure.rows]?.steps.find((step) => step.r === "read");
+  const { quantity } = measure;
+  const read = directReadOf(reading, recipe.primary_measure);
   const text = metric.description !== metric.title ? metric.description : undefined;
   const time = read?.time_label;
   const unit = unitLabel(measure);

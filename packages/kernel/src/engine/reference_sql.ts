@@ -1,13 +1,17 @@
 import type { MetricSql, SqlBlock } from "../protocol/metric_sql.ts";
-import type { OrderSpec } from "../protocol/schema_primitives.ts";
+import { canonical, type OrderSpec } from "../protocol/schema_primitives.ts";
 import { own, type ScalarType } from "../protocol/types.ts";
 import { entityKey } from "./catalog.ts";
 import type { CheckedGraph, CheckedNode, ScanPlan } from "./check_context.ts";
 import { isClock } from "./expr_check.ts";
 import {
   type Expr,
+  exprColumns,
   exprScalar,
+  nodeInputs,
+  renameNodeRefs,
   type AggregateNode,
+  type DeriveNode,
   type SurveySummarizeNode,
   type AttachSurvivalNode,
   type JoinNode,
@@ -236,6 +240,21 @@ function alloc(used: Set<string>, base: string) {
   return name;
 }
 
+interface FusedScan {
+  scan: CheckedNode;
+  predicates: Expr[];
+}
+
+function sameRelativeOrder(subset: readonly string[], superset: readonly string[]): boolean {
+  let cursor = 0;
+  for (const name of subset) {
+    const at = superset.indexOf(name, cursor);
+    if (at < 0) return false;
+    cursor = at + 1;
+  }
+  return true;
+}
+
 /** Render consumers first. Every column reference adds one demand to the producing step, so a
  * shared input sees all its consumers before its projection is chosen. */
 class Renderer {
@@ -243,40 +262,299 @@ class Renderer {
   private readonly names = new Map<string, string>();
   private readonly x: ReferenceExpr;
   private readonly byId: Map<string, CheckedNode>;
-  private readonly output: string;
   private readonly alias = new Map<string, string>();
+  private readonly canon = new Map<string, string>();
+  private readonly members = new Map<string, CheckedNode[]>();
+  private readonly fusedScan = new Map<string, FusedScan>();
+  private readonly aggScan = new Map<string, FusedScan>();
+  private readonly fusedJoin = new Map<string, CheckedNode>();
+  private readonly fusedInto = new Set<string>();
+  private readonly reachable = new Set<string>();
+  private readonly output: string;
+  private readonly outputOrder: OrderSpec[];
+
   constructor(
     private readonly graph: Graph,
     private readonly binding: Binding,
   ) {
     this.x = new ReferenceExpr(binding.point, graph.param_defs, graph.params);
     this.byId = new Map(graph.nodes.map((c) => [c.node.id, c]));
-    const used = new Set(
-      graph.nodes.flatMap((c) => (c.scan ? [c.scan.source.id.toLowerCase()] : [])),
-    );
     for (const c of graph.nodes.toReversed()) {
       if (c.alias_of) this.alias.set(c.alias_of, this.alias.get(c.node.id) ?? c.node.id);
     }
-    this.output = graph.nodes.find(
+    const rawOutput = graph.nodes.find(
       (c) => (this.alias.get(c.node.id) ?? c.node.id) === graph.output.node.id && !c.alias_of,
     )!.node.id;
+    const outRel = graph.output.type;
+    this.outputOrder = outRel.unique_keys.some((key) => !key.length)
+      ? []
+      : (publishedOrder(graph.output, this.byId) ??
+        Object.keys(outRel.columns).map((column): OrderSpec => ({ column, direction: "asc" })));
+
+    this.output = this.plan(rawOutput);
+
+    const used = new Set(
+      graph.nodes.flatMap((c) => (c.scan ? [c.scan.source.id.toLowerCase()] : [])),
+    );
     for (const c of graph.nodes) {
       const id = c.node.id;
+      if (this.canon.get(id) !== id || !this.reachable.has(id) || this.fusedInto.has(id)) continue;
       this.live.set(id, new Set());
-      if (!c.alias_of) this.names.set(id, q(alloc(used, this.alias.get(id) ?? id)));
+      if (id !== this.output) this.names.set(id, q(alloc(used, this.alias.get(id) ?? id)));
     }
-    for (const c of graph.nodes)
-      if (c.alias_of) this.names.set(c.node.id, this.names.get(c.alias_of)!);
-    this.live.set(graph.output.node.id, new Set(Object.keys(graph.output.type.columns)));
+    this.live.set(this.output, new Set(Object.keys(graph.output.type.columns)));
+  }
+
+  private resolve(id: string): string {
+    const next = this.canon.get(id);
+    if (!next || next === id) return id;
+    const root = this.resolve(next);
+    this.canon.set(id, root);
+    return root;
+  }
+
+  private horizonKey(c: CheckedNode, n: JoinNode | AttachSurvivalNode) {
+    const guard = n.horizon_guard;
+    if (!guard) return undefined;
+    const watermark = this.binding.watermarks
+      ? horizonWatermark(
+          n.op === "join" ? c.input_types[1]!.sources : [c.scan!.source.id],
+          this.binding.watermarks,
+        )
+      : c.join?.horizon?.watermark;
+    return { ...guard, watermark, flag: c.join?.horizon?.flag };
+  }
+
+  private cseKey(c: CheckedNode): unknown {
+    const {
+      id: _id,
+      label: _label,
+      ...body
+    } = renameNodeRefs(c.node, (ref) => this.resolve(ref), false);
+    const n = c.node;
+    return {
+      body,
+      clocked: c.type.clocked,
+      suppression: c.suppression,
+      row_flags: c.type.layer === "cohort" ? c.type.row_suppression_flags : undefined,
+      cols: Object.entries(c.type.columns).map(([k, v]) => [
+        k,
+        v.scalar,
+        v.suppression_flags,
+        v.ordered_values,
+      ]),
+      ...(c.scan && {
+        projected: c.scan.projected.map((p) => p.name),
+        default_predicate: c.scan.source.default_predicate,
+      }),
+      ...((n.op === "aggregate" || n.op === "survey_summarize") && {
+        groups_by_clock: groupsByClock(c),
+      }),
+      ...((n.op === "join" || n.op === "attach_survival") && {
+        eq: joinEquality(c, n.op === "join" ? n.join_type : "left"),
+        horizon: this.horizonKey(c, n),
+        right_columns: c.join!.right_columns,
+        right_flags: c.join!.right_flags,
+      }),
+      ...(n.op === "union" && { union_flags: c.union_flags }),
+      ...(n.op === "dedupe" && { order: dedupeOrder(n) }),
+      ...(n.op === "window" && { window_flags: c.window_flags }),
+      ...(n.op === "sort_limit" && { order: n.limit ? limitOrder(c, n.order_by) : n.order_by }),
+    };
+  }
+
+  private countRefs(root: string): Map<string, number> {
+    const refs = new Map<string, number>();
+    const visited = new Set<string>();
+    const visit = (id: string) => {
+      const target = this.resolve(id);
+      if (visited.has(target)) return;
+      visited.add(target);
+      const c = this.byId.get(target)!;
+      for (const inp of nodeInputs(c.node)) {
+        const dep = this.resolve(inp);
+        refs.set(dep, (refs.get(dep) ?? 0) + 1);
+        visit(dep);
+      }
+    };
+    visit(root);
+    return refs;
+  }
+
+  private forwardNode(from: string, to: string) {
+    this.canon.set(from, to);
+    const moved = this.members.get(from);
+    if (moved) {
+      this.members.get(to)!.push(...moved);
+      this.members.delete(from);
+    }
+    if (!this.alias.has(to) && this.alias.has(from)) this.alias.set(to, this.alias.get(from)!);
+  }
+
+  private absorb(input: string, into: string) {
+    this.fusedInto.add(input);
+    const prev = this.members.get(input);
+    if (prev) {
+      prev.push(...this.members.get(into)!);
+      this.members.set(into, prev);
+      this.members.delete(input);
+    }
+  }
+
+  private canFuseJoinDerive(d: CheckedNode, j: CheckedNode): boolean {
+    if (d.node.op !== "derive" || j.node.op !== "join") return false;
+    if (j.node.join_type === "semi" || j.node.join_type === "anti") return false;
+    const horizonFlag = j.join?.horizon?.flag;
+    const fullKeys = fullJoinKeys(j.node.join_type === "full" ? j.node.on : [], false);
+    const fullUse = new Map<string, number>();
+    for (const key of fullKeys.keys())
+      if (Object.hasOwn(d.type.columns, key) && !own(d.node.columns, key)) fullUse.set(key, 1);
+    for (const [name, col] of Object.entries(d.node.columns)) {
+      const cols = [
+        ...exprColumns(col.expr),
+        ...(own(d.type.columns, name)?.suppression_flags ?? []),
+      ];
+      for (const dep of cols) {
+        if (horizonFlag && dep === horizonFlag) return false;
+        if (fullKeys.has(dep)) {
+          const count = (fullUse.get(dep) ?? 0) + 1;
+          if (count > 1) return false;
+          fullUse.set(dep, count);
+        }
+      }
+    }
+    return true;
+  }
+
+  /** Pass 1: conservative structural CSE. Pass 2: pure-subset select & un-limited sort elision.
+   * Pass 3: single-consumer scan/filter/aggregate and join/derive fusion. */
+  private plan(rawOutput: string): string {
+    const seen = new Map<string, string>();
+    for (const c of this.graph.nodes) {
+      const id = c.node.id;
+      if (c.alias_of) {
+        const target = this.resolve(c.alias_of);
+        this.canon.set(id, target);
+        this.members.get(target)!.push(c);
+        continue;
+      }
+      const key = canonical(this.cseKey(c));
+      const existing = seen.get(key);
+      if (existing) {
+        this.canon.set(id, existing);
+        this.members.get(existing)!.push(c);
+      } else {
+        seen.set(key, id);
+        this.canon.set(id, id);
+        this.members.set(id, [c]);
+      }
+    }
+
+    let output = this.resolve(rawOutput);
+    // Elide un-limited sort_limit first so output settles before checking output-preserving select rules.
+    for (const c of this.graph.nodes) {
+      const id = c.node.id;
+      if (this.canon.get(id) !== id) continue;
+      const n = c.node;
+      if (n.op !== "sort_limit" || n.limit) continue;
+      const input = this.resolve(n.input);
+      if (output === id && (this.countRefs(output).get(input) ?? 0) !== 1) continue;
+      this.forwardNode(id, input);
+      if (output === id) output = input;
+    }
+    for (const c of this.graph.nodes) {
+      const id = c.node.id;
+      if (this.canon.get(id) !== id) continue;
+      const n = c.node;
+      if (n.op !== "select") continue;
+      const names = new Set<string>();
+      const pure = n.columns.every((item) => {
+        if ((item.as ?? item.column) !== item.column || names.has(item.column)) return false;
+        names.add(item.column);
+        return true;
+      });
+      if (!pure) continue;
+      const input = this.resolve(n.input);
+      if (output === id) {
+        const producer = this.byId.get(input)!;
+        const producedOrder =
+          producer.node.op === "scan"
+            ? producer.scan!.projected.map((p) => p.name)
+            : Object.keys(producer.type.columns);
+        if (
+          (this.countRefs(output).get(input) ?? 0) !== 1 ||
+          (producer.node.op === "union" && producer.node.mode === "distinct") ||
+          !sameRelativeOrder(Object.keys(c.type.columns), producedOrder)
+        )
+          continue;
+        this.forwardNode(id, input);
+        output = input;
+      } else {
+        this.forwardNode(id, input);
+      }
+    }
+
+    const markReachable = (id: string) => {
+      const target = this.resolve(id);
+      if (this.reachable.has(target)) return;
+      this.reachable.add(target);
+      for (const inp of nodeInputs(this.byId.get(target)!.node)) markReachable(inp);
+    };
+    markReachable(output);
+    const refs = this.countRefs(output);
+
+    const scanUpstream = (id: string): FusedScan | undefined => {
+      const fused = this.fusedScan.get(id);
+      if (fused) return fused;
+      const node = this.byId.get(id)!;
+      return node.node.op === "scan" ? { scan: node, predicates: [] } : undefined;
+    };
+
+    for (const c of this.graph.nodes) {
+      const id = c.node.id;
+      if (this.canon.get(id) !== id || !this.reachable.has(id)) continue;
+      const n = c.node;
+      if (n.op === "filter") {
+        const input = this.resolve(n.input);
+        const upstream = scanUpstream(input);
+        if (upstream && (refs.get(input) ?? 0) === 1 && input !== output) {
+          upstream.predicates.push(n.predicate);
+          this.fusedScan.set(id, upstream);
+          this.fusedScan.delete(input);
+          this.absorb(input, id);
+        }
+      } else if (n.op === "aggregate") {
+        const input = this.resolve(n.input);
+        const upstream = scanUpstream(input);
+        if (upstream && (refs.get(input) ?? 0) === 1 && input !== output) {
+          this.aggScan.set(id, upstream);
+          this.fusedScan.delete(input);
+          this.absorb(input, id);
+        }
+      } else if (n.op === "derive") {
+        const input = this.resolve(n.input);
+        const upstream = this.byId.get(input)!;
+        if (
+          (refs.get(input) ?? 0) === 1 &&
+          input !== output &&
+          this.canFuseJoinDerive(c, upstream)
+        ) {
+          this.fusedJoin.set(id, upstream);
+          this.absorb(input, id);
+        }
+      }
+    }
+    return output;
   }
 
   private scope(id: string, alias = "i"): Scope {
-    const rel = this.byId.get(id)!.type;
+    const target = this.resolve(id);
+    const rel = this.byId.get(target)!.type;
     return {
       col: (name) => {
         const constant = this.x.clock(name);
         if (constant) return constant;
-        this.live.get(id)!.add(name);
+        this.live.get(target)!.add(name);
         return ref(alias, name);
       },
       scalar: (name) => own(rel.columns, name)?.scalar,
@@ -299,7 +577,7 @@ class Renderer {
     };
   }
 
-  private source(plan: ScanPlan, b: TimeBinding, pad: string, predicate?: Expr) {
+  private source(plan: ScanPlan, b: TimeBinding, pad: string, predicates: readonly Expr[] = []) {
     const { source: src } = plan;
     const g = src.time_grain;
     const raw = this.raw(plan, "s");
@@ -342,20 +620,27 @@ class Renderer {
       );
     }
     const tests = [...where, ...defaults(raw)];
-    if (predicate) tests.push(this.x.expr(predicate, raw, pad));
+    for (const predicate of predicates) tests.push(this.x.expr(predicate, raw, pad));
     return `${q(src.id)} AS s${tests.length ? `\n${pad}WHERE ${and(tests, `${pad}  `)}` : ""}`;
   }
 
-  private scan(plan: ScanPlan, b: TimeBinding, live: Set<string>, pad: string) {
-    const cols = plan.projected.filter((p) => live.has(p.name)).map((p) => ref("s", p.name));
-    return project(cols, this.source(plan, b, pad), pad);
+  private scan(
+    plan: ScanPlan,
+    b: TimeBinding,
+    selected: readonly string[],
+    pad: string,
+    predicates: readonly Expr[] = [],
+  ) {
+    const cols = selected.map((name) => ref("s", name));
+    return project(cols, this.source(plan, b, pad, predicates), pad);
   }
 
   private surveyInput(plan: ScanPlan, n: SurveySummarizeNode, pad: string) {
     const raw = this.raw(plan, "s");
     const derived = n.answer_derive;
+    const predicates = n.where ? [n.where] : [];
     if (!derived || !Object.keys(derived).length)
-      return { scope: raw, from: () => this.source(plan, n.time, pad, n.where) };
+      return { scope: raw, from: () => this.source(plan, n.time, pad, predicates) };
     const needed = new Set<string>();
     const scope: Scope = {
       ...raw,
@@ -379,7 +664,7 @@ class Renderer {
         const d = own(derived, name);
         return d ? named(this.x.expr(d.expr, raw, `${inside}       `).text, name) : raw.col(name);
       });
-      const source = this.source(plan, n.time, inside, n.where);
+      const source = this.source(plan, n.time, inside, predicates);
       return `(\n${project(answers, source, inside)}\n${pad}) AS s`;
     };
     return { scope, from };
@@ -391,10 +676,25 @@ class Renderer {
     names: string[],
     pad: string,
   ) {
+    const inline = n.op === "aggregate" ? this.aggScan.get(c.node.id) : undefined;
     const { scope: s, from } =
       n.op === "survey_summarize"
         ? this.surveyInput(c.scan!, n, pad)
-        : { scope: this.scope(n.input), from: () => `${this.names.get(n.input)} AS i` };
+        : inline
+          ? {
+              scope: this.raw(inline.scan.scan!, "s"),
+              from: () =>
+                this.source(
+                  inline.scan.scan!,
+                  (inline.scan.node as { time: TimeBinding }).time,
+                  pad,
+                  inline.predicates,
+                ),
+            }
+          : {
+              scope: this.scope(n.input),
+              from: () => `${this.names.get(this.resolve(n.input))} AS i`,
+            };
     const keys = new Map(
       n.group_by
         .filter((k) => !isClock(k))
@@ -424,9 +724,15 @@ class Renderer {
     ].join("\n");
   }
 
-  private join(c: CheckedNode, n: JoinNode | AttachSurvivalNode, names: string[], pad: string) {
+  private join(
+    c: CheckedNode,
+    n: JoinNode | AttachSurvivalNode,
+    names: string[],
+    pad: string,
+    derive?: { node: CheckedNode; spec: DeriveNode },
+  ) {
     const plan = c.join!;
-    const left = n.op === "join" ? n.left : n.input;
+    const left = this.resolve(n.op === "join" ? n.left : n.input);
     const type = n.op === "join" ? n.join_type : "left";
     const keys =
       n.op === "join"
@@ -434,9 +740,10 @@ class Renderer {
         : [{ left: n.entity_col, right: entityKey(c.scan!.source)! }, ...(n.extra_on ?? [])];
     const l = this.scope(left, "l");
     const survival = new Set<string>();
+    const rightId = n.op === "join" ? this.resolve(n.right) : undefined;
     const right =
       n.op === "join"
-        ? this.scope(n.right, "r").col
+        ? this.scope(rightId!, "r").col
         : (name: string) => {
             survival.add(name);
             return ref("r", name);
@@ -467,7 +774,22 @@ class Renderer {
       const src = sourced.get(name);
       return src ? right(src) : l.col(name);
     };
+    const jScope: Scope = {
+      col: (name) => this.x.clock(name) ?? joinValue(name),
+      scalar: (name) => own(c.type.columns, name)?.scalar,
+      ordered: declaredOrder(c.type.columns),
+    };
     const cols = names.map((name) => {
+      const d = derive && own(derive.spec.columns, name);
+      if (d)
+        return named(
+          masked(
+            this.x.expr(d.expr, jScope, `${pad}       `).text,
+            own(derive.node.type.columns, name)?.suppression_flags,
+            jScope,
+          ),
+          name,
+        );
       const value = joinValue(name);
       return value === ref("l", name) || value === ref("r", name) ? value : named(value, name);
     });
@@ -480,8 +802,13 @@ class Renderer {
     const sql = project(cols, from, pad);
     const other =
       n.op === "join"
-        ? this.names.get(n.right)
-        : `(\n${this.scan(c.scan!, n.time, survival, `${pad}  `)}\n${pad})`;
+        ? this.names.get(rightId!)
+        : `(\n${this.scan(
+            c.scan!,
+            n.time,
+            c.scan!.projected.filter((p) => survival.has(p.name)).map((p) => p.name),
+            `${pad}  `,
+          )}\n${pad})`;
     if (type === "semi" || type === "anti") {
       const input = c.input_types[1]!;
       if (input.layer === "cohort" && input.row_suppression_flags.length) {
@@ -502,11 +829,12 @@ class Renderer {
     const inside = fold ? `${pad}  ` : pad;
     const branches = n.inputs
       .map((id, i) => {
-        const s = this.scope(id);
+        const target = this.resolve(id);
+        const s = this.scope(target);
         const cols = visible.map(s.col);
         for (const flag of flags)
           cols.push(named(flag.branches[i]!.map(s.col).join(" OR ") || "FALSE", flag.name));
-        return project(cols, `${this.names.get(id)} AS i`, inside);
+        return project(cols, `${this.names.get(target)} AS i`, inside);
       })
       .join(`\n${inside}UNION${!distinct || fold ? " ALL" : ""}\n`);
     if (!fold) return branches;
@@ -553,9 +881,21 @@ class Renderer {
     const n = c.node;
     const live = this.live.get(n.id)!;
     const names = [...Object.keys(c.type.columns), ...flagsOf(c.type)].filter((k) => live.has(k));
+    const fused = this.fusedScan.get(n.id);
+    if (fused)
+      return this.scan(
+        fused.scan.scan!,
+        (fused.scan.node as { time: TimeBinding }).time,
+        names,
+        pad,
+        fused.predicates,
+      );
+    const joined = this.fusedJoin.get(n.id);
+    if (joined && n.op === "derive")
+      return this.join(joined, joined.node as JoinNode, names, pad, { node: c, spec: n });
     switch (n.op) {
       case "scan":
-        return this.scan(c.scan!, n.time, live, pad);
+        return this.scan(c.scan!, n.time, names, pad);
       case "survey_summarize":
       case "aggregate":
         return this.aggregate(c, n, names, pad);
@@ -564,14 +904,11 @@ class Renderer {
         return this.join(c, n, names, pad);
       case "union":
         return this.union(c, n, names, pad);
-      case "call": {
-        const input = this.live.get(c.alias_of!)!;
-        for (const name of names) input.add(name);
+      case "call":
         return;
-      }
     }
     const s = this.scope(n.input);
-    const from = `${this.names.get(n.input)} AS i`;
+    const from = `${this.names.get(this.resolve(n.input))} AS i`;
     const select = (cols: string[]) => project(cols, from, pad);
     switch (n.op) {
       case "filter":
@@ -635,10 +972,7 @@ class Renderer {
     const c = this.byId.get(this.output)!;
     const n = c.node;
     const columns = Object.keys(rel.columns);
-    const order = rel.unique_keys.some((key) => !key.length)
-      ? []
-      : (publishedOrder(output, this.byId) ??
-        columns.map((column): OrderSpec => ({ column, direction: "asc" })));
+    const order = this.outputOrder;
     const sorted = orderBy(order, rel, q);
     const limited = n.op === "sort_limit" && n.limit;
     const inline = (name: string, flag: string) => {
@@ -651,7 +985,7 @@ class Renderer {
         (condition?.kind === "any" && condition.parts.every((p) => p.kind === "below_k"))
       );
     };
-    const scope = this.scope(output.node.id, "result");
+    const scope = this.scope(this.output, "result");
     let gate = false;
     const projection = columns.map((name) => {
       const flags = own(rel.columns, name)?.suppression_flags?.filter((f) => !inline(name, f));
@@ -659,15 +993,20 @@ class Renderer {
       gate = true;
       return named(masked(scope.col(name), flags, scope), name);
     });
-    const inputs: object[] = c.input_types.map((t) => t.columns);
+    const joined = this.fusedJoin.get(this.output);
+    const aggInline = this.aggScan.get(this.output);
+    const inputs: object[] = (joined ?? c).input_types.map((t) => t.columns);
     if (c.scan) inputs.push(c.scan.source.columns);
+    if (aggInline) inputs.push(aggInline.scan.scan!.source.columns);
     const shadows = (name: string) => inputs.some((cols) => Object.hasOwn(cols, name));
     const ambiguous =
       order.some((o) => own(rel.columns, o.column)?.ordered_values?.length) ||
       (n.op === "select" && n.columns.some((x) => x.as && x.as !== x.column && shadows(x.as))) ||
+      (n.op === "derive" && Object.keys(n.columns).some(shadows)) ||
       ((n.op === "aggregate" || n.op === "survey_summarize") &&
         Object.keys(n.measures).some(shadows)) ||
-      (c.join && columns.some((key) => inputs.every((cols) => Object.hasOwn(cols, key))));
+      ((c.join || joined) &&
+        columns.some((key) => inputs.every((cols) => Object.hasOwn(cols, key))));
     const same = limited && sorted === orderBy(limitOrder(c, n.order_by), rel, q);
     const outer = gate || (!!sorted && (ambiguous || (limited && !same)));
     const sort = outer ? orderBy(order, rel, scope.col) : same ? "" : sorted;
@@ -680,34 +1019,89 @@ class Renderer {
     };
   }
 
+  private blockSites(nodes: readonly CheckedNode[]): NonNullable<SqlBlock["sites"]> {
+    const seen = new Set<string>();
+    const out: NonNullable<SqlBlock["sites"]> = [];
+    const add = (step: string, via?: string[]) => {
+      const key = `${(via ?? []).join(".")}/${step}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      out.push({ step, ...(via?.length && { via }) });
+    };
+    for (const c of nodes) {
+      const path = c.origin?.call_path ?? [];
+      for (let i = 0; i < path.length; i++) add(path[i]!, i ? path.slice(0, i) : undefined);
+      add(c.origin?.authored_step ?? c.node.id, path.length ? path : undefined);
+    }
+    return out;
+  }
+
   render(): MetricSql {
     const publication = this.publication();
-    const sql = new Map<string, string>();
-    for (const c of this.graph.nodes.toReversed()) {
+    const emittedIds: string[] = [];
+    for (const c of this.graph.nodes) {
       const id = c.node.id;
+      if (this.canon.get(id) === id && this.reachable.has(id) && !this.fusedInto.has(id))
+        emittedIds.push(id);
+    }
+    const sql = new Map<string, string>();
+    for (const id of emittedIds.toReversed()) {
+      const c = this.byId.get(id)!;
       const text = this.node(c, id === this.output ? publication.pad : "  ");
       if (text) sql.set(id, text);
     }
+    const ownersOf = (id: string) => {
+      let local = false;
+      const calls = new Set<string>();
+      for (const m of this.members.get(id) ?? []) {
+        if (m.alias_of) continue;
+        const call = m.origin?.call_path[0];
+        if (call) calls.add(call);
+        else local = true;
+      }
+      return { local, calls: [...calls] };
+    };
+    const exclusiveCalls = new Set(
+      emittedIds.flatMap((id) => {
+        if (!sql.has(id)) return [];
+        const { local, calls } = ownersOf(id);
+        return !local && calls.length === 1 ? [calls[0]!] : [];
+      }),
+    );
+    const canOpen = (call: string) => {
+      const { unit_id, version } = this.byId.get(call)!.callee!;
+      return !!this.binding.canOpenMetric?.(unit_id, version);
+    };
     const blocks: SqlBlock[] = [];
     const seenCalls = new Set<string>();
-    for (const c of this.graph.nodes) {
-      const id = c.node.id;
+    for (const id of emittedIds) {
       const body = sql.get(id);
       if (!body) continue;
-      const path = c.origin?.call_path ?? [];
-      const sites = path.map((step, i) => ({ step, ...(i && { via: path.slice(0, i) }) }));
-      sites.push({ step: c.origin?.authored_step ?? id, ...(path.length && { via: path }) });
+      const c = this.byId.get(id)!;
+      const group = this.members.get(id) ?? [c];
+      const sites = this.blockSites(group);
       const header: string[] = [];
       let metric: SqlBlock["metric"];
       if (!blocks.length && id !== this.output) header.push("WITH");
-      const call = path[0];
-      if (call && !seenCalls.has(call)) {
-        seenCalls.add(call);
-        const { unit_id, version, title } = this.byId.get(call)!.callee!;
+      const { local, calls } = ownersOf(id);
+      const announce =
+        !local && calls.length === 1
+          ? !seenCalls.has(calls[0]!)
+            ? calls[0]
+            : undefined
+          : (() => {
+              const shared = calls.filter(
+                (call) => !exclusiveCalls.has(call) && !seenCalls.has(call),
+              );
+              return shared.find(canOpen) ?? shared[0];
+            })();
+      if (announce) {
+        seenCalls.add(announce);
+        const { unit_id, version, title } = this.byId.get(announce)!.callee!;
         if (this.binding.canOpenMetric?.(unit_id, version)) {
           metric = { id: unit_id, version };
-          header.push(`-- ${call} · ${comment(title)} (${unit_id} v${comment(version)})`);
-        } else header.push(`-- ${call}`);
+          header.push(`-- ${announce} · ${comment(title)} (${unit_id} v${comment(version)})`);
+        } else header.push(`-- ${announce}`);
       }
       if (c.node.label) header.push(`-- ${comment(c.node.label)}`);
       const last = id === this.output;

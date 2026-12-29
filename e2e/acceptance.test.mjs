@@ -895,9 +895,8 @@ async function verifyAgentDefinitionBaselineAndCertify(page, baseURL, publicatio
     "Filtered local-metric card must not offer saving as a personal metric",
   );
   await controlPill(stage, "移除筛选 工作地点").click();
-  await readyCard(stage)
-    .locator('[data-filter-chip="work_location"]')
-    .waitFor({ state: "detached" });
+  await stage.locator('[data-filter-chip="work_location"]').waitFor({ state: "detached" });
+  await readyCard(stage).waitFor();
   assert.equal(await offersCardAction(page, readyCard(stage), "存为个人指标"), true);
 
   const sourceUrl = page.url();
