@@ -41,48 +41,79 @@ export const LOCAL_VERSION = "local";
 const UNNAMED = `${LOCAL_UNIT_ID_PREFIX}00000000`;
 
 const fromRunInput = z.strictObject({
-  run_id: z.string().min(1),
+  run_id: z.string().min(1).describe("已有查询卡片的 run_id"),
   measure: IdentSchema.optional().describe("卡片含多个局部指标时须指明要提取的指标列名"),
 });
 
 const fromViewInput = z.strictObject({
-  view_id: z.string().min(1),
+  view_id: z.string().min(1).describe("已存视图的 view_id"),
   measure: IdentSchema.optional().describe("视图含多个局部指标时须指明要提取的指标列名"),
 });
 
-const { output, params, based_on, primary_measure } = inlineMetricInput.shape;
+const { based_on } = inlineMetricInput.shape;
+const personalMetricId = IdentSchema.refine(
+  (id) => !isReservedMetricId(id),
+  "系统保留标识，请使用业务指标标识",
+);
 
 export const defineInput = z
   .strictObject({
-    metric_id: IdentSchema.refine(
-      (id) => !isReservedMetricId(id),
-      "系统保留标识，请使用业务指标标识",
-    )
+    metric_id: personalMetricId
       .optional()
-      .describe("已有个人指标 ID 表示修订，否则作为新 ID 前缀"),
+      .describe("要修订的已有个人指标 ID（仅用于发布新版本，不存在时直接报错；新建指标请省略）"),
+    id_hint: personalMetricId
+      .optional()
+      .describe("新建个人指标时的可选 ID 前缀（仅新建时使用，与 metric_id 互斥）"),
     title: z
       .string()
       .trim()
       .min(1)
       .max(200)
       .optional()
-      .describe("指标名称；steps 方式必填，aggregate / from_run / from_view 可省略以沿用原名"),
-    domain: DomainSchema.optional(),
-    primary_measure,
-    description: z.string().max(2000).optional(),
+      .describe("指标中文名称；steps 方式必填，aggregate / from_run / from_view 可省略以沿用原名"),
+    domain: DomainSchema.optional().describe("所属业务域（可选）"),
+    primary_measure: IdentSchema.optional().describe(
+      "主指标列名（steps/aggregate 多输出列时指定默认主列；from_run/from_view 不可覆写）",
+    ),
+    description: z.string().max(2000).optional().describe("指标业务口径说明（可选）"),
     based_on: based_on
       .unwrap()
       .nullable()
       .optional()
-      .describe("省略时延续已有派生血缘，null 解除派生"),
-    steps: inlineMetricInput.shape.steps.optional(),
-    output,
-    params,
-    aggregate: aggregateMetricInput.optional().describe("单源聚合简写，机械展开为标准 Hybrid 定义"),
-    from_run: fromRunInput.optional().describe("从已有运行卡片中显式提取局部指标并登记为个人指标"),
-    from_view: fromViewInput.optional().describe("从已存视图中显式提取局部指标并登记为个人指标"),
+      .describe(
+        "官方父指标 { unit_id, version? }，用于建立派生血缘；修订省略沿用原血缘，null 解除派生",
+      ),
+    steps: inlineMetricInput.shape.steps
+      .optional()
+      .describe(
+        "多步自定义公式步骤列表（与 aggregate/from_run/from_view 互斥，语法见 catalog.include_guide）",
+      ),
+    output: IdentSchema.optional().describe(
+      "最终输出步骤 ID（仅用于 steps 方式，省略默认取最后一步）",
+    ),
+    params: inlineMetricInput.shape.params.describe(
+      "指标参数定义列表（仅用于 steps 方式，语法见 catalog.include_guide）",
+    ),
+    aggregate: aggregateMetricInput
+      .optional()
+      .describe("单源聚合简写（适合单表筛选、汇总与比率计算，与 steps/from_run/from_view 互斥）"),
+    from_run: fromRunInput
+      .optional()
+      .describe(
+        "从已有查询卡片中提取局部指标并登记为个人指标（与 steps/aggregate/from_view 互斥）",
+      ),
+    from_view: fromViewInput
+      .optional()
+      .describe("从已存视图中提取局部指标并登记为个人指标（与 steps/aggregate/from_run 互斥）"),
   })
   .superRefine((val, ctx) => {
+    if (val.metric_id !== undefined && val.id_hint !== undefined) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["id_hint"],
+        message: "metric_id（修订已有指标）与 id_hint（新建指标前缀）互斥，不能同时指定",
+      });
+    }
     const sources = [
       val.steps !== undefined,
       val.aggregate !== undefined,
@@ -389,10 +420,9 @@ function compileExtracted(
 }
 
 /**
- * Compiles a definition its author names: the next version of their own metric `metric_id`, or a
- * new metric that has no id until it is registered. `nextVersion` tells the two apart. A version the
- * author may no longer read keeps its id and number and nothing else: the next one stands on its
- * own, and there is no `prev` to tell it apart from.
+ * Compiles a personal metric definition: `metric_id` strictly revises an existing personal metric
+ * of the caller (failing loudly when absent), whereas omitting `metric_id` always creates a new
+ * metric (optionally using `id_hint` as a slug prefix).
  */
 export function compileMetric(
   ctx: RequestContext,
@@ -401,12 +431,22 @@ export function compileMetric(
   extracted?: AnalysisUnit,
 ) {
   const parsed = parseDefineInput(raw);
-  const { metric_id, based_on, steps, aggregate, from_run, from_view, ...meta } = parsed;
+  const { metric_id, id_hint, based_on, steps, aggregate, from_run, from_view, ...meta } = parsed;
   if (metric_id) rejectArchivedMetric(ctx, metric_id);
-  const revision = metric_id && nextVersion(metric_id);
-  const existing = revision ? ctx.registry.resolve(metric_id) : undefined;
+  const revision = metric_id ? nextVersion(metric_id) : undefined;
+  if (metric_id && !revision) {
+    throw new KernelError([
+      diagnostic(
+        "REFERENCE_UNKNOWN",
+        "metric_id",
+        `个人指标「${metric_id}」不存在，无法修订`,
+        "metric_id 仅用于修订已有个人指标：请先调用 catalog 核对已有个人指标 ID；若要新建指标请省略 metric_id（需要自定义 ID 前缀可改传 id_hint）",
+      ),
+    ]);
+  }
+  const existing = revision ? ctx.registry.resolve(metric_id!) : undefined;
   const prev = existing?.space === "personal" && readable(ctx, existing) ? existing : undefined;
-  const id = revision ? metric_id : UNNAMED;
+  const id = revision ? metric_id! : UNNAMED;
   const version = revision || FIRST_VERSION;
 
   if (from_run || from_view) {
@@ -421,7 +461,7 @@ export function compileMetric(
       ]);
     const parent = resolveParent(ctx, { top: based_on, extracted, prev });
     const compiled = compileExtracted(ctx, extracted, { ...meta, id, version }, { prev, parent });
-    return { ...compiled, metric_id, revised: !!revision, prev, parent };
+    return { ...compiled, id_hint, revised: !!revision, prev, parent };
   }
 
   if (aggregate !== undefined) {
@@ -442,7 +482,7 @@ export function compileMetric(
       revisionEnv(ctx, { prev, parent }),
     );
     const admitted = admitMetric(ctx, compiled.unit);
-    return { ...admitted, columns: compiled.columns, metric_id, revised: !!revision, prev, parent };
+    return { ...admitted, columns: compiled.columns, id_hint, revised: !!revision, prev, parent };
   }
 
   const parent = resolveParent(ctx, { top: based_on, prev });
@@ -457,5 +497,5 @@ export function compileMetric(
     },
     { prev, parent },
   );
-  return { ...compiled, metric_id, revised: !!revision, prev, parent };
+  return { ...compiled, id_hint, revised: !!revision, prev, parent };
 }

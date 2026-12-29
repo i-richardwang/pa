@@ -16,6 +16,7 @@ import {
   own,
   regroupable,
   sameMeasureSource,
+  sameViewFilter,
   type Scalar,
   scalarLabel,
   type ScalarType,
@@ -513,15 +514,6 @@ export function drillPatch(
     group_by: activeGroupBy(payload).map((key) => (key === drill.column ? target : key)),
     filters: [...rest, pinned],
   } satisfies ViewEditPatch;
-}
-
-function sameViewFilter(a: ViewFilter, b: ViewFilter): boolean {
-  if (a.column !== b.column || a.op !== b.op) return false;
-  if ("value" in a && "value" in b) return a.value === b.value;
-  if ("values" in a && "values" in b) {
-    return a.values.length === b.values.length && a.values.every((v, i) => v === b.values[i]);
-  }
-  return true;
 }
 
 /** Keeps drill history entries whose applied filter and grouping chain still match `payload`. */

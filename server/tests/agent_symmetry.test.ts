@@ -281,7 +281,7 @@ test("the model endpoint receives exactly the MCP model tools, schemas and instr
       const request = sent.at(-1)!;
       assert.deepEqual(request.messages[0], {
         role: "system",
-        content: `${surface.instructions}\n${HOST_NOTE}`,
+        content: `${surface.instructions}\n\n${HOST_NOTE}`,
       });
       const agentTools = new Map(request.tools.map((t) => [t.function.name, t.function]));
       assert.deepEqual(
@@ -547,6 +547,7 @@ test("Web card references carry neutral structural context only", () =>
         },
       ],
       group_by: ["org_name"],
+      fixed_group_by: true,
       clock: { kind: "point", at: "2026-10" },
     });
     const { provider, requests } = scripted([() => [say("请确认按哪个维度拆分。")]]);

@@ -260,8 +260,25 @@ test("an export tells of its comparison what a query does, and notes only what i
     // Neither note belongs to a file without a comparison or a rate.
     const plain = await shownTo(service, localAdmin, { metrics: ["headcount_by_org"] });
     const { notes: fewer, ...bare } = await create(localAdmin, plain.run_id);
-    assert.doesNotMatch((fewer as string[]).join("\n"), /百分点|对比列/);
+    assert.doesNotMatch((fewer as string[]).join("\n"), /百分点|对比列|overall_row/);
     assert.equal("comparison" in bare, false);
+    const grouped = await shownTo(service, localAdmin, {
+      clock: "2026-10",
+      metrics: [
+        {
+          aggregate: {
+            title: "离职人数",
+            source: "leavers",
+            time: "during(clock - 2 month, clock)",
+            measures: { departures: { op: "count_distinct", column: "employee_id" } },
+          },
+        },
+      ],
+      group_by: ["org_name"],
+    });
+    const withOverall = await create(localAdmin, grouped.run_id);
+    assert.ok(withOverall.overall_row);
+    assert.match((withOverall.notes as string[]).join("\n"), /overall_row/);
   }));
 
 test("a file announces its headers as it writes them, and any title can name it", () =>
@@ -554,10 +571,20 @@ test("a card tool called without its card sends a model to its own tool, a card 
       const refused = await call("export_csv", { run_id: "r", widget_token });
       assert.deepEqual([refused.code, refused.disposition], ["FORBIDDEN", "retry_with_fix"]);
       assert.match(refused.message, /请调用 create_export/);
+      assert.match(refused.next_action, /create_export/);
     }
-    const other = await call("rerun_card", { run_id: "r" });
-    assert.equal(other.code, "FORBIDDEN");
-    assert.match(other.message, /仅供卡片界面使用，请勿直接调用/);
+    for (const [tool, expected] of [
+      ["rerun_card", /query.*from/],
+      ["list_dimension_values", /lookup/],
+      ["compare_baseline", /baseline/],
+      ["metric_recipe", /catalog.*inspect/],
+      ["explain_card", /explain/],
+    ] as const) {
+      const other = await call(tool, { run_id: "r" });
+      assert.deepEqual([other.code, other.disposition], ["FORBIDDEN", "retry_with_fix"]);
+      assert.match(other.message, /仅供卡片界面使用，请勿直接调用/);
+      assert.match(other.next_action, expected);
+    }
     const expired = await call("export_csv", { run_id: "r", widget_token: "a.b" });
     assert.deepEqual([expired.code, expired.disposition], ["FORBIDDEN", "stop_and_explain"]);
     assert.equal(expired.message, "这张卡片已过期，请在对话里重新查询");

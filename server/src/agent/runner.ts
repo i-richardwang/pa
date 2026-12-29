@@ -80,11 +80,17 @@ function providerTool(tool: KernelTool): ProviderTool {
   return { name: tool.name, description: tool.description, parameters };
 }
 
-const unavailableTool = (name: string) => ({
+const unavailableTool = (name: string, appTools: readonly KernelTool[]) => ({
   code: "TOOL_UNAVAILABLE",
   disposition: "stop_and_explain",
   message: `工具 ${name} 不对智能体开放`,
-  next_action: "只调用工具清单中的工具；用户要看名单时，调用 query 并传 present: {records:true}。",
+  next_action:
+    name === "inspect_records"
+      ? "实名明细不能直接进入对话；要向用户展示名单，请用 query 保留原人群条件并传 present: {records:true}。"
+      : name === "export_csv"
+        ? "export_csv 仅供卡片界面内部调用；请引导用户直接在结果卡片中导出 CSV，不要重复调用该工具。"
+        : (appTools.find((t) => t.name === name)?.alternative ??
+          "只能使用当前工具清单中已开放的工具，不要调用未开放工具；用户要看名单时在 query 中传 present: {records:true}。"),
 });
 
 /**
@@ -300,7 +306,7 @@ export class TurnRun {
       messages: [
         {
           role: "system" as const,
-          content: `${this.runtime.surface.instructions}\n${HOST_NOTE}`,
+          content: `${this.runtime.surface.instructions}\n\n${HOST_NOTE}`,
         },
         ...this.turns.flatMap((turn) => turn.messages),
         ...(closing
@@ -364,7 +370,10 @@ export class TurnRun {
     this.live.publish({ type: "tool_status", ...step, status: "running" });
     const started = performance.now();
     const { status, content, persisted, proposal_id, announce }: CallResult = !tool
-      ? { status: "failed", content: JSON.stringify(unavailableTool(name)) }
+      ? {
+          status: "failed",
+          content: JSON.stringify(unavailableTool(name, this.runtime.surface.appTools)),
+        }
       : tool.propose && tool.classifyEffect(input) !== "read"
         ? await this.propose(principal, tool.name, tool.propose, input)
         : await this.read(principal, tool, input);
@@ -453,8 +462,8 @@ export class TurnRun {
           proposal_id,
           status: applied ? "executed" : "not_applied",
           message: applied
-            ? "已写入原件。简要说明实际改动，无需再次确认。"
-            : "未写入原件，请说明原因，不要重复提交。",
+            ? "已直接写入原件，请简要说明实际改动，无需再请用户确认。"
+            : "未能写入原件，请向用户说明原因，不要重复提交。",
           ...(applied ? { result: result.result } : { reason: result.unavailable_reason }),
         }),
         announce: () => this.live.publish({ type: "proposal", proposal: result }),
@@ -468,7 +477,7 @@ export class TurnRun {
         proposal_id,
         status: "pending_user_confirmation",
         message:
-          "尚未执行，界面会显示提案和确认入口。只需概述改动和影响，不要要求用户回复确认或重复提交。",
+          "已生成待确认提案，尚未执行，界面会提供确认入口；请简要说明改动内容与影响，不要让用户文字回复确认，也不要重复提交。",
       }),
       proposal_id,
       announce: () => this.live.publish({ type: "proposal", proposal: { ...proposal, change } }),
@@ -480,12 +489,13 @@ export class TurnRun {
     if (!alone)
       return JSON.stringify({
         ok: false,
-        message: "`ask_user` 须单独调用，请先读取工具结果后再决定是否追问",
+        message:
+          "`ask_user` 不能与其他工具同时调用；请先完成当前工具查询并读取结果，再决定是否单独调用 `ask_user`。",
       });
     const parsed = parseClarification(input);
     if (!parsed.ok) return JSON.stringify(parsed);
     this.asking = parsed.clarification;
-    return "已向用户提出该问题，等待其回答。";
+    return "已向用户发出澄清问题，等待用户选择后继续。";
   }
 
   /** `messages` as they may be written to the database. */

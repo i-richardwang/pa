@@ -16,6 +16,7 @@ import {
   describeDiagnosticsFailure,
   describeKernelError,
   KernelRequestError,
+  kernelErrors,
   type DescribedKernelError,
 } from "./errors.ts";
 import type { ExecutionEnvelope } from "./execution.ts";
@@ -43,7 +44,6 @@ import { boardInput, boardWrite } from "./board_actions.ts";
 import { SUPPRESSED_MARK } from "./card_actions.ts";
 import { EXPORT_TICKET_TTL_MS, type ExportTicketStore } from "./export_tickets.ts";
 import {
-  commitWrite,
   type Plan,
   requireDigest,
   reword,
@@ -53,8 +53,40 @@ import {
   type WriteRequest,
 } from "./write_plan.ts";
 
-export const KERNEL_AGENT_INSTRUCTIONS =
-  '需要字段、口径、配方、视图、看板或某次运行的依据时用 catalog 的 inspect，写内联公式或指标定义前用 include_guide。用 lookup 核对组织及筛选值。临时探索、派生计算或单源汇总直接在 query.metrics 中用 aggregate 简写或 inline 完整 DAG，并与官方指标自由并排组合；需要跨分析复用公式或后续认证为官方指标时用 define_metric（支持直接写 steps、aggregate，或用 from_run / from_view 从已有卡片或视图显式提取局部指标），派生时在官方配方上改动并保留未改动步骤的 ID。统一用 query 求值、切片、趋势、对照与展示卡片（支持 from 已有 run_id 继续调整，省略 compare_to 继承可重放对照——业务对照、基线和指标切片，一次性 run 与 latest 不自动继承；传 null 取消对照）。需要特定图表（折线、柱状、多指标柱线组合、排行/差值条、透视矩阵）时在 presentation.plot 中指定，基于已有 run_id 换图直接用 query({ from: run_id, presentation }) 且只引用 plottable_measures 中的原始列名。query 与 explain 默认向用户展示卡片，中间核对步骤设 present=false，只展示支撑结论的卡片。已展示卡片时直接写关键结论、异常点与驱动因素，不要把卡片数据整张手抄成 Markdown 表格，仅在小规模跨卡片并排对照时用紧凑简表。仅当你能执行本地命令或脚本、须分析完整 CSV 时才用 create_export，绝不手抄大表或用截断预览外推。正文写给业务读者，指标与维度用中文名称，不写字段名、参数名或内部标识。只依据工具结果与口径作答，绝不编数，绝不对多行结果做人工心算。同比、环比用 compare_to 的 yoy、mom，前年同期传 {shift:{years:-2}}，固定对照传 {clock:"2024-11"}。同比涨幅前五传 compare_to=yoy、sort=[{column:指标列名,direction:"desc",value:"delta"}]、limit=5，百分比差值按百分点读，非百分比相对变化用 pct_change。业务对照随 save_view 保留，动态追踪用 live。其他统计交给内核。追问由什么驱动、贡献或构成时，对单时点卡片或其对比卡片用 explain，各维度独立拆解同一总量，禁止跨维度相加或称某维度解释了总变化的百分之几。<suppressed> 表示受保护而隐藏，禁止反推或将空结果当成 0。按用户意图用 save_view 保存视图（随视图保留局部指标，不自动登记个人指标），用 board 编排看板。遇到报错严格按 disposition 与 next_action 行动：disposition=ask_user 时先请用户选择，未经明确选择不得改变统计量、替换排名、取消限制或猜测指标调用。disposition=retry_with_fix 时仅在保持原问题含义的前提下按 suggestion 修正计算并继续推进；disposition=retry_later（服务繁忙或查询排队已满）时不要修改入参，稍后原样重试一次，仍失败则如实说明；disposition=stop_and_explain（权限、数据源/字段授权、实名或强匿名红线）时停止该受限部分查询并中性提示核对权限——当用户仅询问未授权组织或指标、未询问已授权范围时直接拒答，禁止调用工具或主动展示已授权组织数据“作为参考”（仅当用户同句还明确问了其他已授权子项时，才返回已授权子项并对无权部分明确拒答）。用户明确要看名单或构成记录时，用 query 保留人群条件查询对应统计量，传 present: {records:true}，多指标用 present: {records:["指标列名"]}，不按姓名或工号分组。只问统计量时不展开。按 record_actions 区分人员名单（people）、构成记录（records）与分母队列（denominator）。不可用时只说明原因，不编造名单。外部客户端请求名单时直接提供对应的 url，缺少直达地址时可用 console_url 查看汇总。';
+export const KERNEL_AGENT_INSTRUCTIONS = `你是人员分析助手，所有数字和结论必须来自 PA 工具结果与口径。
+
+## 工作流
+- 尚未读取目录或目录可能过时时，先无参调用 \`catalog\` 获取可见指标、视图、数据源、看板和业务术语；需要字段、口径、配方、视图或某次运行的依据时用 \`catalog\` 的 \`inspect\`，编写自定义公式或指标定义前先用 \`include_guide\` 查阅语法。
+- 不确定组织全名、部门层级或筛选取值时，先用 \`lookup\` 核对，再传入查询。
+- 统一用 \`query\` 做取数、切片、趋势、排名、同比/环比（\`compare_to\`）和展示卡片；基于已有视图或 \`run_id\` 续查、增减筛选或换图时，直接传 \`from\`。
+- 追问“由什么驱动、贡献或构成”时，对单时点卡片或对比卡片调用 \`explain\`。
+- \`query\` 和 \`explain\` 默认向用户展示卡片；仅作中间核对的步骤设 \`present: false\`，只把支撑结论的卡片呈现在前台。
+- 仅当你具备本地命令或脚本执行环境、且需要处理完整表格（如结果被截断）时才调用 \`create_export\`，不要用截断预览外推整体。
+
+## 指标、视图与看板
+- 临时探索或单次派生直接在 \`query.metrics\` 里使用简写或内联配方，并可与官方指标并排组合；需要跨分析复用或后续认证为官方指标时用 \`define_metric\`（基于官方指标派生时保留未改动步骤的 ID）。
+- 按用户意图用 \`save_view\` 保存视图（持续追踪选 \`live\`，定格结果选 \`snapshot\`，自定义锁定选 \`custom\`），用 \`board\` 编排看板或报告。
+
+## 数据纪律与表达
+- 面向业务读者写作：指标和维度统一用中文名称，不写字段名、参数名或内部标识。
+- 回答聚焦核心结论、关键数字和主要异常或驱动因素；结果卡已承载完整明细，除非用户明确要求用表格或清单列出全部内容，不要把多行结果逐条照抄到正文。
+- 严格依据工具结果和口径作答，绝不编数，绝不对多行结果做人工心算；跨期对比、排行和统计统一交给内核计算。
+- 百分比的差值按百分点读，非百分比的相对变化用 \`pct_change\`。
+- \`<suppressed>\` 表示受隐私保护而隐藏，禁止反推；空结果可能是权限裁剪或数据未发布所致，禁止当成 0。
+- 若返回标记 \`scope_changed: true\`，说明账号组织权限已相对原卡片变化，须按 \`scope_changed_note\` 区分覆盖人群，勿把不同权限范围的数字混读或相减。
+- \`explain\` 各维度独立拆解同一总量，禁止跨维度相加，也不要说某维度解释了总变化的百分之几。
+
+## 名单与构成记录
+- 仅在用户明确要看名单或构成记录时，在 \`query\` 中保留人群条件并传 \`present: {records:true}\`（多指标时传列名数组），绝不按姓名或工号分组；只问统计量时不展开。
+- 按 \`record_actions\` 区分人员名单（\`people\`）、构成记录（\`records\`）与分母队列（\`denominator\`）；不可用时只说明原因，不编造名单。
+- 外部客户端请求名单时直接提供 \`record_actions\` 中的 \`url\`，没有直达地址时可提供 \`console_url\` 查看汇总。
+
+## 报错与权限红线
+严格按报错返回的 \`disposition\` 与 \`next_action\` 行动：
+- \`disposition=ask_user\`：先请用户选择；未经明确选择，不得改变统计量、替换排名、取消限制或猜测指标调用。
+- \`disposition=retry_with_fix\`：在不改变原问题含义的前提下，按 \`suggestion\` 修正后继续推进。
+- \`disposition=retry_later\`：服务繁忙或排队已满，不要修改入参，稍后原样重试一次；仍失败则如实说明。
+- \`disposition=stop_and_explain\`：触发权限、授权或匿名红线时，立即停止该受限部分查询并中性提示核对权限。当用户仅询问未授权组织或指标、未询问已授权范围时直接拒答，禁止调用工具或主动展示已授权组织数据“作为参考”（仅当同句还明确问了其他已授权子项时，才返回已授权子项并对无权部分明确拒答）。`;
 
 export const CRYSTAL_CARD_URI = "ui://pa/crystal.html";
 
@@ -124,6 +156,8 @@ export interface KernelTool<I extends z.ZodObject = z.ZodObject> {
   readonly description: string;
   readonly adminOnly?: boolean;
   readonly visibility: KernelToolVisibility;
+  /** Model-facing replacement guidance when an `app` tool is miscalled directly by a model. */
+  readonly alternative?: string;
   /** Every effect some call of the tool has; `annotations` follow from them. */
   readonly effects: readonly KernelToolEffect[];
   readonly annotations: KernelToolAnnotations;
@@ -162,6 +196,9 @@ export interface KernelToolSurface {
 
 const jsonObject = z.record(z.string(), z.unknown());
 const runIdArgs = z.strictObject({ run_id: z.string().min(1) });
+const exportInput = z.strictObject({
+  run_id: z.string().min(1).describe("要导出完整聚合结果的查询 run_id"),
+});
 
 const groupingOutput = {
   group_by: z.array(z.string()),
@@ -181,27 +218,42 @@ const groupingOutput = {
 function requestedCells(
   payload: CrystalBoxPayload,
   present: z.infer<typeof queryInput>["present"],
+  scopeChanged?: "preserved" | "recomputed",
 ): RecordCell[] | undefined {
   if (typeof present !== "object") return;
   const keys = payload.columns.filter((c) => c.role === "measure").map((c) => c.key);
   const measures = present.records === true ? keys : [...new Set(present.records)];
+  const scopeNote =
+    scopeChanged === "recomputed"
+      ? " 注意：当前账号的组织权限已相对原卡片变化，该新结果已按当前最新权限重新计算。"
+      : "";
   const invalid = (message: string) =>
     new KernelRequestError(
       400,
       "VALIDATION_ERROR",
       message,
       undefined,
-      "保留原口径，使用 from 引用返回的 run_id 修正展示请求。目标不明确时先请用户选择。",
+      `保留原口径，使用 from 引用返回的 run_id 修正展示请求。目标不明确时先请用户选择。${scopeNote}`,
       { runId: payload.run_id },
     );
   if (present.records === true ? keys.length !== 1 : measures.some((key) => !keys.includes(key)))
     throw invalid(`请用 present.records 数组指定指标列，可选 ${keys.join("、")}`);
   if (!present.row && payload.rows.length === 0) return;
   const row = recordRow(payload, present.row);
-  if (row === undefined)
+  if (row === undefined) {
+    const rowSummary =
+      payload.rows.length === 0 ? "当前查询返回 0 行" : `当前结果共有 ${payload.rows.length} 行`;
+    if (present.row === "overall") {
+      throw invalid(
+        `${rowSummary}且不存在整体汇总行（overall_row），无法使用 present.row = "overall" 查看整体明细；请改用 filters、org_scope 或单时点 clock 限定到单行后再查看。`,
+      );
+    }
     throw invalid(
-      "请限定到一个人群和时点。只有明确查看整体且存在整体行时，才传入 present.row = overall。",
+      payload.overall_row
+        ? `${rowSummary}（存在整体汇总行 overall_row），无法直接定位单行明细。若用户明确要看整体名单，可用 from: "${payload.run_id}" 传 present: { records: ${JSON.stringify(present.records)}, row: "overall" }；若要看单个分组或时点，请先限定到 1 行。`
+        : `${rowSummary}（无整体汇总行 overall_row），请先用 filters、org_scope 或单时点 clock 将结果限定到 1 行后再查看明细。`,
     );
+  }
   return measures.map((measure) => ({ measure, row }));
 }
 
@@ -285,6 +337,18 @@ function modelChange(change: WriteChange): WriteChange {
   if (change.kind !== "metric.define" && change.kind !== "metric.certify") return change;
   const { sql: _, ...summary } = change;
   return summary;
+}
+
+function requiresDigestConfirmation(change: WriteChange): boolean {
+  return change.kind === "board.write" && Boolean(change.unscoped_text);
+}
+
+function unscopedBoardConfirmation(change: WriteChange) {
+  return kernelErrors.confirmationRequired(
+    "该操作将向团队共享看板写入静态文字（标题、说明或 Markdown 正文会向所有查看者原样展示，不随权限裁剪），提交前须经用户确认实际受众和正文内容。",
+    "请向用户展示 change 中的实际受众（visibility）及将公开展示的文字内容，取得用户明确同意后，原样重新调用 board 并传入 expect_digest: change.digest。",
+    modelChange(change),
+  );
 }
 
 const recipeSummary = z.strictObject({
@@ -486,14 +550,25 @@ function toolDefiner(kernel: KernelService) {
         auditTool(kernel, principal, envelope, tool.name, () =>
           attempt(envelope, async () => {
             const { dry_run, expect_digest, request } = asked(principal, input);
-            return replied(
-              dry_run
-                ? {
-                    dry_run: true,
-                    change: modelChange((await review(request, expect_digest, envelope)).change),
-                  }
-                : reply(await commitWrite(kernel, principal, envelope, request, expect_digest)),
+            if (dry_run) {
+              return replied({
+                dry_run: true,
+                change: modelChange((await review(request, expect_digest, envelope)).change),
+              });
+            }
+            const stored = await kernel.audit.audited(
+              principal,
+              envelope,
+              request.entry,
+              async () => {
+                const planned = await review(request, expect_digest, envelope);
+                if (expect_digest === undefined && requiresDigestConfirmation(planned.change)) {
+                  throw unscopedBoardConfirmation(planned.change);
+                }
+                return store(planned, kernel.work, envelope.signal);
+              },
             );
+            return replied(reply(stored));
           }),
         ),
       propose: (principal, input, envelope = {}) =>
@@ -587,6 +662,8 @@ const RATE_NOTE =
   "百分比列用小数原值，0.01 即 1%，差值 0.01 即 1 个百分点。百分比列标明 value_unit 为 percent。";
 const BLANK_COMPARISON_NOTE =
   "对比列留空表示没有可计算的结果（数值受保护、仅一侧有该分组，或参照为零、为空），不是 0。";
+const OVERALL_ROW_NOTE =
+  "CSV 仅包含分组明细行，不含整体汇总行；整体数值请直接读取返回中的 overall_row。";
 const UNSAVED_LINK = "（一次性下载链接未持久保存，如需下载请重新调用 create_export）";
 
 /** The single tool membrane over `KernelService`; transports and agents only map it. */
@@ -604,7 +681,7 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
       name: "catalog",
       title: "浏览目录",
       description:
-        "无参返回可见指标、视图、数据源和术语。inspect 按需查看详情，metrics 返回口径与作者配方，run_id 返回该次运行的口径与依据，加 measure 附该列指标的配方。两者的 controls.dimensions 列出可筛选字段，其中 groupable 表示可分组。include_guide 获取语法。",
+        "查看当前账号可见的分析目录、对象详情与公式语法。无参调用返回可见的官方视图、指标、数据源、个人指标、已存视图、看板与业务术语；传 inspect 按需查看字段、口径、配方、看板原件或某次运行的依据与可用维度（controls.dimensions）；写自定义公式或指标定义前传 include_guide: true 获取语法手册。查找具体组织、部门或筛选取值请用 lookup。",
       visibility: "model",
       inputSchema: catalogInput,
       outputSchema: z.looseObject({}),
@@ -625,7 +702,7 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
       name: "lookup",
       title: "查找组织与筛选值",
       description:
-        "在账号授权范围内查找组织、部门和合法筛选值。orgs.sources 限定共同适用的数据源，parent 只查直属下级。standalone 列出 organizations 中有分类或适用范围说明的独立项。",
+        "在当前账号授权范围内查找真实的组织名称、部门层级（department_id）以及维度字段的合法筛选取值，再传入 query 避免写错值或查空。组织和部门结果对应 query.org_scope（填 organizations 或 department_ids），维度取值结果对应 query.filters；对已有卡片查维度候选值可直接传 dimensions[].from: run_id。至少传 orgs 或 dimensions 之一；查看表结构、指标或术语请用 catalog。",
       visibility: "model",
       inputSchema: lookupInput,
       outputSchema: z.looseObject({}),
@@ -635,14 +712,22 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
           input,
           envelope,
         );
-        return { ...replied(found), matched, accessed_sources };
+        const referencedRuns = [
+          ...new Set(input.dimensions?.flatMap((d) => (d.from ? [d.from] : [])) ?? []),
+        ];
+        return {
+          ...replied(found),
+          matched,
+          accessed_sources,
+          ...(referencedRuns.length && { referencedRuns }),
+        };
       },
     }),
     defineWriteTool({
       name: "define_metric",
       title: "定义个人指标",
       description:
-        "登记或修订个人指标。支持互斥来源：Strict-Op Hybrid steps、aggregate 单源简写，或通过 from_run / from_view 从已有卡片/视图显式提取局部指标。based_on 指定官方父指标以生成派生及差异；传已有个人 metric_id 可新增版本。",
+        "新建个人指标（省略 metric_id，可选传 id_hint 指定前缀）或为已有个人指标发布新版本（传 metric_id，不存在则报错），便于跨分析复用或后续由管理员认证为官方指标。支持 4 种互斥来源：steps（多步自定义公式，编写前先调 catalog({ include_guide: true }) 查语法）、aggregate（单源简写）、from_run 或 from_view（从已有卡片/视图提取局部指标）。传 based_on 可建立基于官方指标的派生血缘并支持对比官方口径；临时单次探索直接写在 query.metrics 中即可，无需登记。",
       visibility: "model",
       writes: ["mutate"],
       inputSchema: defineInput,
@@ -654,7 +739,7 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
       name: "query",
       title: "查询数据",
       description:
-        "用 metrics 或 from 求值。用户要名单时传 present: {records:true}，多指标用 records 列名数组。metrics 每项可为具名指标 ID / { unit_id, version?, local?, as?, params?, measures? }、单源简写 { aggregate, params?, as?, measures? } 或完整 DAG { inline, params?, as?, measures? }，可自由并排混查。params 只传业务参数，group_by 统一分组，新查询省略时取最小合法粒度（通常为整体）。degenerate_terms 提示同值相除或相减。支持分组、筛选、排序、Top N、对照（from 已有 run_id 时省略 compare_to 继承可重放对照——业务对照、基线和指标切片，一次性 run 与 latest 不自动继承；传 null 取消对照），filters 默认 eq，差值为当前减参照。默认按结果自动推荐展示方式，需要特定图表（折线、柱状、柱线组合、排行/差值条、透视矩阵）时用 presentation.plot 指定，基于已有 run_id 换图传 from: run_id 与 presentation 且只引用 plottable_measures 中的原始列名。结果≤100行且≤24000字符时全量返回，否则至多预览前30行；需本地脚本处理完整CSV时用create_export。",
+        "执行数据分析查询并生成结果卡片：用 metrics 发起新查询（可自由混查官方/个人指标、单源 aggregate 简写或 inline 自定义公式），或用 from 基于已有视图 / run_id 续查、增减筛选或加对比（省略的条件自动继承，传 null 清除，增减筛选推荐用 filters: { add?, remove? }）。支持分组、筛选、排行、同比/环比、基线与群体对照（差值统一为当前减参照）。默认自动推荐展示方式；只需换图时传 from: run_id 与 presentation 即可复用已有计算、无需重算。结果默认展示卡片，中间核对传 present: false；仅在用户明确要看名单或构成记录时传 present: { records: true | [列名] }。不超过 100 行且 ≤24,000 字符时返回全量数据，超限时至多预览前 30 行（本地脚本需处理完整 CSV 时对 run_id 调 create_export）。不确定指标或字段用 catalog，不确定组织或筛选值用 lookup，追问驱动因素对 run_id 调 explain。",
       visibility: "model",
       inputSchema: queryInput,
       outputSchema: queryOutput,
@@ -668,10 +753,11 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
           envelope,
         );
         if (!result.ok) return diagnosed(result.diagnostics);
-        const records = requestedCells(result.payload, input.present);
+        const records = requestedCells(result.payload, input.present, result.scope_changed);
         const structured = formatQueryForAgent(result.payload, {
           records,
           card_presented: present,
+          scope_changed: result.scope_changed,
           baseUrl: exports?.baseUrl,
         });
         return {
@@ -690,9 +776,9 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
             name: "create_export",
             title: "生成 CSV 下载链接",
             description:
-              "为指定 run_id 的完整聚合结果签发一次性 CSV 下载链接（10 分钟内有效，下载一次即作废）。仅当你具备本地命令或脚本执行环境需落盘分析时调用；无本地执行环境时，请引导用户通过结果卡片或控制台导出。",
+              "为指定 run_id 的完整聚合结果签发一次性 CSV 下载链接（UTF-8 带 BOM，10 分钟内有效，下载一次即失效），并返回列元信息、整体汇总与读取注意事项。仅当你具备本地命令或脚本执行环境、且需要处理完整表格（如 query 结果被截断）时调用；不要把链接转发给用户，无本地环境时请引导用户通过卡片或 console_url 查看与导出。",
             visibility: "model",
-            inputSchema: runIdArgs,
+            inputSchema: exportInput,
             outputSchema: exportOutput,
             run: async (p, { run_id }, envelope) => {
               const prepared = await service.queries.prepareExport(p, run_id, envelope);
@@ -726,10 +812,15 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
                 })),
                 ...(overall_row && { overall_row: compactRow(overall_row, columns) }),
                 ...(comparison && {
-                  comparison: compactComparisonForAgent(comparison, payload.columns),
+                  comparison: compactComparisonForAgent(
+                    comparison,
+                    payload.columns,
+                    Boolean(payload.view_spec.compare_to),
+                  ),
                 }),
                 notes: [
                   ...EXPORT_NOTES,
+                  ...(overall_row ? [OVERALL_ROW_NOTE] : []),
                   ...(columns.some(isPercent) ? [RATE_NOTE] : []),
                   ...(columns.length > payload.columns.length ? [BLANK_COMPARISON_NOTE] : []),
                 ],
@@ -747,7 +838,7 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
       name: "explain",
       title: "归因拆解",
       description:
-        "单期拆解可加构成或加权偏离，对比拆解差值贡献。指定 dimensions 只算所选维度，省略时扫描分类维度。各维度独立，不能相加。top_n 仅截取代表分组，合计覆盖全量。",
+        "对已有单时点卡片或对比卡片做归因拆解：单时点拆解构成占比或相对整体的偏离，对比卡片拆解差值贡献（比率类拆为自身变化与结构变化）。不支持多时点趋势卡，需先用 query 选定单时点（要解释变化时再对该单时点加 compare_to）后再拆解。各维度独立拆解同一整体，结果不可跨维度相加。",
       visibility: "model",
       inputSchema: explainInput,
       outputSchema: explainOutput,
@@ -771,7 +862,7 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
       name: "save_view",
       title: "保存或归档视图",
       description:
-        "按 run_id 保存视图（保留局部指标与业务对照，诊断对比不随视图保存，不自动登记个人指标；需跨分析复用公式请用 define_metric 提取）。live 跟随最新数据与时钟，仅官方指标跟随口径升级，snapshot 固定三项。归档传 view_id。",
+        '将指定 run_id 的分析结果保存为可复用的已存视图，或归档已有视图（action: "archive" + view_id）。保存时会自动保留局部指标与业务对照（comparison.persists_on_save 为 true 时）；若原卡片含一次性诊断对比（persists_on_save 为 false），须经用户确认仅保存当前侧并传 drop_comparison: true，不会静默丢弃对比。不自动登记个人指标（跨分析复用请用 define_metric）。策略三选一：live（默认，跟随最新数据与时钟，全官方指标同步口径升级）、snapshot（定格当前结果）或 custom（配合 advanced_pins 显式指定）。',
       visibility: "model",
       writes: ["mutate", "destructive"],
       effectOf: archiving,
@@ -786,7 +877,7 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
             name: "board",
             title: "编排看板",
             description:
-              "创建、修订、追加、定稿或归档看板和报告。修订先用 catalog({inspect:{boards:[id]}}) 读原件。revise 传 board_id、revision，可组合 edits、replacements、order，一次提交。edits 只润色文字，沿用数据依据。每项填 tile_id、paragraph（块内从 1 起的普通段序号，paragraph_lines 列出起始行）、before（完整原段 Markdown）、after（改后单段）。replacements 每项填原 tile_id 和新 view_id 或 run_id（可带 presentation），仅换本页引用。order 按最终阅读顺序列出全部原 tile_id 各一次，网格沿用原格位，不可用项不动。创建时 layout_mode 选 grid（网格，按 width 排版）或 document（报告，按数组顺序）。preset 控制数据策略，dashboard 可动态追踪，report 只容纳固定视图。freeze_report 定稿并保留排版。add_tile 必传非空 tiles 数组，每项填 run_id 保存为视图瓦片（保留局部指标与业务对照，不自动登记个人指标），也可填 view_id 或 markdown。",
+              "创建、追加瓦片、修订、定稿或归档看板与报告（仅看板所有者可修改）。修订（revise）前先用 catalog({ inspect: { boards: [board_id] } }) 读取最新 revision、tile_id 与段落定位（paragraphs），并将同一看板的文字润色、替换视图和调序合并为一次 revise 提交。传入 run_id 添加或替换瓦片时会自动保存视图（仅支持可持久化的业务对照，不自动登记个人指标）。向团队共享看板写入静态文字（创建共享看板、追加 Markdown 或修订共享正文）须经用户确认实际受众与正文，直调时传 expect_digest 提交。",
             visibility: "model",
             writes: ["mutate", "destructive"],
             effectOf: archiving,
@@ -801,7 +892,7 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
       name: "certify_metric",
       title: "发布为官方指标",
       description:
-        "把个人指标原样盖章为不可变官方版本，不改计算方法。checks 填外部已核对的数值，多行结果须用 row_where 指明一行，时钟不接受 last_N_*。",
+        "（仅管理员）将个人指标按原计算逻辑发布为不可变的官方认证指标。须通过 checks 核对外部已确认的真实数据（或由系统自动留底最新结果；参数无默认值或最新结果为空/受保护时 checks 必填）。发布后该版本逻辑不可更改。",
       visibility: "model",
       adminOnly: true,
       writes: ["mutate"],
@@ -816,8 +907,9 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
       name: "rerun_card",
       title: "调整卡片条件",
       description:
-        "按卡片原 run_id 覆盖观察时钟、参数、指标、分组、筛选、排序、条数、组织范围或对照后重算，在当前账号权限与治理策略下重新校验并返回新卡片。",
+        "（仅供卡片界面调用，模型请用 query 传 from: run_id）按卡片原 run_id 覆盖条件重算，在当前账号权限与治理策略下重新校验并返回新卡片。",
       visibility: "app",
+      alternative: "请改用 query，传 from: 原 run_id 并附带要调整的条件。",
       inputSchema: rerunCardInput,
       outputSchema: cardOutput,
       run: async (principal, input, envelope) => {
@@ -840,8 +932,9 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
       name: "list_dimension_values",
       title: "列出筛选候选值",
       description:
-        "按卡片 run_id 及其组织范围列出一个筛选维度的候选取值，受数据源与字段授权、强匿名安全切片与最小样本量保护。",
+        "（仅供卡片界面调用，模型请用 lookup 传 dimensions[].from: run_id）按卡片 run_id 及其组织范围列出某筛选维度的合法候选值。",
       visibility: "app",
+      alternative: "请改用 lookup 的 dimensions（支持传 from: run_id）查找维度合法筛选值。",
       inputSchema: cardDimensionValuesInput,
       outputSchema: dimensionValuesSummary,
       run: async (principal, input, envelope) => {
@@ -861,8 +954,10 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
     defineTool({
       name: "compare_baseline",
       title: "对比官方指标",
-      description: "以派生结果的观察时钟与共有参数重跑其官方指标，返回并排结果与数值差异。",
+      description:
+        '（仅供卡片界面调用，模型请用 query 传 compare_to: "baseline"）以派生结果的观察时钟与共有参数对比其官方父指标。',
       visibility: "app",
+      alternative: '请改用 query，传 from: 原 run_id 与 compare_to: "baseline"。',
       inputSchema: runIdArgs,
       outputSchema: baselineSummary,
       run: async (principal, input, envelope) => {
@@ -884,8 +979,10 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
     defineTool({
       name: "metric_recipe",
       title: "查看指标配方",
-      description: "返回卡片某个指标列所属指标的作者配方，按当前账号权限重新校验。",
+      description:
+        "（仅供卡片界面调用，模型请用 catalog 的 inspect.run_id + measure）返回卡片某指标列的作者配方。",
       visibility: "app",
+      alternative: "请改用 catalog，传 inspect: { run_id, measure } 查看指标配方。",
       inputSchema: metricRecipeInput,
       outputSchema: recipeSummary,
       run: async (principal, input, envelope) => {
@@ -905,8 +1002,10 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
     defineTool({
       name: "explain_card",
       title: "拆解卡片总量",
-      description: "按可用维度拆解卡片某个指标列的总量，或对比卡片的差值，返回完整归因结果。",
+      description:
+        "（仅供卡片界面调用，模型请用 explain）按可用维度拆解卡片总量或对比差值，返回完整归因结果。",
       visibility: "app",
+      alternative: "请改用 explain 并传入同一 run_id。",
       inputSchema: explainInput.pick({ run_id: true, measure: true, dimensions: true }),
       outputSchema: attributionSummary,
       run: async (principal, input, envelope) => {
@@ -926,8 +1025,10 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
     defineTool({
       name: "export_csv",
       title: "导出 CSV",
-      description: "导出卡片的聚合结果；被最小样本量隐藏的单元格导出为“—”。",
+      description:
+        "（仅供卡片界面调用，模型需本地处理 CSV 请用 create_export）导出卡片聚合结果；受最小样本量保护的单元格导出为“—”。",
       visibility: "app",
+      alternative: "请改用 create_export 并传入同一 run_id。",
       inputSchema: runIdArgs,
       outputSchema: csvSummary,
       run: async (principal, input, envelope) => {

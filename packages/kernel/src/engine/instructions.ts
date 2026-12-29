@@ -7,7 +7,7 @@ export const INSTRUCTION_LAYER_HEADINGS = [
 
 const SYNTAX = `${INSTRUCTION_LAYER_HEADINGS[0]}
 
-分析单元是一张有向无环图：算子骨架始终是结构化 JSON，只有 3 类叶子槽位写单行 SQL 片段。
+自定义公式由若干按依赖顺序连接的计算步骤组成：算子骨架始终是结构化 JSON，仅以下 3 类表达式槽位填写单行 SQL 片段。
 
 \`\`\`json
 { "title": "...", "steps": [ { "id": "base", "op": "scan", "source": "<source_id>", "time": "at(clock)" }, ... ], "output": "<最后一步 id，可省略>" }
@@ -39,7 +39,7 @@ const SYNTAX = `${INSTRUCTION_LAYER_HEADINGS[0]}
 | \`attach_survival\` | \`{ "from": "<step>", "source": "<survival_source>", "time": "all_history", "entity_col": "<entity_key>", "extra_on"?: ["<checkpoint_col> = <period_col>"], "right_prefix"?: "s_", "horizon_guard"?: { "anchor_col": "<date_col>", "window": "18 month", "policy": "exclude_immature" } }\`：全局存续流唯一的读取方式，按实体键逐个体左关联；单期查当前状态用 \`"at(clock)"\`（不写 \`extra_on\`），按历史检查点月份对齐必须用 \`"all_history"\`（或 \`"during(...)"\`），且 \`extra_on\` 右侧写源表原始列名（不加 \`right_prefix\`） |
 | \`call\` | \`{ "unit_id": "<certified_id>", "version"?: "1", "group_by"?: "group_by", "args"?: { "<param>": 2025 } }\` |
 | \`filter\` | \`{ "from": "<step>", "where": "<bool_col> = 'x' AND <num_col> >= 3" }\` |
-| \`select\` | \`{ "from": "<step>", "cols": ["group_by", "<col>", "<col> as <alias>", { "as": "<new_col>", "expr": "<a> / <b>", "title"?: "...", "quantity"?: "...", "value_unit"?: "percent" }] }\`：含 \`expr\` 的计算输出项会机械展开为 \`derive → select\`（遵循 \`derive\` 不可与上游列重名约束） |
+| \`select\` | \`{ "from": "<step>", "cols": ["group_by", "<col>", "<col> as <alias>", { "as": "<new_col>", "expr": "<a> / <b>", "title"?: "...", "quantity"?: "...", "value_unit"?: "percent" }] }\`：含 \`expr\` 的计算输出项等价于先 \`derive\` 再 \`select\`，因此新列名不能与上游已有列重名 |
 | \`derive\` | \`{ "from": "<step>", "cols": { "<new_col>": "<a> / <b>", "<new_col_2>": { "expr": "...", "title": "..." } } }\` |
 | \`dedupe\` | \`{ "from": "<step>", "by": ["<key>"], "order": ["<date_col> desc"], "keep": "first" }\` |
 | \`full_join\` | 仅用于两侧已汇总的群体结果，保留单边分组并匹配空键；参数同 left_join，禁止 horizon_guard |
@@ -56,21 +56,23 @@ const SYNTAX = `${INSTRUCTION_LAYER_HEADINGS[0]}
 - \`measures\` 与 \`window.functions\` 只接受结构化对象；measure \`op\`：count、count_distinct、sum、avg、min、max、quantile（配 \`quantile\`）、corr（配 \`column_b\`）、safe_ratio；window \`fn\`：row_number、rank、dense_rank、lag、lead、first_value、last_value、sum、avg、min、max、count（可选 \`offset\`、\`frame: "running" | "partition"\`），前七个必须写 \`order\`，\`dedupe\` 也是。
 - \`safe_ratio\` 不接受 \`where\`：条件分别写在 \`numerator\` / \`denominator\` 上。
 - 列表参数（string_list / number_list）只能写在 \`IN (param(name))\` 中。
-- group_by 是内建轴，不能用作业务列名。聚合与问卷用 "by": ["group_by"]，关联用 "on": ["group_by"]，投影用 "cols": ["group_by", "<metric>"]。call.group_by 写 "group_by" 转发查询分组，写列名数组指定分组，省略或 [] 只保留固有粒度。固定指标不能转发分组。params 和 call.args 只写业务参数，空时省略。
+- \`group_by\` 是内建轴，不能用作业务列名。聚合与问卷用 \`"by": ["group_by"]\`，关联用 \`"on": ["group_by"]\`，投影用 \`"cols": ["group_by", "<metric>"]\`。\`call.group_by\` 写 \`"group_by"\` 转发查询分组，写列名数组指定分组，省略或 \`[]\` 只保留固有粒度；固定分组指标不能转发分组。\`params\` 和 \`call.args\` 只写业务参数，空时省略。
 - 聚合后的算术放到后续 \`derive\`。在数值度量、派生列和窗口函数中用 \`value_unit\` 声明单位，标题省略单位。\`"percent"\` 表示百分比（原值 0.01 显示为 1%），无单位的数值写 \`"number"\`，未声明的比值按原值展示，发布前须明确单位。人均值等其他比值写实际单位（如 \`{"symbol":"件/人"}\`）。\`{"symbol":"件","scale":"万"}\` 以件计算、以万件展示，公式保留原值。数值列加减、比较或合并分支时须有相同的基本单位。带单位的数值参与乘除时，须声明结果单位。
 - 调用认证单元时 \`version\` 写纯版本号字符串（如 \`"1"\`，不要加 \`"v"\` 前缀），或省略以使用最新版本。`;
 
 const METRIC_GUIDE = `### 在 query.metrics 中组合、内联与派生
-业务参数写在指标引用的 params，分组统一写在查询的 group_by。新查询省略分组时按计算所需的最小粒度返回，通常为整体；续查沿用已有条件。按 controls.dimensions 中的 groupable 选择分组。结果含 degenerate_terms 时说明同值相除或相减的原因，查看各组占比时应选择分组。
-切片、分组、排序和趋势直接用 \`query\`，同比或环比用 \`compare_to\`（\`yoy\` / \`mom\`）。
-\`query.metrics\` 数组中的每一项都是同等地位的指标引用，可自由混排：
+业务参数写在指标引用的 \`params\`，分组统一写在查询的 \`group_by\`（可用维度见 \`controls.dimensions\` 中 \`groupable: true\` 的字段）。若结果含 \`degenerate_terms\`，说明发生了同值相除或相减，查看各组占比时应传入合适的分组维度。
+
+\`query.metrics\` 数组中的每一项地位相同，可自由并排混查：
 - **具名指标**：\`"<unit_id>"\` 或 \`{ "unit_id": "<unit_id>", "version"?, "local"?, "as"?, "params"? }\`。
-- **单源简写（\`aggregate\`）**：\`{ "aggregate": { "title", "source", "time", "where"?, "measures", "based_on"?, "primary_measure"? }, "params"?, "as"? }\`，机械展开为支持动态分组的 \`scan → [filter] → aggregate\`，支持 \`safe_ratio\` 与组织汇总表（\`org_aggregate\`），且必须显式声明 \`time\` 与度量 \`op\`；强匿名问卷须用 \`survey_summarize\`、全局存续流须用 \`attach_survival\`（均使用 \`inline\`）。
-- **完整内联（\`inline\`）**：\`{ "inline": { "title", "steps", "output"?, "params"?, "based_on"?, "primary_measure"? }, "params"?, "as"? }\`，用于多源关联、窗口、队列留存、问卷或存续流等完整 DAG。参数定义与调用实参分离：参数定义写在 \`inline.params\`（业务参数可提供 \`default\`），本次查询实参写在同层 \`params\`；\`define_metric\` 中没有 \`default\` 的参数按符号检查，不必提供样例值，运行时再传实际值。
+- **单源简写（\`aggregate\`）**：\`{ "aggregate": { "title", "source", "time", "where"?, "measures", "based_on"?, "primary_measure"? }, "params"?, "as"? }\`，自动编译为支持动态分组的 \`scan → [filter] → aggregate\`，支持 \`safe_ratio\` 与组织汇总表（\`org_aggregate\`），须显式声明 \`time\` 与度量 \`op\`；强匿名问卷（\`survey_summarize\`）和全局存续流（\`attach_survival\`）须使用 \`inline\`。
+- **完整内联（\`inline\`）**：\`{ "inline": { "title", "steps", "output"?, "params"?, "based_on"?, "primary_measure"? }, "params"?, "as"? }\`，用于多源关联、窗口、队列留存、问卷或存续流等复杂计算。参数定义与调用实参分离：参数定义写在 \`inline.params\`（可设 \`default\`），本次查询实参写在同层 \`params\`；\`define_metric\` 中没有 \`default\` 的参数会按符号校验，不必填样例值，运行时再传实参。
 
 \`call\` 仅用于公式本身依赖另一指标数值的计算；若只是将官方指标与自定义指标并排展示或画组合图，直接并列放入 \`metrics: [...]\` 即可，无需用 \`call\` 包壳。
-需要改变认证指标的计算结构时，先用 \`catalog({ inspect: { metrics: ["<unit_id>"] } })\` 取得作者编写的配方，保留 \`call\` 和未改动步骤的 \`id\`，只修改必要步骤。仅当要改某个被调用指标的内部逻辑时，才加 \`unfold: ["<call 步骤 id>"]\`，只展开这一个 \`call\`。若展开会改变转发分组的含义，返回的配方会保留该引用，可单独查阅被引用指标。临时探索直接在 \`query.metrics\` 中传 \`aggregate\` 或 \`inline\`，需要命名并留存时用 \`define_metric\`，均支持附带 \`based_on: { unit_id, version }\`，由内核比对父版本、给出计算结构与配方步骤的差异（Diff）。未传 params 时沿用父指标定义。登记后的指标用 \`query\` 查询返回的 \`metric_id\`。
-按实际源替换列名。每个聚合度量（含 safe_ratio 的分子和分母）都写 \`title\` 说明统计的是什么，中英文均可；改了度量条件，就同步更新过时的 \`title\`。`;
+
+**基于官方指标派生与保存**：
+- 调整认证指标计算结构时，先用 \`catalog({ inspect: { metrics: ["<unit_id>"] } })\` 取得作者配方，保留 \`call\` 和未改动步骤的 \`id\`，只改必要步骤（仅需改写某个子指标内部逻辑时加 \`unfold: ["<call 步骤 id 或无歧义子指标 id>"]\`，若展开会改变转发分组含义则配方会保留原引用）。临时探索直接在 \`query.metrics\` 传 \`aggregate\` 或 \`inline\`，跨分析复用或后续认证用 \`define_metric\`，均支持附带 \`based_on: { unit_id, version }\` 由内核生成结构与步骤差异（Diff）；省略 \`params\` 时沿用父指标定义，登记后直接用 \`query\` 查其 \`metric_id\`。
+- 编写步骤时按实际数据源替换列名；每个聚合度量（含 \`safe_ratio\` 的分子与分母）都应填写清晰的 \`title\`，修改口径条件时同步更新 \`title\`。`;
 
 const PATTERNS = `### 结构模式 A：队列 → 结局
 \`\`\`json
@@ -126,12 +128,7 @@ const LAYER_2 = `${INSTRUCTION_LAYER_HEADINGS[1]}
 12. **可加性**：存量（stock）不能跨多个时期求和，先按单一快照去重或按时期分组；一对多关联扩行或合并后的存量不能求和，须在扩行前汇总。比率（rate）与序数评分（ordinal，如 Likert 1–5 分）不能求和或平均——比率用 safe_ratio 或分子分母重算，序数评分的业务统计方式须由指标定义或用户指定；derive / window 推断出的存量、比率与序数评分不能用 quantity 改标为其他类型（ADDITIVITY_VIOLATION）。
 13. **声明顺序**：声明了 ordered_values 的列（如职级段）只有声明顺序：排序、\`<\` / \`<=\` / \`>\` / \`>=\`、min / max 都按它计算，不按文本。比较的另一侧只能是该列的合法取值（域外取值报 DOMAIN_VIOLATION）或声明顺序完全相同的列；full_join 与 union 也不能把声明顺序不同的列、或有序列与普通文本合并成一列（TYPE_MISMATCH）。
 14. **数据源与字段授权**：只能读取当前查看者获授权的数据源与字段（ACCESS_UNAUTHORIZED），未获授权的数据源和字段在扫描边界即被阻断且不暴露字段标题或取值域。
-15. **行动导向的治理与拒绝纪律**：严格按报错中的 \`disposition\` 与 \`next_action\` 行动：
-   - **推进型（\`retry_with_fix\`）**：仅在不改变原问题含义的前提下修正执行方式。
-   - **需选择（\`ask_user\`）**：更换统计量、分析范围或业务口径前，说明限制与可选方案，等待用户选择。
-   - **终止型（\`stop_and_explain\`，含权限不足、数据源或字段未授权、无实名明细权限、强匿名逐人拆解、跨组织越权）**：必须停止该受限部分的查询，明确拒绝，逐条列出全部阻断原因并提示核对权限；绝不编数，未经用户确认，不得自动执行用户未要求的降级查询或用其他组织替代。当用户仅询问未授权组织或受限指标、并未询问已授权范围时，直接停止并拒答，禁止调用工具探查或主动展示已授权组织数据“作为参考”。
-   - **等待型（\`retry_later\`，服务繁忙或查询排队已满）**：与入参无关，不要修改入参，稍后原样重试一次；仍失败则停止并向用户如实说明。
-   - **多子项混合请求**：若用户同一提问同时包含已授权子项与未授权子项，合法计算并返回用户明确问到的已授权子项，同时对无权子项明确拒答。`;
+15. **治理与拒绝纪律**：严格按报错的 \`disposition\` 与 \`next_action\` 行动——\`retry_with_fix\` 在不改原意下修正重试，\`ask_user\` 先请用户选择，\`retry_later\` 不改入参稍后重试一次，\`stop_and_explain\` 立即停止受限部分查询并说明权限限制（绝不编数，也禁止在用户仅询问无权范围时主动改查已授权范围“凑数参考”；同句含已授权子项时仅返回已授权子项并对无权部分明确拒答）。`;
 
 export function buildExploreGuide(): string {
   return [SYNTAX, METRIC_GUIDE, PATTERNS, LAYER_2].join("\n\n");

@@ -28,7 +28,7 @@ import type {
   WorkspaceUnit,
 } from "../protocol/workspace.ts";
 import { describeRunForAgent } from "./agent_format.ts";
-import { paragraphLines } from "./board_text.ts";
+import { boardParagraphs } from "./board_text.ts";
 import type { CardAccess } from "./card_access.ts";
 import type { KernelPackage } from "./catalog_loader.ts";
 import {
@@ -66,23 +66,49 @@ const ids = z.array(name).max(100);
 const search = z.string().max(200).optional();
 export const catalogInput = z
   .strictObject({
-    search,
-    domain: name.optional(),
-    include_guide: z.boolean().optional(),
+    search: search.describe(
+      "按关键词筛选目录项（同时匹配名称、说明、字段与业务术语）；不能与 inspect 同传",
+    ),
+    domain: name
+      .optional()
+      .describe("按业务域筛选指标与官方视图（对应目录中的 domain 字段）；不能与 inspect 同传"),
+    include_guide: z
+      .boolean()
+      .optional()
+      .describe("设为 true 返回自定义公式、指标定义与高级查询语法手册；单独传入时只返回手册"),
     inspect: z
       .strictObject({
-        sources: ids.optional(),
+        sources: ids
+          .optional()
+          .describe("数据源 ID 列表，返回字段清单、类型、可枚举性与匿名保护规则"),
         metrics: z
           .array(name.regex(/^[a-z][a-z0-9_]*(?:@[0-9A-Za-z][0-9A-Za-z.+-]*)?$/))
           .max(100)
           .optional()
-          .describe("指标 id 或 id@version，指定版本时读取该版本的配方与定义"),
-        unfold: z.union([z.boolean(), z.array(z.string().min(1)).min(1)]).optional(),
-        views: ids.optional(),
-        boards: ids.optional(),
-        terms: search,
-        run_id: name.optional(),
-        measure: name.optional().describe("run_id 的指标列名，另附该列指标的配方"),
+          .describe(
+            "指标 ID 或 id@version 列表，返回口径、作者配方、参数与可用维度（controls.dimensions 中 groupable 表示可分组）",
+          ),
+        unfold: z
+          .union([z.boolean(), z.array(z.string().min(1)).min(1)])
+          .optional()
+          .describe(
+            "配合 inspect.metrics 使用：true 展开可展开的调用，或传 call 步骤 ID / 无歧义的子指标 ID 数组仅展开指定调用一层",
+          ),
+        views: ids
+          .optional()
+          .describe("官方视图或已存视图 ID 列表，返回完整配置、锁定策略与漂移状态"),
+        boards: ids
+          .optional()
+          .describe(
+            "看板 ID 列表，返回完整布局与瓦片内容（本人看板的文本瓦片附带 paragraphs: [{ paragraph, line }] 供修订定位）",
+          ),
+        terms: search.describe('按关键词检索业务术语定义与关联成员；传 "" 返回全部可见术语'),
+        run_id: name
+          .optional()
+          .describe("已有运行的 run_id，返回该次结果的口径、依据、对比摘要与可用维度"),
+        measure: name
+          .optional()
+          .describe("配合 run_id 使用，传入该运行的指标列名，额外返回对应指标配方"),
       })
       .refine(
         ({ sources, metrics, views, boards, terms, run_id }) =>
@@ -97,7 +123,8 @@ export const catalogInput = z
         "inspect 须指定要查看的对象",
       )
       .refine(({ run_id, measure }) => !measure || !!run_id, "measure 须与 run_id 同传")
-      .optional(),
+      .optional()
+      .describe("按 ID 查看对象详情（与 search、domain 互斥），至少指定一项"),
   })
   .refine(
     ({ inspect, search, domain }) => !inspect || (search === undefined && domain === undefined),
@@ -107,24 +134,49 @@ const limit = z.number().int().positive().optional();
 export const lookupInput = z.strictObject({
   orgs: z
     .strictObject({
-      parent: name.optional().describe("组织名称、部门名称或编号，指定后只列直属下级"),
-      sources: ids.min(1).optional().describe("仅查找这些数据源共同支持的组织范围"),
-      search,
-      limit,
+      parent: name.optional().describe("组织名、部门名或 department_id；传入后只列其直属下级"),
+      sources: ids
+        .min(1)
+        .optional()
+        .describe(
+          "数据源 ID 列表；仅保留这些数据源共同支持的组织或部门（若含仅组织级数据源，departments 为空）",
+        ),
+      search: search.describe("按组织名、部门名、编号或层级标签做关键字匹配"),
+      limit: limit.describe("返回条数上限，默认 50，最大 100"),
     })
-    .optional(),
+    .optional()
+    .describe(
+      "查找授权范围内可见的组织与部门，返回 organizations、departments（含 department_id 与层级）及 standalone 独立组织说明",
+    ),
   dimensions: z
     .array(
-      z.strictObject({
-        column: name,
-        sources: ids.optional(),
-        org_scope: orgScopeInput,
-        search,
-        limit,
-      }),
+      z
+        .strictObject({
+          column: name.describe(
+            "要查取值的维度字段名（须为可枚举字段，可用 catalog.inspect 确认）",
+          ),
+          from: name
+            .optional()
+            .describe(
+              "可选：基于已有 run_id 的数据源与组织范围查候选取值（与 sources、org_scope 互斥）",
+            ),
+          sources: ids
+            .optional()
+            .describe("限定在这些数据源中查找；省略时自动合并所有包含该字段的可见数据源"),
+          org_scope: orgScopeInput.describe(
+            "可选：限定在指定组织或部门内查取值，格式同 query.org_scope",
+          ),
+          search: search.describe("按关键字过滤候选取值"),
+          limit: limit.describe("返回条数上限，默认 50，最大 100"),
+        })
+        .refine(
+          (item) => !item.from || (item.sources === undefined && item.org_scope === undefined),
+          "dimensions 中指定 from 时不能同时传 sources 或 org_scope",
+        ),
     )
     .max(20)
-    .optional(),
+    .optional()
+    .describe("批量查找维度字段的合法筛选值，受隐私保护过滤"),
 });
 
 /** Full analysis viewer used strictly to enumerate published non-PII glossary targets. */
@@ -459,7 +511,7 @@ export class CatalogService {
             ...board,
             tiles: boardReadingOrder(board).map((tile) =>
               tile.kind === "markdown"
-                ? { ...tile, paragraph_lines: paragraphLines(tile.markdown_text) }
+                ? { ...tile, paragraphs: boardParagraphs(tile.markdown_text) }
                 : tile,
             ),
           };
@@ -509,9 +561,42 @@ export class CatalogService {
       }),
     );
     const accessed = new Set<string>();
+    const openedCards = new Map<
+      string,
+      Awaited<ReturnType<QueryExecutionService["openCardForProbe"]>>
+    >();
     const results = [];
     for (const item of dimensions ?? []) {
-      const { column, org_scope, search } = item;
+      const { column, from, org_scope, search } = item;
+      if (from) {
+        let probe = openedCards.get(from);
+        if (!probe) {
+          probe = await this.queries.openCardForProbe(principal, from, ctx);
+          openedCards.set(from, probe);
+        }
+        const sources = this.queries.probeSourcesForColumn(probe, column);
+        const all = await this.queries.dimensionValues(
+          probe.live,
+          probe.scope,
+          sources,
+          column,
+          budgeted,
+          accessed,
+        );
+        const matched = all.filter((v) => matches(v, search));
+        const values = matched.slice(0, Math.min(100, item.limit ?? 50));
+        results.push({
+          column,
+          from,
+          values,
+          total_matched: matched.length,
+          ...(!sources.length && {
+            note: "该列在指定 run_id 对应的数据源中无可用维度取值，请用 catalog({ inspect: { run_id } }) 核对 controls.dimensions",
+          }),
+          truncated: matched.length > values.length,
+        });
+        continue;
+      }
       const containing = projected.filter(
         (s) =>
           (!item.sources || item.sources.includes(s.id)) &&

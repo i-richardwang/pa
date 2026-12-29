@@ -229,17 +229,19 @@ test("对比差值卡片存为视图时在弹窗内展示单侧保存选项并�
   await press("存为视图");
   const dialog = harness.rtl.within(view.getByRole("dialog", { name: "存为视图" }));
   expect(dialog.getByText(/保存后无法按差值排名/)).toBeTruthy();
+  expect(dialog.getByText(/仅保留当前侧结果/)).toBeTruthy();
   await harness.rtl.act(async () => {
     harness.rtl.fireEvent.click(dialog.getByRole("radio", { name: "折线图" }));
   });
   await harness.rtl.act(async () => {
-    harness.rtl.fireEvent.click(dialog.getByRole("button", { name: "存为视图" }));
+    harness.rtl.fireEvent.click(dialog.getByRole("button", { name: "仅保存当前侧" }));
   });
-  expect(
-    (harness.called("saveArtifactFn").at(-1) as { presentation?: object }).presentation,
-  ).toEqual({
-    default_view: "chart",
-    plot: { kind: "series", layers: [{ measure: "headcount", mark: "line" }] },
+  expect(harness.called("saveArtifactFn").at(-1)).toMatchObject({
+    drop_comparison: true,
+    presentation: {
+      default_view: "chart",
+      plot: { kind: "series", layers: [{ measure: "headcount", mark: "line" }] },
+    },
   });
 
   await press("存为视图");

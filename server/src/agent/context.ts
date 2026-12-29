@@ -29,8 +29,12 @@ export const CONTEXT_LIMITS = contextLimits(128_000);
 
 /** The call that heads a session, which the host makes in the model's place. */
 export const HOST_CATALOG = "host_catalog";
-export const HOST_NOTE =
-  "用户消息末尾可能附有宿主提供的对象引用与提案状态，用来理解指代。需要查询时直接调用工具，无需预告步骤。解读结果时用名称指代卡片，避免用“如上”“如下”定位。当前是 PA 控制台，名单卡会按用户权限自动展开，无需再贴链接或提示点击。仅在用户明确要求修改时才提交写操作，同一份原件的修改尽量合并为一次 revise。用户可能已对当前原件授权直接修改。以工具返回的状态为准，只有 executed 才已写入。待确认的操作由界面提供确认入口，无需另行追问或重复提交。";
+export const HOST_NOTE = `## 当前宿主：PA 控制台
+- 会话首轮已自动加载可见目录；用户消息末尾可能附有宿主补充的对象引用、数据更新提示或本会话的提案状态，用来理解指代。
+- 需要查数时直接调用工具，不必先预告步骤；遇到会改变结论的歧义且无法靠工具自行确认时，优先调用 \`ask_user\` 请用户选择。
+- 解读结果时直接用卡片名称指代，不用“如上”“如下”定位；控制台会直接展示结果卡并按权限自动展开名单卡，无需贴 console_url 或名单链接，也无需提示点击。
+- 仅在用户明确要求修改时才调用写工具，直接提交即可（无需先传 \`dry_run\` 或 \`expect_digest\`，控制台会自动生成待确认提案）；同一份原件的多处改动尽量合并为一次 \`revise\`。
+- 写操作默认生成待确认提案；若用户已授权直接修改当前原件且变更在授权范围内，则会直接执行。始终以工具返回状态为准：只有 \`executed\` 才表示已写入；\`pending_user_confirmation\` 由界面提供确认入口，不要追问确认或重复提交。`;
 const UNFINISHED = "（该回复未完成。）";
 /** A result shorter than this is worth no more folded. */
 const FOLDABLE_TOKENS = 200;
@@ -72,10 +76,18 @@ export function recall({ id, role, content, status, messages }: StoredTurn): Tur
   return { turnId: id, messages: recalled };
 }
 
-/** The run a `query` or `explain` result names; a refusal names none. */
-function runIn(content: string): string | undefined {
-  const { run_id } = JSON.parse(content) as { run_id?: unknown };
-  return typeof run_id === "string" && run_id ? run_id : undefined;
+const FOLDED_TITLE_LIMIT = 40;
+
+/** The run (and card title, if any) a `query` or `explain` result names; a refusal names none. */
+function runIn(content: string): { runId: string; title?: string } | undefined {
+  const { run_id, title } = JSON.parse(content) as { run_id?: unknown; title?: unknown };
+  if (typeof run_id !== "string" || !run_id) return undefined;
+  const trimmed = typeof title === "string" ? title.trim() : "";
+  const short =
+    trimmed && [...trimmed].length > FOLDED_TITLE_LIMIT
+      ? `${[...trimmed].slice(0, FOLDED_TITLE_LIMIT).join("")}…`
+      : trimmed;
+  return { runId: run_id, ...(short && { title: short }) };
 }
 
 /**
@@ -85,9 +97,9 @@ function runIn(content: string): string | undefined {
 function folded(message: ProviderMessage, tool: string | undefined): ProviderMessage | undefined {
   if (message.role !== "tool" || message.tool_call_id === HOST_CATALOG) return undefined;
   if (weightOf(message.content) < FOLDABLE_TOKENS) return undefined;
-  const run_id = tool === "query" || tool === "explain" ? runIn(message.content) : undefined;
-  const content = run_id
-    ? `（较早查询结果已折叠，run_id=${run_id}；如需明细数值请重新查询或引用该 run_id）`
+  const run = tool === "query" || tool === "explain" ? runIn(message.content) : undefined;
+  const content = run
+    ? `（较早查询结果已折叠，run_id=${run.runId}${run.title ? `，标题「${run.title}」` : ""}；如需明细数值请重新查询或引用该 run_id）`
     : `（较早 ${tool ?? "工具"} 结果已折叠；如需内容请重新调用）`;
   // The model may have made up a tool name of any length.
   return weightOf(content) < FOLDABLE_TOKENS ? { ...message, content } : undefined;

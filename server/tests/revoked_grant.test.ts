@@ -202,7 +202,7 @@ test("a revision of a metric its author may no longer read tells and takes over 
     const secret = /高绩效|perf_rating|只看绩效|绩效域|top/;
     const { metric_id } = await defined(service, cleared, {
       ...filteredHeadcount("top", "perf_rating = 'A'", "高绩效在职人数"),
-      metric_id: "people",
+      id_hint: "people",
       domain: "绩效域",
       description: "只看绩效 A",
     });

@@ -1433,6 +1433,7 @@ test("让 AI 调整回传紧凑结构句柄，页眉动作逐一触发宿主能�
         },
       ],
       group_by: ["org_name"],
+      fixed_group_by: true,
       clock: { kind: "point", at: "2026-11" },
     },
   ]);

@@ -3,6 +3,7 @@ import { test } from "bun:test";
 import { InMemoryTransport } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { localAdmin } from "../src/core/auth.ts";
+import { ANSWER_HINT } from "../src/kernel/agent_format.ts";
 import { ExportTicketStore } from "../src/kernel/export_tickets.ts";
 import { createKernelMcpServer } from "../src/kernel/mcp.ts";
 import { createKernelToolSurface } from "../src/kernel/tools.ts";
@@ -73,7 +74,7 @@ test("an external MCP host gets the built-in agent's instructions, tools, schema
       // Each execution is a run and a ticket of its own; everything else a model reads is the same.
       const read = (text: string) =>
         text
-          .replace(/run_[0-9a-zA-Z_-]+/g, "run")
+          .replace(/(?:run|attr)_[0-9a-zA-Z_-]+/g, "run")
           .replace(/exports\/[\w-]+/g, "exports/ticket")
           .replace(/"expires_at":"[^"]+"/g, "expires_at");
       const both = async (name: string, args: Record<string, unknown>) => {
@@ -92,13 +93,20 @@ test("an external MCP host gets the built-in agent's instructions, tools, schema
         return outcome.structured;
       };
       const input = { metrics: ["headcount_by_org"], clock: "2026-10" };
-      await both("query", { ...input, present: true });
-      await both("query", { ...input, present: false });
+      const shown = await both("query", { ...input, present: true });
+      assert.equal(shown.answer_hint, ANSWER_HINT);
+      const silent = await both("query", { ...input, present: false });
+      assert.equal("answer_hint" in silent, false);
+      const singleRow = await both("query", {
+        ...input,
+        filters: [{ column: "org_name", op: "eq", value: "Org A" }],
+      });
+      assert.equal("answer_hint" in singleRow, false);
       const roster = { ...input, present: { records: true } };
       const query = (args: object) => request("tools/call", { name: "query", arguments: args });
       const ambiguous = await query(roster);
       assert.equal(ambiguous.isError, true);
-      assert.match(JSON.stringify(ambiguous.content), /一个人群/);
+      assert.match(JSON.stringify(ambiguous.content), /共有 2 行.*overall_row.*限定到 1 行/);
       const empty = await both("query", {
         ...roster,
         filters: [{ column: "org_name", op: "eq", value: "Org X" }],
@@ -147,6 +155,7 @@ test("an external MCP host gets the built-in agent's instructions, tools, schema
         from: grouped.run_id,
         present: { records: true, row: "overall" },
       });
+      assert.equal("answer_hint" in total, false);
       assert.deepEqual(total.record_actions, [
         { measure: "departures", kind: "records", url: `${url}&measure=departures&row=overall` },
       ]);
@@ -156,6 +165,31 @@ test("an external MCP host gets the built-in agent's instructions, tools, schema
         (columns as { key: string }[]).map(({ key }) => key),
         (compared.columns as { key: string }[]).map(({ key }) => key),
       );
+      const overallStaff = await both("query", {
+        clock: "2026-10",
+        compare_to: "mom",
+        metrics: [
+          {
+            aggregate: {
+              title: "在职人数",
+              source: "staff",
+              time: "at(clock)",
+              measures: { headcount: { op: "count_distinct", column: "employee_id" } },
+            },
+          },
+        ],
+      });
+      const explained = await both("explain", {
+        run_id: overallStaff.run_id,
+        dimensions: ["org_name"],
+      });
+      assert.equal(explained.answer_hint, ANSWER_HINT);
+      const silentExplain = await both("explain", {
+        run_id: overallStaff.run_id,
+        dimensions: ["org_name"],
+        present: false,
+      });
+      assert.equal("answer_hint" in silentExplain, false);
     } finally {
       await server.close();
     }

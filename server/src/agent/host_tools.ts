@@ -4,16 +4,17 @@ import type { ProviderTool } from "./provider.ts";
 
 const text = (max: number) => z.string().trim().min(1).max(max);
 const clarificationInput = z.strictObject({
-  question: text(500),
+  question: text(500).describe("向用户提出的问题，简明说明需要确认的歧义点"),
   options: z
     .array(
       z.strictObject({
-        label: text(40),
-        prompt: text(500).describe("用户选择该项后作为提问发出的完整句子"),
+        label: text(40).describe("选项按钮上展示的简短名称"),
+        prompt: text(500).describe("用户点选该项后，代其发出的完整提问句子"),
       }),
     )
     .min(2)
-    .max(6),
+    .max(6)
+    .describe("供用户直接点选的 2–6 个明确选项"),
 });
 
 const { $schema: _, ...parameters } = z.toJSONSchema(clarificationInput, {
@@ -28,7 +29,7 @@ const { $schema: _, ...parameters } = z.toJSONSchema(clarificationInput, {
 export const ASK_USER: ProviderTool = {
   name: "ask_user",
   description:
-    "口径、范围或时间存在会改变结论的歧义，且工具结果无法消除时，向用户提出一个问题并给出 2–6 个可直接选择的选项。须单独调用，调用后本轮结束。",
+    "当口径、分析范围或时间存在会影响结论的歧义，且无法通过查询工具自行确认时，向用户提出一个澄清问题并提供 2–6 个可点选的选项。不要用于简单确认或可直接查出的信息；必须单独调用（不能与其他工具并行），调用后本轮结束。",
   parameters,
 };
 

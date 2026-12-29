@@ -324,14 +324,17 @@ const MODEL_TURNS = {
     ([{ boards }]) => {
       const [board] = boards;
       const text = board.tiles.find((tile) => tile.kind === "markdown");
-      assert.deepEqual(text.paragraph_lines, [1, 3]);
+      assert.deepEqual(text.paragraphs, [
+        { paragraph: 1, line: 1 },
+        { paragraph: 2, line: 3 },
+      ]);
       assert.equal(text.markdown_text.trim(), [reportOriginal, reportOriginal].join("\n\n"));
       return {
         calls: [
           [
             "board",
             {
-              action: "edit_text",
+              action: "revise",
               board_id: board.id,
               revision: board.revision,
               edits: [

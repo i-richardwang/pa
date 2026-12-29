@@ -43,21 +43,18 @@ type WidgetScope = (typeof SCOPES)[number];
 const WIDGET_TOKEN_FORBIDDEN = "这张卡片已过期，请在对话里重新查询";
 
 /** The refusal of a card tool: a card is told its token ran out, a model which tool is its own. */
-function cardToolRefusal(tool: string, token: unknown): DescribedKernelError {
+function cardToolRefusal(tool: KernelTool, token: unknown): DescribedKernelError {
   if (typeof token === "string" && token.trim())
     return describeKernelError(kernelErrors.forbidden(WIDGET_TOKEN_FORBIDDEN));
   const message =
-    tool === "export_csv"
+    tool.name === "export_csv"
       ? "该工具仅供卡片界面使用；如需在对话中导出完整 CSV 文件，请调用 create_export。"
       : "该工具仅供卡片界面使用，请勿直接调用。";
   return {
     ...describeKernelError(kernelErrors.forbidden(message)),
     // Nothing the caller may not see was asked for, so the advice to check permissions is wrong.
     disposition: "retry_with_fix",
-    next_action:
-      tool === "export_csv"
-        ? "请改用 create_export 并传入同一 run_id。"
-        : "请改用 query、explain 等模型工具完成同样的分析。",
+    next_action: tool.alternative ?? "请改用 query、explain 等模型工具完成同样的分析。",
   };
 }
 
@@ -252,7 +249,7 @@ export function createKernelMcpServer(
               : {};
           const runId = typeof rest.run_id === "string" ? rest.run_id : "";
           if (!verifyWidgetToken(widgetSecret, principal.userId, runId, token, tool.name)) {
-            const error = cardToolRefusal(tool.name, token);
+            const error = cardToolRefusal(tool, token);
             return reply(
               await auditTool(kernel, principal, envelope, tool.name, async () => ({
                 ok: false,
@@ -271,7 +268,10 @@ export function createKernelMcpServer(
     server,
     "crystal",
     CRYSTAL_CARD_URI,
-    { _meta: { ui }, description: "透明口径分析结果" },
+    {
+      _meta: { ui },
+      description: "PA 透明口径分析结果卡片（展示图表、数据表、可信等级、口径与数据水位）",
+    },
     async () => ({
       contents: [
         {
@@ -280,7 +280,8 @@ export function createKernelMcpServer(
           text: await widgetHtml(join(webDir, "widget", "crystal.html")),
           _meta: {
             ui,
-            "openai/widgetDescription": "呈现分析结果、可信等级、口径与数据水位",
+            "openai/widgetDescription":
+              "展示人员分析结果图表与数据表，附带可信等级、业务口径与数据水位",
             "openai/widgetPrefersBorder": false,
             "openai/widgetCSP": { connect_domains: [], resource_domains: [] },
           },

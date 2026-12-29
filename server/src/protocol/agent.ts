@@ -165,6 +165,8 @@ export type WriteChange = ChangeBase &
         source_title: string;
         description?: string;
         visibility: BoardVisibility;
+        /** True when saving explicitly dropped a non-persistable diagnostic comparison. */
+        comparison_dropped?: true;
         /** Left out where the result decides how the view opens. */
         opens?: ViewOpening;
       } & ViewFollows)
@@ -213,6 +215,9 @@ export function writeHeadline(change: WriteChange): string {
     case "board.write": {
       const kind = boardLayout(change) === "document" ? "报告" : "看板";
       if (change.mode === "revise") {
+        if (!change.replacements?.length && !change.order && change.tiles.length) {
+          return `改写「${change.title}」的${change.tiles.length === 1 ? "" : ` ${change.tiles.length} 段`}正文`;
+        }
         const changes = [
           ...(change.tiles.length ? ["改写正文"] : []),
           ...(change.replacements?.length ? ["替换视图"] : []),

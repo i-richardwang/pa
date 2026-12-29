@@ -6,7 +6,7 @@ export const MAX_ENTITY_ID_LENGTH = 300;
 export const EntityIdSchema = z.string().trim().min(1).max(MAX_ENTITY_ID_LENGTH);
 export const EntityIdsSchema = z.array(EntityIdSchema).max(500);
 
-const OrgSelectionSchema = z.strictObject({
+export const OrgSelectionSchema = z.strictObject({
   organizations: EntityIdsSchema.optional(),
   department_ids: z
     .array(

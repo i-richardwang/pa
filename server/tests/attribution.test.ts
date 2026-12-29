@@ -13,7 +13,7 @@ import {
 import { localAdmin } from "../src/core/auth.ts";
 import { KernelRequestError } from "../src/kernel/errors.ts";
 import type { KernelService } from "../src/kernel/service.ts";
-import { formatAttributionForAgent } from "../src/kernel/agent_format.ts";
+import { ANSWER_HINT, formatAttributionForAgent } from "../src/kernel/agent_format.ts";
 import { KernelStore } from "../src/kernel/store.ts";
 import { createKernelToolSurface } from "../src/kernel/tools.ts";
 import type { Principal } from "../src/platform/principal.ts";
@@ -241,7 +241,9 @@ test("a card that cannot be explained is refused with what to do instead", () =>
     });
     assert.equal(chosen.measure.key, "levels");
     assert.equal(chosen.dimensions[0]?.status, "unconserved");
-    assert.deepEqual(formatAttributionForAgent(chosen).unconserved, chosen.dimensions);
+    const unconservedOnly = formatAttributionForAgent(chosen);
+    assert.deepEqual(unconservedOnly.unconserved, chosen.dimensions);
+    assert.equal("answer_hint" in unconservedOnly, false);
 
     const apart = await on({
       clock: "2026-11",
@@ -631,6 +633,11 @@ demoTest(
     close(move.rate_effect_total + move.mix_effect_total, change.delta!);
     assert.equal(move.denominator_title, "月均在职人数");
     const formatted = formatAttributionForAgent(change, { top_n: 1 });
+    assert.equal(formatted.answer_hint, ANSWER_HINT);
+    assert.equal(
+      "answer_hint" in formatAttributionForAgent(change, { card_presented: false, top_n: 1 }),
+      false,
+    );
     const compact = formatted.dimensions.find((d) => d.key === "gender");
     assert.ok(compact?.kind === "weighted_change");
     assert.equal(compact.slices.length, 1);
@@ -1240,7 +1247,9 @@ demoTest(
     assert.equal(ordinary.payload.rows[0]?.active_headcount?.value, 580);
     const fresh = await explain(service, localAdmin, ask);
     assert.equal(fresh.scope_changed, true);
-    assert.ok(!("scope_changed" in formatAttributionForAgent(fresh)));
+    const formatted = formatAttributionForAgent(fresh);
+    assert.equal(formatted.scope_changed, true);
+    assert.match(formatted.scope_changed_note ?? "", /组织权限已变化/);
     const level = split(fresh, "job_level_band");
     assert.ok(level.kind === "additive_structure");
     assert.equal(level.slices.find((s) => s.key === "初级")?.contribution, 273);

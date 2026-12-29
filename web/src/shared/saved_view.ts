@@ -60,7 +60,18 @@ export function defaultPinForm(payload: CrystalBoxPayload): PinForm {
   };
 }
 
-export function saveArtifactInput(runId: string, form: PinForm, presentation?: ViewPresentation) {
+export function hasDiagnosticComparison(
+  payload: Pick<CrystalBoxPayload, "comparison" | "view_spec">,
+): boolean {
+  return Boolean(payload.comparison && !payload.view_spec.compare_to);
+}
+
+export function saveArtifactInput(
+  runId: string,
+  form: PinForm,
+  presentation?: ViewPresentation,
+  options?: { dropComparison?: boolean },
+) {
   return {
     run_id: runId,
     title: form.title.trim() || undefined,
@@ -71,6 +82,7 @@ export function saveArtifactInput(runId: string, form: PinForm, presentation?: V
     clock_mode: form.clock_mode,
     ...(form.clock_mode === "relative" && { relative_clock: form.relative }),
     ...(presentation && { presentation }),
+    ...(options?.dropComparison && { drop_comparison: true as const }),
   };
 }
 

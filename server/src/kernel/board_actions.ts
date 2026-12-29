@@ -12,7 +12,7 @@ import {
   type BoardView,
   TILE_ROWS,
 } from "../protocol/boards.ts";
-import { paragraphLines, reviseParagraphs } from "./board_text.ts";
+import { boardParagraphs, reviseParagraphs } from "./board_text.ts";
 import {
   BOARD_MOVED,
   type KernelBoardService,
@@ -39,11 +39,14 @@ const widths = { full: 12, "2/3": 8, "1/2": 6, "1/3": 4, "1/4": 3 };
 const id = z.string().min(1).max(200);
 const tile = z
   .strictObject({
-    run_id: id.optional(),
-    view_id: id.optional(),
-    markdown: markdownText.optional(),
+    run_id: id.optional().describe("将某次查询保存为视图瓦片（与 view_id/markdown 互斥）"),
+    view_id: id.optional().describe("引用已有视图 ID（与 run_id/markdown 互斥）"),
+    markdown: markdownText.optional().describe("Markdown 文本瓦片（与 run_id/view_id 互斥）"),
     presentation: saveViewInput.shape.presentation,
-    width: z.enum(["full", "2/3", "1/2", "1/3", "1/4"]).optional(),
+    width: z
+      .enum(["full", "2/3", "1/2", "1/3", "1/4"])
+      .optional()
+      .describe("网格布局宽度，Markdown 默认 full，视图默认 1/2"),
   })
   .refine(
     (t) => [t.run_id, t.view_id, t.markdown].filter(Boolean).length === 1,
@@ -55,71 +58,148 @@ const tile = z
   });
 const replacement = z
   .strictObject({
-    tile_id: id,
-    view_id: id.optional(),
-    run_id: id.optional(),
+    tile_id: id.describe("要替换的原视图瓦片 tile_id"),
+    view_id: id.optional().describe("新视图 ID（与 run_id 互斥）"),
+    run_id: id.optional().describe("用新查询保存并替换（与 view_id 互斥）"),
     presentation: saveViewInput.shape.presentation,
   })
   .refine(
     (t) => !!t.view_id !== !!t.run_id && (!t.presentation || !!t.run_id),
     "替换视图须指定 view_id 或 run_id 其中一项，只有 run_id 可指定展示方式",
   );
+const BOARD_ACTIONS = ["create", "add_tile", "revise", "freeze_report", "archive"] as const;
+type BoardAction = (typeof BOARD_ACTIONS)[number];
+
+const boardFieldsShape = {
+  revision: z
+    .int()
+    .positive()
+    .optional()
+    .describe("原件当前版本号（仅 revise 必填，由 catalog.inspect.boards 获取）"),
+  replacements: z
+    .array(replacement)
+    .min(1)
+    .max(MAX_BOARD_TILES)
+    .optional()
+    .describe("仅用于 revise：替换本页可用视图瓦片，不影响其他看板"),
+  order: z
+    .array(id)
+    .min(2)
+    .max(MAX_BOARD_TILES)
+    .optional()
+    .describe(
+      "仅用于 revise：按最终阅读顺序列出全部原 tile_id 各一次（网格沿用原格位，不可用项保持原位）",
+    ),
+  edits: z
+    .array(
+      z.strictObject({
+        tile_id: id.describe("文本瓦片 tile_id"),
+        paragraph: z
+          .int()
+          .positive()
+          .optional()
+          .describe(
+            "块内从 1 起的普通段落序号（对应 catalog.inspect.boards 返回的 paragraphs[].paragraph）；当 before 在该瓦片内唯一时可省略",
+          ),
+        before: markdownText.describe("完整原段 Markdown，用于校验未改动"),
+        after: markdownText.describe("修改后的单段 Markdown"),
+      }),
+    )
+    .min(1)
+    .max(MAX_BOARD_TILES)
+    .optional()
+    .describe("仅用于 revise：润色或修订文字段落，须沿用原数据依据"),
+  board_id: id.optional().describe("目标看板 ID（除 create 外均必填，create 不可传）"),
+  title: id.trim().min(1).optional().describe("看板标题（仅 create 必填）"),
+  description: z.string().max(2000).optional().describe("看板说明（仅 create 可选）"),
+  preset: z
+    .enum(["dashboard", "report"])
+    .optional()
+    .describe(
+      '数据策略（仅 create 可选，默认 dashboard）："dashboard" 支持动态追踪，"report" 仅容纳锁定视图',
+    ),
+  layout_mode: BoardLayoutSchema.optional().describe(
+    '排版方式（仅 create 可选）："grid" 网格按 width 排版，"document" 报告按顺序流式排版',
+  ),
+  visibility: z
+    .enum(["private", "shared"])
+    .optional()
+    .describe(
+      '可见范围（仅 create 可选，默认 "private"）："shared" 共享给其他成员——视图数据按查看者权限重新计算，但标题、说明与 Markdown 正文向所有查看者原样展示、不随权限裁剪，切勿写入超出共享范围的数据',
+    ),
+  tiles: z
+    .array(tile)
+    .max(MAX_BOARD_TILES)
+    .optional()
+    .describe(
+      "瓦片列表（create 可选，add_tile 必填且非空），每项填 run_id、view_id 或 markdown 之一",
+    ),
+};
+type BoardField = keyof typeof boardFieldsShape;
+const BOARD_FIELDS = Object.keys(boardFieldsShape) as BoardField[];
+
+const BOARD_ACTION_ALLOWED: Record<BoardAction, ReadonlySet<BoardField>> = {
+  create: new Set(["title", "description", "preset", "layout_mode", "visibility", "tiles"]),
+  add_tile: new Set(["board_id", "tiles"]),
+  revise: new Set(["board_id", "revision", "edits", "replacements", "order"]),
+  freeze_report: new Set(["board_id"]),
+  archive: new Set(["board_id"]),
+};
+
 export const boardInput = z
   .strictObject({
-    action: z.enum(["create", "add_tile", "edit_text", "revise", "freeze_report", "archive"]),
-    revision: z.int().positive().optional(),
-    replacements: z.array(replacement).min(1).max(MAX_BOARD_TILES).optional(),
-    order: z.array(id).min(2).max(MAX_BOARD_TILES).optional(),
-    edits: z
-      .array(
-        z.strictObject({
-          tile_id: id,
-          paragraph: z.int().positive(),
-          before: markdownText,
-          after: markdownText,
-        }),
-      )
-      .min(1)
-      .max(MAX_BOARD_TILES)
-      .optional(),
-    board_id: id.optional(),
-    title: id.trim().min(1).optional(),
-    description: z.string().max(2000).optional(),
-    preset: z.enum(["dashboard", "report"]).optional(),
-    layout_mode: BoardLayoutSchema.optional(),
-    visibility: z.enum(["private", "shared"]).optional(),
-    tiles: z.array(tile).max(MAX_BOARD_TILES).optional(),
+    action: z
+      .enum(BOARD_ACTIONS)
+      .describe(
+        "操作类型：create 创建、add_tile 追加瓦片、revise 修订原件（改文字/换视图/调序）、freeze_report 定稿报告、archive 归档",
+      ),
+    ...boardFieldsShape,
   })
-  .refine(
-    ({
-      action,
-      revision,
-      edits,
-      replacements,
-      order,
-      tiles,
-      title,
-      description,
-      preset,
-      layout_mode,
-      visibility,
-      board_id,
-    }) => {
-      if (action !== "edit_text" && action !== "revise")
-        return !revision && !edits && !replacements && !order;
-      if (action === "edit_text" && (replacements || order)) return false;
-      return (
-        !!board_id &&
-        !!revision &&
-        !!(edits || replacements || order) &&
-        [tiles, title, description, preset, layout_mode, visibility].every((v) => v === undefined)
-      );
-    },
-    "修订须指定 board_id、revision 和修改内容，不能混入其他操作。替换视图或调整顺序请用 revise",
-  )
-  .refine((input) => input.action !== "add_tile" || !!input.tiles?.length, {
-    path: ["tiles"],
-    message: "add_tile 须指定至少一个瓦片",
+  .superRefine((input, ctx) => {
+    const allowed = BOARD_ACTION_ALLOWED[input.action];
+    for (const field of BOARD_FIELDS) {
+      if (input[field] !== undefined && !allowed.has(field)) {
+        ctx.addIssue({
+          code: "custom",
+          path: [field],
+          message:
+            field === "visibility"
+              ? "visibility 仅用于 create 创建看板；修改已有看板时沿用原可见范围，不能通过此参数更改"
+              : `action="${input.action}" 不接受 ${field} 参数`,
+        });
+      }
+    }
+    if (input.action === "create") {
+      if (!input.title) {
+        ctx.addIssue({ code: "custom", path: ["title"], message: "create 必须提供看板标题 title" });
+      }
+      return;
+    }
+    if (!input.board_id) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["board_id"],
+        message: `${input.action} 必须指定 board_id`,
+      });
+    }
+    if (input.action === "add_tile" && !input.tiles?.length) {
+      ctx.addIssue({ code: "custom", path: ["tiles"], message: "add_tile 须指定至少一个瓦片" });
+    }
+    if (input.action === "revise") {
+      if (!input.revision) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["revision"],
+          message: "revise 必须提供原件当前版本号 revision",
+        });
+      }
+      if (!input.edits && !input.replacements && !input.order) {
+        ctx.addIssue({
+          code: "custom",
+          message: "revise 至少指定 edits、replacements 或 order 之一",
+        });
+      }
+    }
   });
 
 /** A tile the board stores as it is, or the view of a run to save with it. */
@@ -264,22 +344,28 @@ async function planRevision(
     });
   }
   views.sort((a, b) => a.position - b.position);
+  const textIds = new Set(source.filter((tile) => tile.kind === "markdown").map((tile) => tile.id));
+  if (edits.some((edit) => !textIds.has(edit.tile_id)))
+    throw kernelErrors.validation("请选择当前页面中的文字内容");
   let offset = 0;
+  const revisedText = new Map<string, ReturnType<typeof reviseParagraphs>["pieces"]>();
   const paragraphs = source.flatMap((tile, i) => {
     if (tile.kind !== "markdown" || !edits.length) return [];
-    const local = edits
-      .filter((edit) => edit.tile_id === tile.id)
-      .sort((a, b) => a.paragraph - b.paragraph);
-    const shown = local.map((edit) => ({
+    const raw = edits.filter((edit) => edit.tile_id === tile.id);
+    if (!raw.length) {
+      if (document) offset += boardParagraphs(tile.markdown_text).length;
+      return [];
+    }
+    const revised = reviseParagraphs(tile, raw, document);
+    revisedText.set(tile.id, revised.pieces);
+    const shown = revised.edits.map((edit) => ({
       ...edit,
       kind: "paragraph" as const,
       position: document ? offset + edit.paragraph : i + 1,
     }));
-    if (document) offset += paragraphLines(tile.markdown_text).length;
+    if (document) offset += revised.paragraphCount;
     return shown;
   });
-  if (paragraphs.length !== edits.length)
-    throw kernelErrors.validation("请选择当前页面中的文字内容");
   const tiles: (PatchTile | (DraftTile & { id: string; layout: PatchTile["layout"] }))[] = [];
   const sequence = target.map((tile, i) => {
     const { id } = tile;
@@ -297,10 +383,7 @@ async function planRevision(
       if (next) tiles.push({ ...next.tile, id, layout });
       else tiles.push({ id, kind: "retain", layout });
     } else {
-      const local = paragraphs.filter((edit) => edit.tile_id === id);
-      const parts = local.length
-        ? reviseParagraphs(tile, local, document)
-        : [{ markdown_text: tile.markdown_text }];
+      const parts = revisedText.get(id) ?? [{ markdown_text: tile.markdown_text }];
       const text = parts[0]!.markdown_text.trim().replace(/\s+/g, " ");
       title = text.length > 44 ? `${text.slice(0, 44)}…` : text;
       for (const [index, part] of parts.entries())
@@ -311,7 +394,7 @@ async function planRevision(
   requireRoom(tiles.length);
   const { id: board_id, revision, preset, layout_mode, visibility } = board;
   const detail = {
-    mode: views.length || order ? ("revise" as const) : ("edit_text" as const),
+    mode: "revise" as const,
     board_id,
     revision,
     preset,
@@ -364,8 +447,6 @@ export function boardWrite(
     order,
     ...options
   } = boardInput.parse(raw);
-  if (action !== "create" && !board_id) throw kernelErrors.validation("须指定 board_id");
-  if (action === "create" && !title) throw kernelErrors.validation("须指定看板标题");
 
   if (action === "archive") return boards.archival(p, board_id!);
   if (action === "freeze_report") return boards.freezing(p, board_id!);
@@ -379,7 +460,11 @@ export function boardWrite(
         throw kernelErrors.forbidden("只有看板所有者可以修改该看板");
       if (board?.archived) throw kernelErrors.conflict("看板已归档，无法修改");
       if (board && revision) {
-        if (board.revision !== revision) throw kernelErrors.conflict(BOARD_MOVED);
+        if (board.revision !== revision)
+          throw kernelErrors.conflict(
+            BOARD_MOVED,
+            "看板已更新，请重新调用 catalog({ inspect: { boards: [board_id] } }) 读取最新 revision 和正文后再提交修订。",
+          );
         return planRevision(kernel, p, boards, board, { edits, replacements, order }, budgeted);
       }
       const target = board ?? {

@@ -1,5 +1,6 @@
 import {
   agentScope,
+  ATTRIBUTION_SCOPE_CHANGED,
   attributionBadge,
   compactNumber,
   consoleRunUrl,
@@ -29,6 +30,7 @@ import type {
 } from "@pa/kernel";
 
 import type { RecordCell } from "../protocol/agent.ts";
+import { replayedComparison } from "./query.ts";
 
 /** Rows a model reads whole; a longer result it reads the first `PREVIEW_ROW_LIMIT` of. */
 const INLINE_ROW_LIMIT = 100;
@@ -39,10 +41,17 @@ const PREVIEW_ROW_LIMIT = 30;
  */
 const INLINE_CHAR_BUDGET = 24_000;
 const EMPTY_RESULT_GUIDANCE =
-  "请用 lookup 核对筛选值和组织全名。空结果可能由组织权限裁剪造成，禁止报为 0。";
+  "请用 lookup 核对筛选值与组织名称；空结果也可能由组织权限裁剪造成，禁止报为 0。";
 /** A one-sided group is not proof of a new or dissolved one, and its change is in no delta. */
 const COMPARISON_GAPS_GUIDANCE =
   "差值未覆盖全部分组，逐项相加不等于整体变化。仅一侧出现的分组可能是新增或撤销，也可能因样本量保护或组织权限而未输出，须核实后再下结论。";
+/** Placed next to multi-row / attribution data so external hosts with diluted instructions still see it. */
+export const ANSWER_HINT =
+  "直接给出核心结论、关键数字和主要异常或驱动因素；除非用户明确要求用表格或清单列出全部内容，不要把结果照抄成表格或逐条复述。";
+const QUERY_SCOPE_CHANGED_RECOMPUTED_NOTE =
+  "当前账号的组织权限已相对原卡片变化，本次续查已按当前最新权限重新计算，覆盖人群与原卡片不同，勿直接与原卡片数字混读或相减。";
+const QUERY_SCOPE_CHANGED_PRESERVED_NOTE =
+  "当前账号的组织权限已相对原卡片扩大；本次打开或换图仍沿用原卡片记录的组织范围，未按最新权限重算。如需按当前最新权限重新计算，请用 query 传 from 与 org_scope: null（或调整筛选、分组等条件）。";
 const SUPPRESSED_SENTINEL = "<suppressed>";
 
 export function compactRow(
@@ -106,7 +115,11 @@ const COMPARISON_SUMMARY = [
 ] as const satisfies readonly (keyof QueryComparison)[];
 
 /** What was compared and what it left out; the differences themselves are columns of the rows. */
-export function compactComparisonForAgent(comparison: QueryComparison, columns: OutputColumn[]) {
+export function compactComparisonForAgent(
+  comparison: QueryComparison,
+  columns: OutputColumn[],
+  persisted = false,
+) {
   const { diffs, overall_delta, reference_row_count } = comparison;
   const gaps = comparisonGaps(comparison);
   const missingGroups =
@@ -122,6 +135,8 @@ export function compactComparisonForAgent(comparison: QueryComparison, columns: 
   ) as Pick<QueryComparison, (typeof COMPARISON_SUMMARY)[number]>;
   return {
     ...summary,
+    replays_on_edit: Boolean(persisted || replayedComparison(comparison)),
+    persists_on_save: persisted,
     ...(!reference_row_count && {
       empty_reference_note: `对照侧返回 0 行，${EMPTY_RESULT_GUIDANCE}`,
     }),
@@ -160,10 +175,10 @@ function inlineRows(
     ? `结果超过 ${INLINE_ROW_LIMIT} 行`
     : "表格过宽，全部内容超出单次返回的字符上限";
   const order = view_spec.sort?.length
-    ? "预览行按所请求的排序排列。"
-    : "预览行按内核默认顺序排列，并非按指标从高到低，要看排名请用 sort 配合 limit。";
+    ? "预览行按所请求的排序返回。"
+    : "预览行按默认顺序返回，并非按指标从高到低；要看排名请用 sort 配合 limit。";
   const rest = baseUrl
-    ? "用户能看到结果卡时，可直接在卡片内浏览、搜索或导出完整 CSV，无需复述链接；具备本地命令或脚本执行环境且须处理完整表格时，用 create_export 传入 run_id 获取一次性 CSV 下载链接；无卡片界面时，把 console_url 交给用户查看与下载。"
+    ? "需要本地脚本处理全表时，用 create_export 传入 run_id 获取一次性 CSV；用户查看全表可直接使用结果卡片或通过 console_url 打开。"
     : "";
   const shown = preview.length
     ? `${reason}，仅返回前 ${preview.length} 行，共 ${total_rows} 行。${order}禁止用预览行推算整体或自行加总，`
@@ -205,7 +220,13 @@ export function describeRunForAgent(payload: CrystalBoxPayload) {
     reading,
     run_facts,
     ...(diffs && { diffs: compactChanges(diffs) }),
-    ...(comparison && { comparison: compactComparisonForAgent(comparison, columns) }),
+    ...(comparison && {
+      comparison: compactComparisonForAgent(
+        comparison,
+        columns,
+        Boolean(payload.view_spec.compare_to),
+      ),
+    }),
   };
 }
 
@@ -220,12 +241,15 @@ export function formatQueryForAgent(
   extras: {
     card_presented?: boolean;
     records?: RecordCell[];
+    /** Indicates a prior-run follow-up where the viewer's live org grant differs from the recorded run. */
+    scope_changed?: "preserved" | "recomputed";
     /** The console's own address, where the whole result opens; left out, no link is given. */
     baseUrl?: string;
   } = {},
 ) {
   const { columns, meta } = payload;
   const { records } = extras;
+  const card_presented = extras.card_presented ?? true;
   const console_url = extras.baseUrl && consoleRunUrl(extras.baseUrl, payload.run_id);
   const record_actions = columns
     .filter((c) => c.role === "measure")
@@ -240,6 +264,7 @@ export function formatQueryForAgent(
     });
   const table = projectResultTable(payload);
   const read = table.rows.map((row) => compactRow(row, table.columns));
+  const inline = inlineRows(payload, read, extras.baseUrl);
   const { capabilities, verdict } = resolvePresentation(payload);
   const presentation =
     verdict.status === "ok"
@@ -264,14 +289,22 @@ export function formatQueryForAgent(
     columns: table.columns,
     plottable_measures: capabilities.plottable_measures,
     presentation,
-    ...inlineRows(payload, read, extras.baseUrl),
+    ...inline,
     ...(table.overall_row && { overall_row: compactRow(table.overall_row, table.columns) }),
     meta: {
       suppressed_cell_count: meta.suppressed_cell_count,
     },
     ...(console_url && { console_url }),
     record_actions,
-    card_presented: extras.card_presented ?? true,
+    card_presented,
+    ...(extras.scope_changed && {
+      scope_changed: true as const,
+      scope_changed_note:
+        extras.scope_changed === "preserved"
+          ? QUERY_SCOPE_CHANGED_PRESERVED_NOTE
+          : QUERY_SCOPE_CHANGED_RECOMPUTED_NOTE,
+    }),
+    ...(card_presented && !records && inline.returned_rows > 1 && { answer_hint: ANSWER_HINT }),
     ...(!table.rows.length && {
       empty_result_note: emptyResultNote(payload),
     }),
@@ -328,7 +361,7 @@ export function formatAttributionForAgent(
     current_total,
     reference_total,
     delta,
-    scope_changed: _,
+    scope_changed,
     ...head
   } = payload;
   const left = (status: "unconserved" | "protected" | "skipped") => {
@@ -374,9 +407,15 @@ export function formatAttributionForAgent(
     unconserved: left("unconserved"),
     protected: left("protected"),
     skipped: left("skipped"),
+    ...(scope_changed && {
+      scope_changed: true as const,
+      scope_changed_note: ATTRIBUTION_SCOPE_CHANGED,
+    }),
     note: ORTHOGONAL_DIMENSIONS_NOTE,
-    next_action:
-      "调用 explain 时把 base_run_id 传给 run_id，把 measure.key 传给 measure，从 available_dimensions 选择维度键传给 dimensions。无法加总时可用 query 的 from 和 group_by 查看原卡分组。受保护结果禁止反推。",
+    next_action: scope_changed
+      ? "当前账号的组织权限已相对原卡片变化；本归因仍基于原卡片当时的组织范围。如需按当前最新权限重新计算主卡，请用 query 传 from: base_run_id 与 org_scope: null（或重新发起新查询），勿将新结果与本归因数字混读；仅查看原范围其他维度时仍可调 explain 传 run_id=base_run_id。"
+      : "如需拆解当前指标的其他维度，调 explain 传 run_id=base_run_id、measure=measure.key、dimensions（取自 available_dimensions）；切换其他指标请从 measures[] 选 key（先省略 dimensions 或看 also_for）。若维度落入 unconserved（无法加总），可改用 query({ from: base_run_id, group_by }) 查看分组明细；protected 维度受隐私保护，禁止反推。",
     card_presented,
+    ...(card_presented && explained.length > 0 && { answer_hint: ANSWER_HINT }),
   };
 }

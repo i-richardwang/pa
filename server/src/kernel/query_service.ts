@@ -253,6 +253,10 @@ interface QueryLimits {
   maxResultRows: number;
 }
 
+function sameOrgClauses(a: readonly OrgClause[], b: readonly OrgClause[]): boolean {
+  return clausesWithin(a, b) && clausesWithin(b, a);
+}
+
 export class QueryExecutionService {
   private readonly store: KernelStore;
   private readonly contexts: RequestContexts;
@@ -369,10 +373,25 @@ export class QueryExecutionService {
       if (payload.rows.length > max_rows) {
         return rejected([resultTooLarge(open.checked.output.node.id, max_rows)], baseAudit);
       }
+      const scopeChanged =
+        !clausesWithin(open.checked.viewer.org_clauses, open.run.viewer.org_clauses) ||
+        Boolean(
+          open.reference &&
+            !clausesWithin(
+              open.reference.checked.viewer.org_clauses,
+              open.reference.run.viewer.org_clauses,
+            ),
+        );
       if (intent.presentation === undefined) {
         this.lease(principal, run.id);
         return {
-          value: { ok: true, payload, comparison: payload.comparison, ...described(payload) },
+          value: {
+            ok: true,
+            payload,
+            comparison: payload.comparison,
+            ...(scopeChanged && { scope_changed: "preserved" as const }),
+            ...described(payload),
+          },
           audit: { ...baseAudit, run_id: payload.run_id },
         };
       }
@@ -384,7 +403,13 @@ export class QueryExecutionService {
         }
         this.lease(principal, run.id);
         return {
-          value: { ok: true, payload, comparison: payload.comparison, ...described(payload) },
+          value: {
+            ok: true,
+            payload,
+            comparison: payload.comparison,
+            ...(scopeChanged && { scope_changed: "preserved" as const }),
+            ...described(payload),
+          },
           audit: { ...baseAudit, run_id: payload.run_id },
         };
       }
@@ -397,7 +422,13 @@ export class QueryExecutionService {
         { explicit: true, reusableCardId: intent.prior.id },
       );
       return {
-        value: { ok: true, payload: next, comparison: next.comparison, ...described(next) },
+        value: {
+          ok: true,
+          payload: next,
+          comparison: next.comparison,
+          ...(scopeChanged && { scope_changed: "preserved" as const }),
+          ...described(next),
+        },
         audit: { ...baseAudit, run_id: next.run_id },
       };
     }
@@ -449,7 +480,7 @@ export class QueryExecutionService {
     const authoring = () => {
       const { org_scope, compare_to } = intent.input;
       this.authored(ctx, org_scope);
-      if (compare_to && typeof compare_to === "object" && "org_scope" in compare_to)
+      if (compare_to && typeof compare_to === "object" && compare_to.org_scope !== undefined)
         this.authored(ctx, compare_to.org_scope);
     };
     const { runtime, served, refused } = this.runtime(principal, envelope, resolve, authoring);
@@ -469,22 +500,75 @@ export class QueryExecutionService {
         run_id: compared.run_id,
       };
       this.audit.recording(envelope, computedAudit);
+      const scopeChanged = this.priorRunScopeDrifted(
+        principal,
+        source,
+        intent.input,
+        compared,
+        inheritedCompareTo,
+      );
       const payload = this.applyPresentation(
         principal,
         compared,
         result.payload.run_id,
         comparisonId,
         intent.presentation !== undefined ? intent.presentation : result.presentation,
-        { explicit: intent.presentation !== undefined, reusableCardId: compared.run_id },
+        {
+          explicit: intent.presentation !== undefined,
+          reusableCardId: compared.run_id,
+          scopeChanged,
+        },
       );
       return {
-        value: { ok: true, payload, comparison: payload.comparison, ...described(payload) },
+        value: {
+          ok: true,
+          payload,
+          comparison: payload.comparison,
+          ...(scopeChanged && { scope_changed: "recomputed" as const }),
+          ...described(payload),
+        },
         audit: { ...computedAudit, run_id: payload.run_id },
       };
     } catch (error) {
       if (error instanceof KernelError) return rejected(error.diagnostics, refused());
       throw error;
     }
+  }
+
+  /**
+   * Checks whether either side of a prior-run follow-up silently recomputed under a different
+   * effective org scope. An explicit main `org_scope` confirms main (and peers that inherit it),
+   * never an independent reference slice whose own `org_scope` drifted.
+   */
+  private priorRunScopeDrifted(
+    principal: Principal,
+    source: Extract<QueryIntent, { kind: "evaluate_analysis" }>["source"],
+    input: ParsedQuery,
+    payload: CrystalBoxPayload,
+    inheritedCompareTo: ParsedQuery["compare_to"],
+  ): boolean {
+    if (source.kind !== "prior_run") return false;
+    const mainDrifted =
+      input.org_scope === undefined &&
+      !sameOrgClauses(
+        source.run.viewer.org_clauses,
+        orgClauses(principal.orgScope, payload.view_spec.org_scope),
+      );
+    if (mainDrifted) return true;
+    const priorRefId = source.run.comparison?.reference_run_id;
+    const nextRefId = payload.comparison?.reference_run_id;
+    if (input.compare_to !== undefined || !priorRefId || !nextRefId) return false;
+    const replayed = source.run.view_spec.compare_to ?? inheritedCompareTo;
+    const independentRefScope =
+      typeof replayed === "object" &&
+      replayed !== null &&
+      "org_scope" in replayed &&
+      replayed.org_scope !== undefined;
+    if (input.org_scope !== undefined && !independentRefScope) return false;
+    return !sameOrgClauses(
+      this.store.getRun(principal, priorRefId).viewer.org_clauses,
+      this.store.getRun(principal, nextRefId).viewer.org_clauses,
+    );
   }
 
   /**
@@ -626,13 +710,17 @@ export class QueryExecutionService {
     baseRunId: string,
     comparisonId: string | undefined,
     presentation: ViewPresentation | undefined,
-    { explicit, reusableCardId }: { explicit: boolean; reusableCardId: string },
+    {
+      explicit,
+      reusableCardId,
+      scopeChanged,
+    }: { explicit: boolean; reusableCardId: string; scopeChanged?: boolean },
   ): CrystalBoxPayload {
     if (explicit && presentation !== undefined) {
       const { capabilities, verdict } = resolvePresentation(payload, presentation);
       if (verdict.status === "invalid") {
         this.lease(principal, reusableCardId);
-        throw kernelErrors.presentation(verdict, capabilities, reusableCardId);
+        throw kernelErrors.presentation(verdict, capabilities, reusableCardId, scopeChanged);
       }
     }
     const normalized = normalizePresentation(presentation);
@@ -1357,6 +1445,37 @@ export class QueryExecutionService {
     });
   }
 
+  /** Opens a card once and pins dimension probing to its recorded org scope after live admission. */
+  async openCardForProbe(principal: Principal, run_id: string, live?: RequestContext) {
+    const opened = await this.cards.open(principal, run_id, { live });
+    // Admission has proved the live grant covers the recorded scope; stay bound to the card's population.
+    const scopedLive: RequestContext = {
+      ...opened.live,
+      analysisFor: (view) => ({
+        ...opened.live.analysisFor(view),
+        org_clauses: opened.run.viewer.org_clauses,
+      }),
+    };
+    return {
+      live: scopedLive,
+      composed: opened.composed,
+      scope: { org_scope: opened.run.view_spec.org_scope, replay: true as const },
+    };
+  }
+
+  /** Resolves the governed sources for probing `column` on an already-opened card probe. */
+  probeSourcesForColumn(
+    probe: Awaited<ReturnType<QueryExecutionService["openCardForProbe"]>>,
+    column: string,
+  ) {
+    return filterSourceIds(
+      probe.composed.parts.map((p) => p.checked),
+      visibleSources(probe.live),
+      probe.composed.columns,
+      column,
+    );
+  }
+
   /** Candidate values of `column` for a card, under the organization scope the card ran in. */
   async listCardDimensionValues(
     principal: Principal,
@@ -1369,20 +1488,9 @@ export class QueryExecutionService {
     };
     return this.audit.audited(principal, envelope, entry, async () => {
       const { run_id, column } = cardDimensionValuesInput.parse(unwrapJsonInput(rawInput, "input"));
-      const { run, live, composed } = await this.cards.open(principal, run_id);
-      const sources = filterSourceIds(
-        composed.parts.map((p) => p.checked),
-        visibleSources(live),
-        composed.columns,
-        column,
-      );
-      return this.probed(
-        live,
-        { org_scope: run.view_spec.org_scope, replay: true },
-        sources,
-        column,
-        envelope,
-      );
+      const probe = await this.openCardForProbe(principal, run_id);
+      const sources = this.probeSourcesForColumn(probe, column);
+      return this.probed(probe.live, probe.scope, sources, column, envelope);
     });
   }
 
@@ -1575,8 +1683,7 @@ export class QueryExecutionService {
         const effective = (scope: ViewSpec["org_scope"] | null) =>
           orgClauses(principal.orgScope, scope ?? undefined);
         const check = (side: KernelRunRecord, after: OrgClause[]) => {
-          const before = side.viewer.org_clauses;
-          if (!clausesWithin(after, before) || !clausesWithin(before, after))
+          if (!sameOrgClauses(after, side.viewer.org_clauses))
             throw kernelErrors.conflict(ATTRIBUTION_SCOPE_CHANGED);
         };
         const scope = effective(
