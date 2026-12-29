@@ -1214,13 +1214,23 @@ test("outermost actions own audit rows across certification, card open, board fr
       run_id: crossCompare.payload.run_id,
       title: "跨源对比保存",
       visibility: "private",
+      drop_comparison: true,
     });
     const saveDry = await saveTool.execute(
       admin,
-      { run_id: crossCompare.payload.run_id, title: "跨源预演", dry_run: true },
+      {
+        run_id: crossCompare.payload.run_id,
+        title: "跨源预演",
+        drop_comparison: true,
+        dry_run: true,
+      },
       { channel: "mcp" },
     );
     assert.equal(saveDry.ok, true);
+    assert.equal(
+      (saveDry.structured.change as { comparison_dropped?: true })?.comparison_dropped,
+      true,
+    );
     const boardDry = await boardTool.execute(
       admin,
       {
@@ -1231,7 +1241,8 @@ test("outermost actions own audit rows across certification, card open, board fr
       },
       { channel: "mcp" },
     );
-    assert.equal(boardDry.ok, true);
+    assert.equal(boardDry.ok, false);
+    assert.equal(boardDry.error.disposition, "ask_user");
     assert.deepEqual(auditRowsSince(since), [
       {
         action: "artifact_save",
@@ -1249,8 +1260,8 @@ test("outermost actions own audit rows across certification, card open, board fr
       },
       {
         action: "tool.board",
-        outcome: "ok",
-        error_code: null,
+        outcome: "error",
+        error_code: "PARAM_INVALID",
         proposal_id: null,
         accessed_sources: ["leavers", "staff"],
       },

@@ -103,17 +103,34 @@ export function unfold(
   registry: UnitResolver,
   onlyCalls?: readonly string[],
 ): AnalysisUnit {
-  for (const id of onlyCalls ?? [])
-    if (!unit.nodes.some((n) => n.id === id && n.op === "call"))
+  const resolved = onlyCalls?.map((target) => {
+    const byId = unit.nodes.find((n) => n.op === "call" && n.id === target);
+    if (byId) return byId.id;
+    const byUnit = unit.nodes.filter((n) => n.op === "call" && n.unit_id === target);
+    if (byUnit.length === 1) return byUnit[0]!.id;
+    if (byUnit.length > 1)
       throw new KernelError([
         diagnostic(
-          "REFERENCE_UNKNOWN",
-          id,
-          `「${unit.title}」没有名为「${id}」的 call 步骤`,
-          `可展开的步骤：${unit.nodes.flatMap((n) => (n.op === "call" ? [n.id] : [])).join("、") || "（无）"}`,
+          "PARAM_INVALID",
+          target,
+          `「${unit.title}」多次调用了「${target}」，请改用具体 call 步骤 ID 区分`,
+          `可展开的步骤：${byUnit.map((n) => n.id).join("、")}`,
         ),
       ]);
-  const opened = onlyCalls && new Set(onlyCalls);
+    throw new KernelError([
+      diagnostic(
+        "REFERENCE_UNKNOWN",
+        target,
+        `「${unit.title}」没有名为「${target}」的 call 步骤或子指标`,
+        `可展开的步骤：${
+          unit.nodes
+            .flatMap((n) => (n.op === "call" ? [`${n.id}（${n.unit_id}）`] : []))
+            .join("、") || "（无）"
+        }`,
+      ),
+    ]);
+  });
+  const opened = resolved && new Set(resolved);
   return parseUnit({ ...unit, nodes: expandCalls(unit, registry, opened).map((e) => e.node) });
 }
 

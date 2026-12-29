@@ -163,7 +163,9 @@ export const WRITE_CONTROLS = {
   expect_digest: z
     .string()
     .optional()
-    .describe("安全校验：填入 dry_run 返回的 digest，状态变化时拒绝执行"),
+    .describe(
+      "安全校验：填入预演（dry_run）或确认拦截（CONFIRMATION_REQUIRED）返回的 change.digest，状态变化时拒绝执行",
+    ),
 };
 export type WriteControls = { dry_run?: boolean; expect_digest?: string };
 

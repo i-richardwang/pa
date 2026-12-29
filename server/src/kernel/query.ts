@@ -1,6 +1,7 @@
 import {
   type AlignedComparison,
   type AnalysisUnit,
+  applyViewFilterPatch,
   type BusinessComparison,
   ordersComparison,
   clockRangeLabel,
@@ -328,8 +329,8 @@ function argumentsOf(
 
 function businessComparison(input: Query["compare_to"]): BusinessComparison | null | undefined {
   if (input === undefined || input === null || input === "yoy" || input === "mom") return input;
-  if (typeof input === "string" || ("metrics" in input && input.metrics)) return null;
-  if ("shift" in input) return input;
+  if (typeof input === "string" || input.metrics) return null;
+  if (input.shift !== undefined) return { shift: input.shift };
   if (input.clock === undefined && !input.filters && input.org_scope === undefined)
     invalid("对照请指定 clock、filters 或 org_scope，取消对照请传 compare_to: null");
   const clock = input.clock === undefined ? undefined : resolveFixedClock(input.clock);
@@ -339,6 +340,53 @@ function businessComparison(input: Query["compare_to"]): BusinessComparison | nu
     ...(input.filters && { filters: input.filters.map(parseFilter) }),
     ...(input.org_scope !== undefined && { org_scope: input.org_scope }),
   };
+}
+
+function resolveFilters(
+  input: Query["filters"],
+  source?: ComposedView,
+): QueryFramePatch["filters"] {
+  if (input === undefined || input === null) return input;
+  if (Array.isArray(input)) return input.map(parseFilter);
+  if (!source)
+    throw new KernelError([
+      diagnostic(
+        "PARAM_INVALID",
+        "filters",
+        "增量筛选（{ add, remove }）仅用于基于 from 的续查",
+        "新查询请直接传筛选条件数组，续查时请同时传入 from",
+      ),
+    ]);
+  const patched = applyViewFilterPatch(source.view_spec.filters ?? [], {
+    remove: input.remove,
+    add: input.add?.map(parseFilter),
+  });
+  if (!patched.ok) {
+    if (patched.kind === "missing_remove") {
+      const available = patched.existing_columns.length
+        ? `当前已有筛选列：${patched.existing_columns.join("、")}`
+        : "原查询当前没有筛选条件";
+      throw new KernelError([
+        diagnostic(
+          "PARAM_INVALID",
+          "filters",
+          `filters.remove 中的列「${patched.missing.join("、")}」不在原查询的筛选条件中（${available}）`,
+          patched.existing_columns.length
+            ? `请从已有筛选列（${patched.existing_columns.join("、")}）中核对列名，或省略 remove 直接用 add 追加新条件`
+            : "原查询没有筛选条件，无需传 remove，直接传 filters 数组或 { add } 即可",
+        ),
+      ]);
+    }
+    throw new KernelError([
+      diagnostic(
+        "PARAM_INVALID",
+        "filters",
+        `「${patched.column}」的筛选条件互相冲突，无法同时满足`,
+        `若要替换「${patched.column}」的条件，请同时传 remove: ["${patched.column}"] 与 add，或直接传完整筛选数组`,
+      ),
+    ]);
+  }
+  return patched.filters;
 }
 
 /** The view a query asks for: `base` under the query's edits, before anything composes it. */
@@ -352,7 +400,18 @@ function queryView(
   const compare_to = businessComparison(input.compare_to);
   const clearRank =
     compare_to === null && input.sort === undefined && base?.sort?.some(ordersComparison);
-  const sort = clearRank ? [] : typeof input.sort === "string" ? [input.sort] : input.sort;
+  const rawSort = clearRank ? null : input.sort;
+  const sort =
+    rawSort === undefined || rawSort === null
+      ? rawSort
+      : (typeof rawSort === "string" ? [rawSort] : rawSort).map((s) =>
+          typeof s === "string"
+            ? {
+                column: s.replace(/^[+-]/, ""),
+                direction: s.startsWith("-") ? ("desc" as const) : ("asc" as const),
+              }
+            : s,
+        );
   const parsed = parseQueryClock(input.clock ?? base?.clock ?? "latest");
   const previous = base && frameOfView(base);
   const edited = metricRefs(ctx, input, source);
@@ -369,17 +428,13 @@ function queryView(
     throw new KernelError([
       diagnostic("REFERENCE_UNKNOWN", "", "官方指标不存在", "请从当前工作区选择官方指标"),
     ]);
-  const group_by = input.group_by ?? edited.group_by;
+  const group_by = input.group_by === undefined ? edited.group_by : input.group_by;
   const frame = transformFrame(previous, {
     metrics,
     args: refs && argumentsOf(refs, source, options),
     group_by,
-    filters: input.filters?.map(parseFilter),
-    sort: sort?.map((s) =>
-      typeof s === "string"
-        ? { column: s.replace(/^[+-]/, ""), direction: s.startsWith("-") ? "desc" : "asc" }
-        : s,
-    ),
+    filters: resolveFilters(input.filters, source),
+    sort,
     compare_to,
     limit: clearRank && input.limit === undefined ? null : input.limit,
     org_scope: input.org_scope,
@@ -486,7 +541,12 @@ export function baselineView(ctx: RequestContext, view: ViewSpec): ViewSpec {
   );
 }
 
-export type QueryResult = CardResult & { comparison?: QueryComparison; context?: CardHostContext };
+export type QueryResult = CardResult & {
+  comparison?: QueryComparison;
+  context?: CardHostContext;
+  /** Set on a prior-run follow-up when live org grant differs from the recorded run. */
+  scope_changed?: "preserved" | "recomputed";
+};
 
 /** The `compare_to` that compares an edited card the way `comparison` compared its source. */
 export function replayedComparison(
@@ -723,8 +783,9 @@ export async function evaluateQuery(
   } else if (typeof kind === "string") {
     reference = await runtime.reference(kind);
   } else {
-    if ("shift" in kind) invalid("无效的时间偏移");
-    const peer = prepareQuery(queryCtx, { ...kind, limit: null, compare_to: null }, target);
+    if (kind.shift !== undefined) invalid("无效的时间偏移");
+    const { shift: _, ...slice } = kind;
+    const peer = prepareQuery(queryCtx, { ...slice, limit: null, compare_to: null }, target);
     reference = await ran(
       runtime,
       peer.ctx,

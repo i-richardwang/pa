@@ -16,6 +16,7 @@ import {
   describeDiagnosticsFailure,
   describeKernelError,
   KernelRequestError,
+  kernelErrors,
   type DescribedKernelError,
 } from "./errors.ts";
 import type { ExecutionEnvelope } from "./execution.ts";
@@ -43,7 +44,6 @@ import { boardInput, boardWrite } from "./board_actions.ts";
 import { SUPPRESSED_MARK } from "./card_actions.ts";
 import { EXPORT_TICKET_TTL_MS, type ExportTicketStore } from "./export_tickets.ts";
 import {
-  commitWrite,
   type Plan,
   requireDigest,
   reword,
@@ -58,20 +58,22 @@ export const KERNEL_AGENT_INSTRUCTIONS = `你是人员分析助手，所有数�
 ## 工作流
 - 尚未读取目录或目录可能过时时，先无参调用 \`catalog\` 获取可见指标、视图、数据源、看板和业务术语；需要字段、口径、配方、视图或某次运行的依据时用 \`catalog\` 的 \`inspect\`，编写自定义公式或指标定义前先用 \`include_guide\` 查阅语法。
 - 不确定组织全名、部门层级或筛选取值时，先用 \`lookup\` 核对，再传入查询。
-- 统一用 \`query\` 做取数、切片、趋势、排名、同比/环比（\`compare_to\`）和展示卡片；在同一结果上继续筛选、换图或加对比时，直接传 \`from: run_id\` 续查。
+- 统一用 \`query\` 做取数、切片、趋势、排名、同比/环比（\`compare_to\`）和展示卡片；基于已有视图或 \`run_id\` 续查、增减筛选或换图时，直接传 \`from\`。
 - 追问“由什么驱动、贡献或构成”时，对单时点卡片或对比卡片调用 \`explain\`。
 - \`query\` 和 \`explain\` 默认向用户展示卡片；仅作中间核对的步骤设 \`present: false\`，只把支撑结论的卡片呈现在前台。
-- 仅当你具备本地命令或脚本执行环境、且需要处理完整 CSV 时才调用 \`create_export\`，不要手抄大表，也不要用截断预览外推整体。
+- 仅当你具备本地命令或脚本执行环境、且需要处理完整表格（如结果被截断）时才调用 \`create_export\`，不要用截断预览外推整体。
 
 ## 指标、视图与看板
 - 临时探索或单次派生直接在 \`query.metrics\` 里使用简写或内联配方，并可与官方指标并排组合；需要跨分析复用或后续认证为官方指标时用 \`define_metric\`（基于官方指标派生时保留未改动步骤的 ID）。
-- 按用户意图用 \`save_view\` 保存视图（持续追踪选 \`live\`，定格结果选 \`snapshot\`），用 \`board\` 编排看板或报告。
+- 按用户意图用 \`save_view\` 保存视图（持续追踪选 \`live\`，定格结果选 \`snapshot\`，自定义锁定选 \`custom\`），用 \`board\` 编排看板或报告。
 
 ## 数据纪律与表达
 - 面向业务读者写作：指标和维度统一用中文名称，不写字段名、参数名或内部标识。
+- 回答聚焦核心结论、关键数字和主要异常或驱动因素；结果卡已承载完整明细，除非用户明确要求用表格或清单列出全部内容，不要把多行结果逐条照抄到正文。
 - 严格依据工具结果和口径作答，绝不编数，绝不对多行结果做人工心算；跨期对比、排行和统计统一交给内核计算。
 - 百分比的差值按百分点读，非百分比的相对变化用 \`pct_change\`。
 - \`<suppressed>\` 表示受隐私保护而隐藏，禁止反推；空结果可能是权限裁剪或数据未发布所致，禁止当成 0。
+- 若返回标记 \`scope_changed: true\`，说明账号组织权限已相对原卡片变化，须按 \`scope_changed_note\` 区分覆盖人群，勿把不同权限范围的数字混读或相减。
 - \`explain\` 各维度独立拆解同一总量，禁止跨维度相加，也不要说某维度解释了总变化的百分之几。
 
 ## 名单与构成记录
@@ -154,6 +156,8 @@ export interface KernelTool<I extends z.ZodObject = z.ZodObject> {
   readonly description: string;
   readonly adminOnly?: boolean;
   readonly visibility: KernelToolVisibility;
+  /** Model-facing replacement guidance when an `app` tool is miscalled directly by a model. */
+  readonly alternative?: string;
   /** Every effect some call of the tool has; `annotations` follow from them. */
   readonly effects: readonly KernelToolEffect[];
   readonly annotations: KernelToolAnnotations;
@@ -214,27 +218,42 @@ const groupingOutput = {
 function requestedCells(
   payload: CrystalBoxPayload,
   present: z.infer<typeof queryInput>["present"],
+  scopeChanged?: "preserved" | "recomputed",
 ): RecordCell[] | undefined {
   if (typeof present !== "object") return;
   const keys = payload.columns.filter((c) => c.role === "measure").map((c) => c.key);
   const measures = present.records === true ? keys : [...new Set(present.records)];
+  const scopeNote =
+    scopeChanged === "recomputed"
+      ? " 注意：当前账号的组织权限已相对原卡片变化，该新结果已按当前最新权限重新计算。"
+      : "";
   const invalid = (message: string) =>
     new KernelRequestError(
       400,
       "VALIDATION_ERROR",
       message,
       undefined,
-      "保留原口径，使用 from 引用返回的 run_id 修正展示请求。目标不明确时先请用户选择。",
+      `保留原口径，使用 from 引用返回的 run_id 修正展示请求。目标不明确时先请用户选择。${scopeNote}`,
       { runId: payload.run_id },
     );
   if (present.records === true ? keys.length !== 1 : measures.some((key) => !keys.includes(key)))
     throw invalid(`请用 present.records 数组指定指标列，可选 ${keys.join("、")}`);
   if (!present.row && payload.rows.length === 0) return;
   const row = recordRow(payload, present.row);
-  if (row === undefined)
+  if (row === undefined) {
+    const rowSummary =
+      payload.rows.length === 0 ? "当前查询返回 0 行" : `当前结果共有 ${payload.rows.length} 行`;
+    if (present.row === "overall") {
+      throw invalid(
+        `${rowSummary}且不存在整体汇总行（overall_row），无法使用 present.row = "overall" 查看整体明细；请改用 filters、org_scope 或单时点 clock 限定到单行后再查看。`,
+      );
+    }
     throw invalid(
-      "请限定到一个人群和时点。只有明确查看整体且存在整体行时，才传入 present.row = overall。",
+      payload.overall_row
+        ? `${rowSummary}（存在整体汇总行 overall_row），无法直接定位单行明细。若用户明确要看整体名单，可用 from: "${payload.run_id}" 传 present: { records: ${JSON.stringify(present.records)}, row: "overall" }；若要看单个分组或时点，请先限定到 1 行。`
+        : `${rowSummary}（无整体汇总行 overall_row），请先用 filters、org_scope 或单时点 clock 将结果限定到 1 行后再查看明细。`,
     );
+  }
   return measures.map((measure) => ({ measure, row }));
 }
 
@@ -318,6 +337,18 @@ function modelChange(change: WriteChange): WriteChange {
   if (change.kind !== "metric.define" && change.kind !== "metric.certify") return change;
   const { sql: _, ...summary } = change;
   return summary;
+}
+
+function requiresDigestConfirmation(change: WriteChange): boolean {
+  return change.kind === "board.write" && Boolean(change.unscoped_text);
+}
+
+function unscopedBoardConfirmation(change: WriteChange) {
+  return kernelErrors.confirmationRequired(
+    "该操作将向团队共享看板写入静态文字（标题、说明或 Markdown 正文会向所有查看者原样展示，不随权限裁剪），提交前须经用户确认实际受众和正文内容。",
+    "请向用户展示 change 中的实际受众（visibility）及将公开展示的文字内容，取得用户明确同意后，原样重新调用 board 并传入 expect_digest: change.digest。",
+    modelChange(change),
+  );
 }
 
 const recipeSummary = z.strictObject({
@@ -519,14 +550,25 @@ function toolDefiner(kernel: KernelService) {
         auditTool(kernel, principal, envelope, tool.name, () =>
           attempt(envelope, async () => {
             const { dry_run, expect_digest, request } = asked(principal, input);
-            return replied(
-              dry_run
-                ? {
-                    dry_run: true,
-                    change: modelChange((await review(request, expect_digest, envelope)).change),
-                  }
-                : reply(await commitWrite(kernel, principal, envelope, request, expect_digest)),
+            if (dry_run) {
+              return replied({
+                dry_run: true,
+                change: modelChange((await review(request, expect_digest, envelope)).change),
+              });
+            }
+            const stored = await kernel.audit.audited(
+              principal,
+              envelope,
+              request.entry,
+              async () => {
+                const planned = await review(request, expect_digest, envelope);
+                if (expect_digest === undefined && requiresDigestConfirmation(planned.change)) {
+                  throw unscopedBoardConfirmation(planned.change);
+                }
+                return store(planned, kernel.work, envelope.signal);
+              },
             );
+            return replied(reply(stored));
           }),
         ),
       propose: (principal, input, envelope = {}) =>
@@ -660,7 +702,7 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
       name: "lookup",
       title: "查找组织与筛选值",
       description:
-        "在当前账号授权范围内查找真实的组织名称、部门层级（department_id）以及维度字段的合法筛选取值，再传入 query 避免写错值或查空。组织和部门结果对应 query.org_scope（填 organizations 或 department_ids），维度取值结果对应 query.filters。至少传 orgs 或 dimensions 之一；查看表结构、指标或术语请用 catalog。",
+        "在当前账号授权范围内查找真实的组织名称、部门层级（department_id）以及维度字段的合法筛选取值，再传入 query 避免写错值或查空。组织和部门结果对应 query.org_scope（填 organizations 或 department_ids），维度取值结果对应 query.filters；对已有卡片查维度候选值可直接传 dimensions[].from: run_id。至少传 orgs 或 dimensions 之一；查看表结构、指标或术语请用 catalog。",
       visibility: "model",
       inputSchema: lookupInput,
       outputSchema: z.looseObject({}),
@@ -670,14 +712,22 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
           input,
           envelope,
         );
-        return { ...replied(found), matched, accessed_sources };
+        const referencedRuns = [
+          ...new Set(input.dimensions?.flatMap((d) => (d.from ? [d.from] : [])) ?? []),
+        ];
+        return {
+          ...replied(found),
+          matched,
+          accessed_sources,
+          ...(referencedRuns.length && { referencedRuns }),
+        };
       },
     }),
     defineWriteTool({
       name: "define_metric",
       title: "定义个人指标",
       description:
-        "登记新的个人指标或为已有个人指标发布新版本，便于跨分析复用或后续由管理员认证为官方指标。支持 4 种互斥来源：steps（多步自定义公式，编写前先调 catalog({ include_guide: true }) 查语法）、aggregate（单源简写）、from_run 或 from_view（从已有卡片/视图提取局部指标）。传 based_on 可建立基于官方指标的派生血缘并支持对比官方口径；临时单次探索直接写在 query.metrics 中即可，无需登记。",
+        "新建个人指标（省略 metric_id，可选传 id_hint 指定前缀）或为已有个人指标发布新版本（传 metric_id，不存在则报错），便于跨分析复用或后续由管理员认证为官方指标。支持 4 种互斥来源：steps（多步自定义公式，编写前先调 catalog({ include_guide: true }) 查语法）、aggregate（单源简写）、from_run 或 from_view（从已有卡片/视图提取局部指标）。传 based_on 可建立基于官方指标的派生血缘并支持对比官方口径；临时单次探索直接写在 query.metrics 中即可，无需登记。",
       visibility: "model",
       writes: ["mutate"],
       inputSchema: defineInput,
@@ -689,7 +739,7 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
       name: "query",
       title: "查询数据",
       description:
-        "执行数据分析查询并生成结果卡片：用 metrics 发起新查询（可自由混查官方/个人指标、单源 aggregate 简写或 inline 自定义公式），或用 from 基于已有视图 / run_id 续查、换图、加筛选或做对比。支持分组、筛选、排行、同比/环比、基线与群体对照（差值统一为当前减参照）。默认自动推荐展示方式；只需换图时传 from: run_id 与 presentation 即可复用已有计算、无需重算。结果默认展示卡片，中间核对传 present: false；仅在用户明确要看名单或构成记录时传 present: { records: true | [列名] }。不超过 100 行且 ≤24,000 字符时返回全量数据，超限时至多预览前 30 行（本地脚本需处理完整 CSV 时对 run_id 调 create_export）。不确定指标或字段用 catalog，不确定组织或筛选值用 lookup，追问驱动因素对 run_id 调 explain。",
+        "执行数据分析查询并生成结果卡片：用 metrics 发起新查询（可自由混查官方/个人指标、单源 aggregate 简写或 inline 自定义公式），或用 from 基于已有视图 / run_id 续查、增减筛选或加对比（省略的条件自动继承，传 null 清除，增减筛选推荐用 filters: { add?, remove? }）。支持分组、筛选、排行、同比/环比、基线与群体对照（差值统一为当前减参照）。默认自动推荐展示方式；只需换图时传 from: run_id 与 presentation 即可复用已有计算、无需重算。结果默认展示卡片，中间核对传 present: false；仅在用户明确要看名单或构成记录时传 present: { records: true | [列名] }。不超过 100 行且 ≤24,000 字符时返回全量数据，超限时至多预览前 30 行（本地脚本需处理完整 CSV 时对 run_id 调 create_export）。不确定指标或字段用 catalog，不确定组织或筛选值用 lookup，追问驱动因素对 run_id 调 explain。",
       visibility: "model",
       inputSchema: queryInput,
       outputSchema: queryOutput,
@@ -703,10 +753,11 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
           envelope,
         );
         if (!result.ok) return diagnosed(result.diagnostics);
-        const records = requestedCells(result.payload, input.present);
+        const records = requestedCells(result.payload, input.present, result.scope_changed);
         const structured = formatQueryForAgent(result.payload, {
           records,
           card_presented: present,
+          scope_changed: result.scope_changed,
           baseUrl: exports?.baseUrl,
         });
         return {
@@ -761,7 +812,11 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
                 })),
                 ...(overall_row && { overall_row: compactRow(overall_row, columns) }),
                 ...(comparison && {
-                  comparison: compactComparisonForAgent(comparison, payload.columns),
+                  comparison: compactComparisonForAgent(
+                    comparison,
+                    payload.columns,
+                    Boolean(payload.view_spec.compare_to),
+                  ),
                 }),
                 notes: [
                   ...EXPORT_NOTES,
@@ -807,7 +862,7 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
       name: "save_view",
       title: "保存或归档视图",
       description:
-        '将指定 run_id 的分析结果保存为可复用的已存视图，或归档已有视图（action: "archive" + view_id）。保存时会自动保留局部指标与业务对照（同比/环比/时间偏移及不含 metrics 的切片），不自动登记个人指标（需跨分析复用公式请用 define_metric），也不会保存一次性诊断对比。默认 intent 为 live（跟随最新数据与时钟，整张视图全部使用官方指标时同步口径升级），需定格当前结果选 snapshot。',
+        '将指定 run_id 的分析结果保存为可复用的已存视图，或归档已有视图（action: "archive" + view_id）。保存时会自动保留局部指标与业务对照（comparison.persists_on_save 为 true 时）；若原卡片含一次性诊断对比（persists_on_save 为 false），须经用户确认仅保存当前侧并传 drop_comparison: true，不会静默丢弃对比。不自动登记个人指标（跨分析复用请用 define_metric）。策略三选一：live（默认，跟随最新数据与时钟，全官方指标同步口径升级）、snapshot（定格当前结果）或 custom（配合 advanced_pins 显式指定）。',
       visibility: "model",
       writes: ["mutate", "destructive"],
       effectOf: archiving,
@@ -822,7 +877,7 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
             name: "board",
             title: "编排看板",
             description:
-              "创建、追加瓦片、修订、定稿或归档看板与报告（仅看板所有者可修改）。修订（revise / edit_text）前先用 catalog({ inspect: { boards: [board_id] } }) 读取最新 revision、tile_id 与正文段落起始行（paragraph_lines），并将同一看板的文字润色、替换视图和调序合并为一次 revise 提交。传入 run_id 添加或替换瓦片时会自动保存视图（保留局部指标与业务对照，不自动登记个人指标）。",
+              "创建、追加瓦片、修订、定稿或归档看板与报告（仅看板所有者可修改）。修订（revise）前先用 catalog({ inspect: { boards: [board_id] } }) 读取最新 revision、tile_id 与段落定位（paragraphs），并将同一看板的文字润色、替换视图和调序合并为一次 revise 提交。传入 run_id 添加或替换瓦片时会自动保存视图（仅支持可持久化的业务对照，不自动登记个人指标）。向团队共享看板写入静态文字（创建共享看板、追加 Markdown 或修订共享正文）须经用户确认实际受众与正文，直调时传 expect_digest 提交。",
             visibility: "model",
             writes: ["mutate", "destructive"],
             effectOf: archiving,
@@ -854,6 +909,7 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
       description:
         "（仅供卡片界面调用，模型请用 query 传 from: run_id）按卡片原 run_id 覆盖条件重算，在当前账号权限与治理策略下重新校验并返回新卡片。",
       visibility: "app",
+      alternative: "请改用 query，传 from: 原 run_id 并附带要调整的条件。",
       inputSchema: rerunCardInput,
       outputSchema: cardOutput,
       run: async (principal, input, envelope) => {
@@ -876,8 +932,9 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
       name: "list_dimension_values",
       title: "列出筛选候选值",
       description:
-        "（仅供卡片界面调用，模型请用 lookup）按卡片 run_id 及其组织范围列出某筛选维度的合法候选值。",
+        "（仅供卡片界面调用，模型请用 lookup 传 dimensions[].from: run_id）按卡片 run_id 及其组织范围列出某筛选维度的合法候选值。",
       visibility: "app",
+      alternative: "请改用 lookup 的 dimensions（支持传 from: run_id）查找维度合法筛选值。",
       inputSchema: cardDimensionValuesInput,
       outputSchema: dimensionValuesSummary,
       run: async (principal, input, envelope) => {
@@ -900,6 +957,7 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
       description:
         '（仅供卡片界面调用，模型请用 query 传 compare_to: "baseline"）以派生结果的观察时钟与共有参数对比其官方父指标。',
       visibility: "app",
+      alternative: '请改用 query，传 from: 原 run_id 与 compare_to: "baseline"。',
       inputSchema: runIdArgs,
       outputSchema: baselineSummary,
       run: async (principal, input, envelope) => {
@@ -924,6 +982,7 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
       description:
         "（仅供卡片界面调用，模型请用 catalog 的 inspect.run_id + measure）返回卡片某指标列的作者配方。",
       visibility: "app",
+      alternative: "请改用 catalog，传 inspect: { run_id, measure } 查看指标配方。",
       inputSchema: metricRecipeInput,
       outputSchema: recipeSummary,
       run: async (principal, input, envelope) => {
@@ -946,6 +1005,7 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
       description:
         "（仅供卡片界面调用，模型请用 explain）按可用维度拆解卡片总量或对比差值，返回完整归因结果。",
       visibility: "app",
+      alternative: "请改用 explain 并传入同一 run_id。",
       inputSchema: explainInput.pick({ run_id: true, measure: true, dimensions: true }),
       outputSchema: attributionSummary,
       run: async (principal, input, envelope) => {
@@ -968,6 +1028,7 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
       description:
         "（仅供卡片界面调用，模型需本地处理 CSV 请用 create_export）导出卡片聚合结果；受最小样本量保护的单元格导出为“—”。",
       visibility: "app",
+      alternative: "请改用 create_export 并传入同一 run_id。",
       inputSchema: runIdArgs,
       outputSchema: csvSummary,
       run: async (principal, input, envelope) => {

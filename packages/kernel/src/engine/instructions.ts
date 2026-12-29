@@ -56,7 +56,7 @@ const SYNTAX = `${INSTRUCTION_LAYER_HEADINGS[0]}
 - \`measures\` 与 \`window.functions\` 只接受结构化对象；measure \`op\`：count、count_distinct、sum、avg、min、max、quantile（配 \`quantile\`）、corr（配 \`column_b\`）、safe_ratio；window \`fn\`：row_number、rank、dense_rank、lag、lead、first_value、last_value、sum、avg、min、max、count（可选 \`offset\`、\`frame: "running" | "partition"\`），前七个必须写 \`order\`，\`dedupe\` 也是。
 - \`safe_ratio\` 不接受 \`where\`：条件分别写在 \`numerator\` / \`denominator\` 上。
 - 列表参数（string_list / number_list）只能写在 \`IN (param(name))\` 中。
-- group_by 是内建轴，不能用作业务列名。聚合与问卷用 "by": ["group_by"]，关联用 "on": ["group_by"]，投影用 "cols": ["group_by", "<metric>"]。call.group_by 写 "group_by" 转发查询分组，写列名数组指定分组，省略或 [] 只保留固有粒度。固定指标不能转发分组。params 和 call.args 只写业务参数，空时省略。
+- \`group_by\` 是内建轴，不能用作业务列名。聚合与问卷用 \`"by": ["group_by"]\`，关联用 \`"on": ["group_by"]\`，投影用 \`"cols": ["group_by", "<metric>"]\`。\`call.group_by\` 写 \`"group_by"\` 转发查询分组，写列名数组指定分组，省略或 \`[]\` 只保留固有粒度；固定分组指标不能转发分组。\`params\` 和 \`call.args\` 只写业务参数，空时省略。
 - 聚合后的算术放到后续 \`derive\`。在数值度量、派生列和窗口函数中用 \`value_unit\` 声明单位，标题省略单位。\`"percent"\` 表示百分比（原值 0.01 显示为 1%），无单位的数值写 \`"number"\`，未声明的比值按原值展示，发布前须明确单位。人均值等其他比值写实际单位（如 \`{"symbol":"件/人"}\`）。\`{"symbol":"件","scale":"万"}\` 以件计算、以万件展示，公式保留原值。数值列加减、比较或合并分支时须有相同的基本单位。带单位的数值参与乘除时，须声明结果单位。
 - 调用认证单元时 \`version\` 写纯版本号字符串（如 \`"1"\`，不要加 \`"v"\` 前缀），或省略以使用最新版本。`;
 
@@ -71,7 +71,7 @@ const METRIC_GUIDE = `### 在 query.metrics 中组合、内联与派生
 \`call\` 仅用于公式本身依赖另一指标数值的计算；若只是将官方指标与自定义指标并排展示或画组合图，直接并列放入 \`metrics: [...]\` 即可，无需用 \`call\` 包壳。
 
 **基于官方指标派生与保存**：
-- 调整认证指标计算结构时，先用 \`catalog({ inspect: { metrics: ["<unit_id>"] } })\` 取得作者配方，保留 \`call\` 和未改动步骤的 \`id\`，只改必要步骤（仅需改写某个子指标内部逻辑时加 \`unfold: ["<call 步骤 id>"]\`，若展开会改变转发分组含义则配方会保留原引用）。临时探索直接在 \`query.metrics\` 传 \`aggregate\` 或 \`inline\`，跨分析复用或后续认证用 \`define_metric\`，均支持附带 \`based_on: { unit_id, version }\` 由内核生成结构与步骤差异（Diff）；省略 \`params\` 时沿用父指标定义，登记后直接用 \`query\` 查其 \`metric_id\`。
+- 调整认证指标计算结构时，先用 \`catalog({ inspect: { metrics: ["<unit_id>"] } })\` 取得作者配方，保留 \`call\` 和未改动步骤的 \`id\`，只改必要步骤（仅需改写某个子指标内部逻辑时加 \`unfold: ["<call 步骤 id 或无歧义子指标 id>"]\`，若展开会改变转发分组含义则配方会保留原引用）。临时探索直接在 \`query.metrics\` 传 \`aggregate\` 或 \`inline\`，跨分析复用或后续认证用 \`define_metric\`，均支持附带 \`based_on: { unit_id, version }\` 由内核生成结构与步骤差异（Diff）；省略 \`params\` 时沿用父指标定义，登记后直接用 \`query\` 查其 \`metric_id\`。
 - 编写步骤时按实际数据源替换列名；每个聚合度量（含 \`safe_ratio\` 的分子与分母）都应填写清晰的 \`title\`，修改口径条件时同步更新 \`title\`。`;
 
 const PATTERNS = `### 结构模式 A：队列 → 结局

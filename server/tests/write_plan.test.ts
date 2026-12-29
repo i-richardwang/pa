@@ -481,7 +481,10 @@ test("a saved view tells how it follows its data, down to each lock when they di
       undefined,
       undefined,
     ]);
-    const mixed = { intent: "live", advanced_pins: { vintage_mode: "pinned" } };
+    const mixed = {
+      intent: "custom",
+      advanced_pins: { logic_mode: "follow", vintage_mode: "pinned", clock_mode: "relative" },
+    };
     const [kind, ...modes] = await follows(mixed);
     assert.equal(kind, "custom");
     const saved = await run("save_view", { run_id, ...mixed });
@@ -872,7 +875,7 @@ test("a rewrite is confirmed against the exact occurrence and revision shown to 
     });
     const tile_id = board.tiles[0]!.id;
     const input = {
-      action: "edit_text",
+      action: "revise",
       board_id: board.id,
       revision: board.revision,
       edits: [{ tile_id, paragraph: 2, before, after }],
@@ -887,7 +890,7 @@ test("a rewrite is confirmed against the exact occurrence and revision shown to 
     const events = await converse(agent, analystA, { message: "只改第二段" });
     const proposal = ofType(events, "proposal")[0]!.proposal;
     const change = proposal.change;
-    assert.ok(change?.kind === "board.write" && change.mode === "edit_text");
+    assert.ok(change?.kind === "board.write" && change.mode === "revise");
     assert.equal(change.unscoped_text, true);
     assert.deepEqual(change.tiles, [{ ...input.edits[0], kind: "paragraph", position: 2 }]);
     assert.deepEqual((await boards.get(analystA, board.id)).tiles, board.tiles);
@@ -943,7 +946,7 @@ test("paragraph edits reject ambiguity and structural changes atomically and ret
     const original = await boards.get(analystA, board_id);
     const { id: tile_id, layout } = original.tiles[0]!;
     const edit = { tile_id, paragraph: 2, before: "乙", after: "改写" };
-    const input = { action: "edit_text", revision: original.revision, board_id, edits: [edit] };
+    const input = { action: "revise", revision: original.revision, board_id, edits: [edit] };
     const run = (args: object) => manageBoard(service, analystA, boards, { ...input, ...args });
     for (const args of [
       { edits: [edit, edit] },

@@ -51,15 +51,19 @@ const fromViewInput = z.strictObject({
 });
 
 const { based_on } = inlineMetricInput.shape;
+const personalMetricId = IdentSchema.refine(
+  (id) => !isReservedMetricId(id),
+  "系统保留标识，请使用业务指标标识",
+);
 
 export const defineInput = z
   .strictObject({
-    metric_id: IdentSchema.refine(
-      (id) => !isReservedMetricId(id),
-      "系统保留标识，请使用业务指标标识",
-    )
+    metric_id: personalMetricId
       .optional()
-      .describe("已有个人指标 ID 时为其新增版本；新指标可省略或作为新 ID 前缀"),
+      .describe("要修订的已有个人指标 ID（仅用于发布新版本，不存在时直接报错；新建指标请省略）"),
+    id_hint: personalMetricId
+      .optional()
+      .describe("新建个人指标时的可选 ID 前缀（仅新建时使用，与 metric_id 互斥）"),
     title: z
       .string()
       .trim()
@@ -103,6 +107,13 @@ export const defineInput = z
       .describe("从已存视图中提取局部指标并登记为个人指标（与 steps/aggregate/from_run 互斥）"),
   })
   .superRefine((val, ctx) => {
+    if (val.metric_id !== undefined && val.id_hint !== undefined) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["id_hint"],
+        message: "metric_id（修订已有指标）与 id_hint（新建指标前缀）互斥，不能同时指定",
+      });
+    }
     const sources = [
       val.steps !== undefined,
       val.aggregate !== undefined,
@@ -409,10 +420,9 @@ function compileExtracted(
 }
 
 /**
- * Compiles a definition its author names: the next version of their own metric `metric_id`, or a
- * new metric that has no id until it is registered. `nextVersion` tells the two apart. A version the
- * author may no longer read keeps its id and number and nothing else: the next one stands on its
- * own, and there is no `prev` to tell it apart from.
+ * Compiles a personal metric definition: `metric_id` strictly revises an existing personal metric
+ * of the caller (failing loudly when absent), whereas omitting `metric_id` always creates a new
+ * metric (optionally using `id_hint` as a slug prefix).
  */
 export function compileMetric(
   ctx: RequestContext,
@@ -421,12 +431,22 @@ export function compileMetric(
   extracted?: AnalysisUnit,
 ) {
   const parsed = parseDefineInput(raw);
-  const { metric_id, based_on, steps, aggregate, from_run, from_view, ...meta } = parsed;
+  const { metric_id, id_hint, based_on, steps, aggregate, from_run, from_view, ...meta } = parsed;
   if (metric_id) rejectArchivedMetric(ctx, metric_id);
-  const revision = metric_id && nextVersion(metric_id);
-  const existing = revision ? ctx.registry.resolve(metric_id) : undefined;
+  const revision = metric_id ? nextVersion(metric_id) : undefined;
+  if (metric_id && !revision) {
+    throw new KernelError([
+      diagnostic(
+        "REFERENCE_UNKNOWN",
+        "metric_id",
+        `个人指标「${metric_id}」不存在，无法修订`,
+        "metric_id 仅用于修订已有个人指标：请先调用 catalog 核对已有个人指标 ID；若要新建指标请省略 metric_id（需要自定义 ID 前缀可改传 id_hint）",
+      ),
+    ]);
+  }
+  const existing = revision ? ctx.registry.resolve(metric_id!) : undefined;
   const prev = existing?.space === "personal" && readable(ctx, existing) ? existing : undefined;
-  const id = revision ? metric_id : UNNAMED;
+  const id = revision ? metric_id! : UNNAMED;
   const version = revision || FIRST_VERSION;
 
   if (from_run || from_view) {
@@ -441,7 +461,7 @@ export function compileMetric(
       ]);
     const parent = resolveParent(ctx, { top: based_on, extracted, prev });
     const compiled = compileExtracted(ctx, extracted, { ...meta, id, version }, { prev, parent });
-    return { ...compiled, metric_id, revised: !!revision, prev, parent };
+    return { ...compiled, id_hint, revised: !!revision, prev, parent };
   }
 
   if (aggregate !== undefined) {
@@ -462,7 +482,7 @@ export function compileMetric(
       revisionEnv(ctx, { prev, parent }),
     );
     const admitted = admitMetric(ctx, compiled.unit);
-    return { ...admitted, columns: compiled.columns, metric_id, revised: !!revision, prev, parent };
+    return { ...admitted, columns: compiled.columns, id_hint, revised: !!revision, prev, parent };
   }
 
   const parent = resolveParent(ctx, { top: based_on, prev });
@@ -477,5 +497,5 @@ export function compileMetric(
     },
     { prev, parent },
   );
-  return { ...compiled, metric_id, revised: !!revision, prev, parent };
+  return { ...compiled, id_hint, revised: !!revision, prev, parent };
 }

@@ -5,6 +5,7 @@ import {
   type CrystalBoxPayload,
   isLocalMetricRef,
   isLocalUnitId,
+  KernelError,
 } from "@pa/kernel";
 import { manageBoard } from "../src/kernel/board_actions.ts";
 import { KernelBoardService } from "../src/kernel/boards.ts";
@@ -703,7 +704,7 @@ test("define_metric supports aggregate shorthand and explicit extraction from_ru
 
     // 2. Define via aggregate shorthand.
     const fromAgg = await service.metrics.defineMetric(admin, {
-      metric_id: "p5_agg_metric",
+      id_hint: "p5_agg_metric",
       aggregate: p5Aggregate,
     });
     assert.ok(fromAgg.ok, JSON.stringify(fromAgg));
@@ -721,7 +722,7 @@ test("define_metric supports aggregate shorthand and explicit extraction from_ru
     const localCard = card(await askInline(service, derived));
     const localRunRecord = (await service.cards.open(admin, localCard.run_id)).run;
     const extracted = await service.metrics.defineMetric(admin, {
-      metric_id: "p5_extracted",
+      id_hint: "p5_extracted",
       from_run: { run_id: localCard.run_id },
     });
     assert.ok(extracted.ok, JSON.stringify(extracted));
@@ -1546,7 +1547,11 @@ test("latest and drift never promote a local call's private A@2 over the display
         /官方指标/,
       );
       await assert.rejects(
-        service.views.saveViewByIntent(admin, { run_id, advanced_pins: { logic_mode: "follow" } }),
+        service.views.saveViewByIntent(admin, {
+          run_id,
+          intent: "custom",
+          advanced_pins: { logic_mode: "follow", vintage_mode: "latest", clock_mode: "relative" },
+        }),
         /官方指标/,
       );
       const live = await service.views.saveViewByIntent(admin, { run_id, intent: "live" });
@@ -1701,7 +1706,17 @@ test("a peer with its own local formula replays on edit without adding that form
     }
     const cleared = await query({ from: edited.run_id, compare_to: null });
     assert.equal(cleared.comparison, undefined);
-    const saved = await service.views.saveViewByIntent(admin, { run_id: original.run_id });
+    await assert.rejects(
+      service.views.saveViewByIntent(admin, { run_id: original.run_id }),
+      (e: unknown) =>
+        e instanceof KernelError &&
+        e.diagnostics[0]?.disposition === "ask_user" &&
+        /诊断对比/.test(e.diagnostics[0].message),
+    );
+    const saved = await service.views.saveViewByIntent(admin, {
+      run_id: original.run_id,
+      drop_comparison: true,
+    });
     assert.equal(saved.view_spec.compare_to, undefined);
     assert.deepEqual(units(db), []);
   }));

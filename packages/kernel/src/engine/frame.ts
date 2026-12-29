@@ -13,11 +13,16 @@ export const QueryFrameSchema = ViewSpecSchema.pick({
   limit: true,
 });
 type QueryFrame = z.infer<typeof QueryFrameSchema>;
-/** `limit`, `org_scope` and `compare_to` replace the base's as a whole; `null` clears them. */
-export type QueryFramePatch = Partial<Omit<QueryFrame, "limit" | "org_scope" | "compare_to">> & {
+/** Omitted fields inherit from `base`; `null` clears any optional coordinate uniformly. */
+export type QueryFramePatch = Partial<
+  Omit<QueryFrame, "limit" | "org_scope" | "compare_to" | "filters" | "group_by" | "sort">
+> & {
   compare_to?: QueryFrame["compare_to"] | null;
   limit?: number | null;
   org_scope?: QueryFrame["org_scope"] | null;
+  filters?: QueryFrame["filters"] | null;
+  group_by?: QueryFrame["group_by"] | null;
+  sort?: QueryFrame["sort"] | null;
   /** Arguments for one metric, by its place among `metrics`; those it leaves out stay. */
   args?: { metric: number; values: Record<string, unknown> };
 };
@@ -54,9 +59,9 @@ export function transformFrame(base: QueryFrame | undefined, patch: QueryFramePa
   );
   if (!metrics?.length) invalid("请指定 from 或 metrics");
   const compare_to = patch.compare_to === undefined ? base?.compare_to : patch.compare_to;
-  const sort = patch.sort ?? base?.sort;
-  const filters = patch.filters ?? base?.filters;
-  const group_by = patch.group_by ?? base?.group_by;
+  const sort = patch.sort === null ? [] : (patch.sort ?? base?.sort);
+  const filters = patch.filters === null ? [] : (patch.filters ?? base?.filters);
+  const group_by = patch.group_by === null ? [] : (patch.group_by ?? base?.group_by);
   const clock = patch.clock ?? base?.clock;
   const org_scope = patch.org_scope === undefined ? base?.org_scope : patch.org_scope;
   const limit = patch.limit === undefined ? base?.limit : patch.limit;

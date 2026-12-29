@@ -547,6 +547,7 @@ test("Web card references carry neutral structural context only", () =>
         },
       ],
       group_by: ["org_name"],
+      fixed_group_by: true,
       clock: { kind: "point", at: "2026-10" },
     });
     const { provider, requests } = scripted([() => [say("请确认按哪个维度拆分。")]]);

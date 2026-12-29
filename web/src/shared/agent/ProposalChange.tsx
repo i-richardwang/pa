@@ -387,15 +387,24 @@ export function ProposalChange({
       );
     case "view.save":
       return (
-        <MetaList
-          items={[
-            { label: "来自卡片", value: change.source_title },
-            { label: "展示方式", value: openingOf(change.opens) },
-            ...followsOf(change),
-            { label: "谁能看", value: visibilityLabel(change.visibility) },
-            description,
-          ]}
-        />
+        <>
+          <MetaList
+            items={[
+              { label: "来自卡片", value: change.source_title },
+              { label: "展示方式", value: openingOf(change.opens) },
+              ...followsOf(change),
+              { label: "谁能看", value: visibilityLabel(change.visibility) },
+              description,
+            ]}
+          />
+          {change.comparison_dropped ? (
+            <Alert
+              tone="warning"
+              role="alert"
+              title="原卡片的一次性诊断对比无法随视图持久化，保存后仅保留当前侧主结果"
+            />
+          ) : null}
+        </>
       );
     case "board.write":
       if ("revision" in change) return <BoardRevisions change={change} />;

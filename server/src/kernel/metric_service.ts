@@ -367,7 +367,7 @@ export class MetricService {
             });
           }
         }
-        const { unit, graph, columns, metric_id, revised, prev, parent } = compileMetric(
+        const { unit, graph, columns, id_hint, revised, prev, parent } = compileMetric(
           ctx,
           parsed,
           (id) => this.units.nextVersion(principal.userId, id),
@@ -389,7 +389,7 @@ export class MetricService {
         return planWrite({
           kind: "metric.define",
           effect: "mutate",
-          base: { unit: split(unit).unit, metric_id, logic_digest: targetDigest },
+          base: { unit: split(unit).unit, id_hint, logic_digest: targetDigest },
           guards: [
             ...sourceGuards,
             this.builtOn(principal, ctx, [
@@ -419,7 +419,7 @@ export class MetricService {
             };
           },
           store: (base, wording) => {
-            const id = revised ? unit.id : this.units.newPersonalId(ctx.units, metric_id);
+            const id = revised ? unit.id : this.units.newPersonalId(ctx.units, id_hint);
             this.units.registerUnit(principal.userId, { ...base.unit, ...wording, id }, ctx.units);
             const { version, status, domain, primary_measure, params } = base.unit;
             const { reading, against } = told(ctx, { unit, graph }, wording);

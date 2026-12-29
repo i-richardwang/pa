@@ -1750,7 +1750,7 @@ test("primary titles and fixed dimensions agree across direct and wrapped views"
 
 test("the explore guide opens one call at a time and names no package column", () => {
   const guide = buildExploreGuide();
-  assert.match(guide, /unfold: \["<call 步骤 id>"\]/);
+  assert.match(guide, /unfold: \["<call 步骤 id 或无歧义子指标 id>"\]/);
   assert.doesNotMatch(guide, /organization_name/);
 });
 

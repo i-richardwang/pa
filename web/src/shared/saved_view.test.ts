@@ -6,6 +6,7 @@ import {
   boardPin,
   artifactHasDrift,
   artifactMetricSummary,
+  hasDiagnosticComparison,
   savedViewContexts,
   artifactModeBadge,
   defaultPinForm,
@@ -134,6 +135,24 @@ describe("saved_view", () => {
     );
     expect(saveArtifactInput("run_1", form)).not.toHaveProperty("presentation");
     expect(boardPin(payload, tile).artifact).not.toHaveProperty("presentation");
+    expect(
+      saveArtifactInput("run_1", form, undefined, { dropComparison: true }).drop_comparison,
+    ).toBe(true);
+    expect(saveArtifactInput("run_1", form)).not.toHaveProperty("drop_comparison");
+    expect(hasDiagnosticComparison(payload)).toBe(false);
+    expect(
+      hasDiagnosticComparison({
+        ...payload,
+        comparison: { kind: "run" } as CrystalBoxPayload["comparison"],
+      }),
+    ).toBe(true);
+    expect(
+      hasDiagnosticComparison({
+        ...payload,
+        view_spec: { ...payload.view_spec, compare_to: "yoy" },
+        comparison: { kind: "yoy" } as CrystalBoxPayload["comparison"],
+      }),
+    ).toBe(false);
   });
 
   test("applySaveIntent 与 classifyPinIntent 支持随数据更新与固定不变双意图及自动匹配相对时钟", () => {

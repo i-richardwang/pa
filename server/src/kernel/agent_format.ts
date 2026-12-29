@@ -1,5 +1,6 @@
 import {
   agentScope,
+  ATTRIBUTION_SCOPE_CHANGED,
   attributionBadge,
   compactNumber,
   consoleRunUrl,
@@ -29,6 +30,7 @@ import type {
 } from "@pa/kernel";
 
 import type { RecordCell } from "../protocol/agent.ts";
+import { replayedComparison } from "./query.ts";
 
 /** Rows a model reads whole; a longer result it reads the first `PREVIEW_ROW_LIMIT` of. */
 const INLINE_ROW_LIMIT = 100;
@@ -46,6 +48,10 @@ const COMPARISON_GAPS_GUIDANCE =
 /** Placed next to multi-row / attribution data so external hosts with diluted instructions still see it. */
 export const ANSWER_HINT =
   "直接给出核心结论、关键数字和主要异常或驱动因素；除非用户明确要求用表格或清单列出全部内容，不要把结果照抄成表格或逐条复述。";
+const QUERY_SCOPE_CHANGED_RECOMPUTED_NOTE =
+  "当前账号的组织权限已相对原卡片变化，本次续查已按当前最新权限重新计算，覆盖人群与原卡片不同，勿直接与原卡片数字混读或相减。";
+const QUERY_SCOPE_CHANGED_PRESERVED_NOTE =
+  "当前账号的组织权限已相对原卡片扩大；本次打开或换图仍沿用原卡片记录的组织范围，未按最新权限重算。如需按当前最新权限重新计算，请用 query 传 from 与 org_scope: null（或调整筛选、分组等条件）。";
 const SUPPRESSED_SENTINEL = "<suppressed>";
 
 export function compactRow(
@@ -109,7 +115,11 @@ const COMPARISON_SUMMARY = [
 ] as const satisfies readonly (keyof QueryComparison)[];
 
 /** What was compared and what it left out; the differences themselves are columns of the rows. */
-export function compactComparisonForAgent(comparison: QueryComparison, columns: OutputColumn[]) {
+export function compactComparisonForAgent(
+  comparison: QueryComparison,
+  columns: OutputColumn[],
+  persisted = false,
+) {
   const { diffs, overall_delta, reference_row_count } = comparison;
   const gaps = comparisonGaps(comparison);
   const missingGroups =
@@ -125,6 +135,8 @@ export function compactComparisonForAgent(comparison: QueryComparison, columns: 
   ) as Pick<QueryComparison, (typeof COMPARISON_SUMMARY)[number]>;
   return {
     ...summary,
+    replays_on_edit: Boolean(persisted || replayedComparison(comparison)),
+    persists_on_save: persisted,
     ...(!reference_row_count && {
       empty_reference_note: `对照侧返回 0 行，${EMPTY_RESULT_GUIDANCE}`,
     }),
@@ -208,7 +220,13 @@ export function describeRunForAgent(payload: CrystalBoxPayload) {
     reading,
     run_facts,
     ...(diffs && { diffs: compactChanges(diffs) }),
-    ...(comparison && { comparison: compactComparisonForAgent(comparison, columns) }),
+    ...(comparison && {
+      comparison: compactComparisonForAgent(
+        comparison,
+        columns,
+        Boolean(payload.view_spec.compare_to),
+      ),
+    }),
   };
 }
 
@@ -223,6 +241,8 @@ export function formatQueryForAgent(
   extras: {
     card_presented?: boolean;
     records?: RecordCell[];
+    /** Indicates a prior-run follow-up where the viewer's live org grant differs from the recorded run. */
+    scope_changed?: "preserved" | "recomputed";
     /** The console's own address, where the whole result opens; left out, no link is given. */
     baseUrl?: string;
   } = {},
@@ -277,6 +297,13 @@ export function formatQueryForAgent(
     ...(console_url && { console_url }),
     record_actions,
     card_presented,
+    ...(extras.scope_changed && {
+      scope_changed: true as const,
+      scope_changed_note:
+        extras.scope_changed === "preserved"
+          ? QUERY_SCOPE_CHANGED_PRESERVED_NOTE
+          : QUERY_SCOPE_CHANGED_RECOMPUTED_NOTE,
+    }),
     ...(card_presented && !records && inline.returned_rows > 1 && { answer_hint: ANSWER_HINT }),
     ...(!table.rows.length && {
       empty_result_note: emptyResultNote(payload),
@@ -334,7 +361,7 @@ export function formatAttributionForAgent(
     current_total,
     reference_total,
     delta,
-    scope_changed: _,
+    scope_changed,
     ...head
   } = payload;
   const left = (status: "unconserved" | "protected" | "skipped") => {
@@ -380,9 +407,14 @@ export function formatAttributionForAgent(
     unconserved: left("unconserved"),
     protected: left("protected"),
     skipped: left("skipped"),
+    ...(scope_changed && {
+      scope_changed: true as const,
+      scope_changed_note: ATTRIBUTION_SCOPE_CHANGED,
+    }),
     note: ORTHOGONAL_DIMENSIONS_NOTE,
-    next_action:
-      "如需拆解当前指标的其他维度，调 explain 传 run_id=base_run_id、measure=measure.key、dimensions（取自 available_dimensions）；切换其他指标请从 measures[] 选 key（先省略 dimensions 或看 also_for）。若维度落入 unconserved（无法加总），可改用 query({ from: base_run_id, group_by }) 查看分组明细；protected 维度受隐私保护，禁止反推。",
+    next_action: scope_changed
+      ? "当前账号的组织权限已相对原卡片变化；本归因仍基于原卡片当时的组织范围。如需按当前最新权限重新计算主卡，请用 query 传 from: base_run_id 与 org_scope: null（或重新发起新查询），勿将新结果与本归因数字混读；仅查看原范围其他维度时仍可调 explain 传 run_id=base_run_id。"
+      : "如需拆解当前指标的其他维度，调 explain 传 run_id=base_run_id、measure=measure.key、dimensions（取自 available_dimensions）；切换其他指标请从 measures[] 选 key（先省略 dimensions 或看 also_for）。若维度落入 unconserved（无法加总），可改用 query({ from: base_run_id, group_by }) 查看分组明细；protected 维度受隐私保护，禁止反推。",
     card_presented,
     ...(card_presented && explained.length > 0 && { answer_hint: ANSWER_HINT }),
   };

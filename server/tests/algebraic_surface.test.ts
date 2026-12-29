@@ -215,7 +215,7 @@ test("personal metrics are static, immutable and owner-scoped, revisions drift f
     const first = success(
       await service.metrics.defineMetric(admin, {
         ...draft,
-        metric_id: "trial",
+        id_hint: "trial",
         params: "[]",
         steps: JSON.stringify(draft.steps),
       }),
@@ -223,8 +223,13 @@ test("personal metrics are static, immutable and owner-scoped, revisions drift f
     assert.match(first.metric_id, /^trial_[0-9a-f]{6}$/);
     assert.equal(first.version, "1");
     assert.equal(first.status, "draft");
+    const typoRevise = await service.metrics.defineMetric(admin, {
+      ...draft,
+      metric_id: "nonexistent_metric",
+    });
+    assert.ok(!typoRevise.ok && typoRevise.diagnostics[0]?.code === "REFERENCE_UNKNOWN");
     const other = success(
-      await service.metrics.defineMetric(analystA, { ...draft, metric_id: first.metric_id }),
+      await service.metrics.defineMetric(analystA, { ...draft, id_hint: first.metric_id }),
     );
     assert.match(other.metric_id, new RegExp(`^${first.metric_id}_[0-9a-f]{6}$`));
     assert.equal(other.version, "1");
@@ -563,16 +568,34 @@ test("board tiles follow visibility, wrap at twelve columns and freeze by copy o
       { run_id },
       { intent: "live" },
       { trailing_window: "last_6_months" },
-      { advanced_pins: {} },
+      { advanced_pins: { logic_mode: "pinned", vintage_mode: "pinned", clock_mode: "fixed" } },
+      { title: "不能改名" },
+      { visibility: "shared" },
     ])
       await assert.rejects(
         service.views.saveViewByIntent(admin, { action: "archive", view_id: live.id, ...extra }),
-        /归档不能/,
+        /归档.*不能/,
       );
+    for (const badSave of [
+      { run_id, view_id: live.id },
+      {
+        run_id,
+        intent: "snapshot",
+        advanced_pins: { logic_mode: "pinned", vintage_mode: "latest", clock_mode: "fixed" },
+      },
+      {
+        run_id,
+        intent: "live",
+        advanced_pins: { logic_mode: "pinned", vintage_mode: "latest", clock_mode: "relative" },
+      },
+      { run_id, intent: "custom" },
+    ])
+      await assert.rejects(service.views.saveViewByIntent(admin, badSave));
     assert.equal((await service.views.getArtifact(admin, live.id)).archived, false);
     const hybrid = await service.views.saveViewByIntent(admin, {
       run_id,
-      advanced_pins: { logic_mode: "pinned" },
+      intent: "custom",
+      advanced_pins: { logic_mode: "pinned", vintage_mode: "latest", clock_mode: "relative" },
     });
     assert.equal(hybrid.vintage_pin.mode, "latest");
     const before = (await service.catalog.browseCatalog(admin)).saved_views.length;
@@ -592,16 +615,21 @@ test("board tiles follow visibility, wrap at twelve columns and freeze by copy o
       );
       assert.equal((await service.catalog.browseCatalog(admin)).saved_views.length, before);
     }
+    const boardTool = surface.modelToolsFor(admin).find((t) => t.name === "board")!;
+    const createShared = {
+      action: "create",
+      title: "经营",
+      visibility: "shared",
+      tiles: [{ run_id, width: "2/3" }, { run_id, width: "1/3" }, { markdown: "说明" }],
+    };
+    const needsConfirm = await boardTool.execute(admin, createShared);
+    assert.equal(needsConfirm.ok, false);
+    assert.equal(needsConfirm.error.code, "CONFIRMATION_REQUIRED");
     const result = success(
-      await surface
-        .modelToolsFor(admin)
-        .find((t) => t.name === "board")!
-        .execute(admin, {
-          action: "create",
-          title: "经营",
-          visibility: "shared",
-          tiles: [{ run_id, width: "2/3" }, { run_id, width: "1/3" }, { markdown: "说明" }],
-        }),
+      await boardTool.execute(admin, {
+        ...createShared,
+        expect_digest: needsConfirm.error.change!.digest,
+      }),
     );
     const board_id = result.structured.board_id as string;
     await assert.rejects(

@@ -15,7 +15,7 @@ import { errorText } from "#/lib/errors";
 import { boardsQueryOptions, usePinRunMutation } from "#/queries";
 import { BoardLayoutChoice, UPDATE_OPTIONS, VISIBILITY_OPTIONS } from "#/shared/choice_options";
 import { LoadFailure } from "#/shared/LoadFailure";
-import { boardPinForm } from "#/shared/saved_view";
+import { boardPinForm, hasDiagnosticComparison } from "#/shared/saved_view";
 import {
   ChoiceCards,
   ChoiceLine,
@@ -171,7 +171,10 @@ function PinToBoardForm({
     preset: targetPreset,
     intent,
   });
-  const presentation = useSavePresentation(payload, saveSource, effectivePins, strategyKey);
+  const diagnosticComparison = hasDiagnosticComparison(payload);
+  const presentation = useSavePresentation(payload, saveSource, effectivePins, strategyKey, {
+    dropComparison: diagnosticComparison,
+  });
   const submitError = presentation.error
     ? (errorText(presentation.error) ?? "添加到看板失败")
     : null;
@@ -241,6 +244,13 @@ function PinToBoardForm({
       <DialogBody>
         <div className="grid gap-4">
           {submitError ? <Alert tone="danger" title={submitError} role="alert" /> : null}
+          {diagnosticComparison ? (
+            <Alert
+              tone="warning"
+              title="该对比仅用于当前查看，添加到看板后仅保留当前侧结果"
+              role="alert"
+            />
+          ) : null}
 
           <Field label="名称">
             <Input
@@ -356,7 +366,7 @@ function PinToBoardForm({
           取消
         </DialogClose>
         <Button unavailable={!canSubmit} loading={submitting} type="submit" variant="primary">
-          添加
+          {diagnosticComparison ? "仅添加当前侧" : "添加"}
         </Button>
       </DialogFooter>
     </DialogForm>

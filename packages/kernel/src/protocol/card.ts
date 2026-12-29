@@ -292,9 +292,11 @@ export function agentScope(
   const { view_spec, clock, department_labels } = payload;
   const { description, filters, org_scope, sort, limit, compare_to } = view_spec;
   const degenerate_terms = degenerateMeasures(payload);
-  const required = regroupable(payload) ? requiredGroupBy(payload) : [];
+  const editableGrouping = regroupable(payload);
+  const required = editableGrouping ? requiredGroupBy(payload) : [];
   return {
     group_by: activeGroupBy(payload),
+    ...(!editableGrouping && { fixed_group_by: true as const }),
     ...(degenerate_terms.length && { degenerate_terms }),
     ...(required.length && { required_group_by: required }),
     clock,
@@ -352,6 +354,8 @@ export function agentHandoffPrompt(handoff: CrystalAgentHandoff): string {
     run_id,
     metrics,
     group_by,
+    fixed_group_by,
+    required_group_by,
     clock,
     compare_to,
     org_scope,
@@ -372,6 +376,13 @@ export function agentHandoffPrompt(handoff: CrystalAgentHandoff): string {
       return `- 指标：「${metric.title}」（${metric.unit_id} ${versionLabel(metric)}，列 ${measure}${bound}）`;
     }),
     `- 分组 group_by：${JSON.stringify(group_by)}`,
+    ...(fixed_group_by
+      ? ["- 分组限制：当前指标使用固定分组（fixed_group_by），不可更改或取消分组"]
+      : required_group_by?.length
+        ? [
+            `- 必要分组 required_group_by：${JSON.stringify(required_group_by)}（重设 group_by 时须保留）`,
+          ]
+        : []),
     `- 观察时钟：${JSON.stringify(clock)}`,
     ...(compare_to ? [`- 业务对照 compare_to ${JSON.stringify(compare_to)}`] : []),
     ...(org_scope ? [`- 组织范围 org_scope：${JSON.stringify(org_scope)}`] : []),

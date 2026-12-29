@@ -60,6 +60,7 @@ export function useSavePresentation(
   source: SaveSource,
   pins: PinForm,
   strategy: string,
+  options?: { dropComparison?: boolean },
 ) {
   const inFlight = useRef(false);
   const [choice, setChoice] = useState<string>();
@@ -83,7 +84,7 @@ export function useSavePresentation(
     if (inFlight.current) return;
     inFlight.current = true;
     try {
-      await save(saveArtifactInput(payload.run_id, pins, presentation));
+      await save(saveArtifactInput(payload.run_id, pins, presentation, options));
     } catch (error) {
       const conflict = isPresentationConflict(error);
       setFailure({ strategy, conflict, error });

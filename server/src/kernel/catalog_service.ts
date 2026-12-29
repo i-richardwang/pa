@@ -28,7 +28,7 @@ import type {
   WorkspaceUnit,
 } from "../protocol/workspace.ts";
 import { describeRunForAgent } from "./agent_format.ts";
-import { paragraphLines } from "./board_text.ts";
+import { boardParagraphs } from "./board_text.ts";
 import type { CardAccess } from "./card_access.ts";
 import type { KernelPackage } from "./catalog_loader.ts";
 import {
@@ -92,7 +92,7 @@ export const catalogInput = z
           .union([z.boolean(), z.array(z.string().min(1)).min(1)])
           .optional()
           .describe(
-            "配合 inspect.metrics 使用：true 展开可展开的调用，或传当前配方的 call 步骤 ID 数组仅展开指定调用一层",
+            "配合 inspect.metrics 使用：true 展开可展开的调用，或传 call 步骤 ID / 无歧义的子指标 ID 数组仅展开指定调用一层",
           ),
         views: ids
           .optional()
@@ -100,7 +100,7 @@ export const catalogInput = z
         boards: ids
           .optional()
           .describe(
-            "看板 ID 列表，返回完整布局与瓦片内容（本人看板的文本瓦片附带 paragraph_lines 供修订）",
+            "看板 ID 列表，返回完整布局与瓦片内容（本人看板的文本瓦片附带 paragraphs: [{ paragraph, line }] 供修订定位）",
           ),
         terms: search.describe('按关键词检索业务术语定义与关联成员；传 "" 返回全部可见术语'),
         run_id: name
@@ -150,17 +150,29 @@ export const lookupInput = z.strictObject({
     ),
   dimensions: z
     .array(
-      z.strictObject({
-        column: name.describe("要查取值的维度字段名（须为可枚举字段，可用 catalog.inspect 确认）"),
-        sources: ids
-          .optional()
-          .describe("限定在这些数据源中查找；省略时自动合并所有包含该字段的可见数据源"),
-        org_scope: orgScopeInput.describe(
-          "可选：限定在指定组织或部门内查取值，格式同 query.org_scope",
+      z
+        .strictObject({
+          column: name.describe(
+            "要查取值的维度字段名（须为可枚举字段，可用 catalog.inspect 确认）",
+          ),
+          from: name
+            .optional()
+            .describe(
+              "可选：基于已有 run_id 的数据源与组织范围查候选取值（与 sources、org_scope 互斥）",
+            ),
+          sources: ids
+            .optional()
+            .describe("限定在这些数据源中查找；省略时自动合并所有包含该字段的可见数据源"),
+          org_scope: orgScopeInput.describe(
+            "可选：限定在指定组织或部门内查取值，格式同 query.org_scope",
+          ),
+          search: search.describe("按关键字过滤候选取值"),
+          limit: limit.describe("返回条数上限，默认 50，最大 100"),
+        })
+        .refine(
+          (item) => !item.from || (item.sources === undefined && item.org_scope === undefined),
+          "dimensions 中指定 from 时不能同时传 sources 或 org_scope",
         ),
-        search: search.describe("按关键字过滤候选取值"),
-        limit: limit.describe("返回条数上限，默认 50，最大 100"),
-      }),
     )
     .max(20)
     .optional()
@@ -499,7 +511,7 @@ export class CatalogService {
             ...board,
             tiles: boardReadingOrder(board).map((tile) =>
               tile.kind === "markdown"
-                ? { ...tile, paragraph_lines: paragraphLines(tile.markdown_text) }
+                ? { ...tile, paragraphs: boardParagraphs(tile.markdown_text) }
                 : tile,
             ),
           };
@@ -549,9 +561,42 @@ export class CatalogService {
       }),
     );
     const accessed = new Set<string>();
+    const openedCards = new Map<
+      string,
+      Awaited<ReturnType<QueryExecutionService["openCardForProbe"]>>
+    >();
     const results = [];
     for (const item of dimensions ?? []) {
-      const { column, org_scope, search } = item;
+      const { column, from, org_scope, search } = item;
+      if (from) {
+        let probe = openedCards.get(from);
+        if (!probe) {
+          probe = await this.queries.openCardForProbe(principal, from, ctx);
+          openedCards.set(from, probe);
+        }
+        const sources = this.queries.probeSourcesForColumn(probe, column);
+        const all = await this.queries.dimensionValues(
+          probe.live,
+          probe.scope,
+          sources,
+          column,
+          budgeted,
+          accessed,
+        );
+        const matched = all.filter((v) => matches(v, search));
+        const values = matched.slice(0, Math.min(100, item.limit ?? 50));
+        results.push({
+          column,
+          from,
+          values,
+          total_matched: matched.length,
+          ...(!sources.length && {
+            note: "该列在指定 run_id 对应的数据源中无可用维度取值，请用 catalog({ inspect: { run_id } }) 核对 controls.dimensions",
+          }),
+          truncated: matched.length > values.length,
+        });
+        continue;
+      }
       const containing = projected.filter(
         (s) =>
           (!item.sources || item.sources.includes(s.id)) &&

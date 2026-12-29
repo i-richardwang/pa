@@ -12,8 +12,10 @@ import {
   type KernelDiagnostic,
   MAX_ATTRIBUTION_DIMENSIONS,
   MAX_ATTRIBUTION_SLICES,
+  OrgSelectionSchema,
   PresentationInputSchema,
   ScalarSchema,
+  type ScopedOrgScope,
   ViewFilterSchema,
   ViewMetricRefSchema,
   ViewSpecSchema,
@@ -82,22 +84,63 @@ export const metricItemInput = z
     }),
   ])
   .meta({ id: "MetricItem" });
-export const queryFilterInput = z.strictObject({
-  column: ident.describe("筛选字段名"),
-  op: z
-    .enum(ViewFilterSchema.options.flatMap((s) => s.shape.op.options))
-    .describe(
-      "传入 values 默认 in，否则默认 eq；判空只用 is_null / is_not_null（勿传 value: null）",
-    )
-    .optional(),
-  value: ScalarSchema.optional().describe("单值条件（用于 eq/neq/gt/gte/lt/lte）"),
-  values: z.array(ScalarSchema).min(1).optional().describe("多值集合（用于 in/not_in）"),
-});
+export const queryFilterInput = z
+  .strictObject({
+    column: ident.describe("筛选字段名"),
+    op: z
+      .enum(ViewFilterSchema.options.flatMap((s) => s.shape.op.options))
+      .describe(
+        "传入 values 默认 in，否则默认 eq；判空只用 is_null / is_not_null（勿传 value: null）",
+      )
+      .optional(),
+    value: ScalarSchema.optional().describe("单值条件（用于 eq/neq/gt/gte/lt/lte）"),
+    values: z.array(ScalarSchema).min(1).optional().describe("多值集合（用于 in/not_in）"),
+  })
+  .meta({ id: "QueryFilter" });
+
+export const filterPatchInput = z
+  .strictObject({
+    add: z
+      .array(queryFilterInput)
+      .min(1)
+      .optional()
+      .describe("在原筛选上追加交集条件（保留已有筛选）"),
+    remove: z.array(ident).min(1).optional().describe("移除指定列上的已有筛选条件"),
+  })
+  .refine(
+    (patch) => Boolean(patch.add?.length || patch.remove?.length),
+    "增量筛选至少指定 add 或 remove 之一",
+  );
+
+/** One organization narrowing clause accepted at tool boundaries; internal `kind` is optional. */
+export const orgScopeClauseInput = OrgSelectionSchema.extend({
+  kind: z.literal("scoped").optional(),
+})
+  .refine(
+    (clause) => Boolean(clause.organizations?.length || clause.department_ids?.length),
+    "org_scope 每条范围至少指定一个 organizations 或 department_ids；要清除组织范围请传 null",
+  )
+  .meta({ id: "OrgScopeClause" });
+
+function normalizeOrgScope(
+  input: z.infer<typeof orgScopeClauseInput> | z.infer<typeof orgScopeClauseInput>[],
+): ScopedOrgScope[] {
+  const list = Array.isArray(input) ? input : [input];
+  return list.map(({ organizations, department_ids }) => ({
+    kind: "scoped" as const,
+    ...(organizations !== undefined && { organizations }),
+    ...(department_ids !== undefined && { department_ids }),
+  }));
+}
+
 /**
- * The organization narrowing a request writes into a view: a list of clauses a row must all pass.
- * Edits replace the view's own list as a whole and `null` clears it; replays add to it.
+ * Organization narrowing accepted at tool entry as a single object `{ organizations?, department_ids? }`
+ * or an array of clauses (intersection), normalized to canonical CNF clauses for the kernel.
  */
-export const orgScopeInput = ViewSpecSchema.shape.org_scope;
+export const orgScopeInput = z
+  .union([orgScopeClauseInput, z.array(orgScopeClauseInput).min(1)])
+  .transform(normalizeOrgScope)
+  .optional();
 /** One side of a comparison: the slice a query and its peer may each choose. */
 export const querySliceInput = z.strictObject({
   clock: clockShorthandSchema.optional(),
@@ -107,6 +150,36 @@ export const querySliceInput = z.strictObject({
     .nullable()
     .describe("对照侧组织范围：传入替换主查询范围，传 null 对照全部授权范围，省略沿用主查询范围"),
 });
+/**
+ * Single object branch for `compare_to` so shift vs slice errors report exact nested paths instead
+ * of letting Zod's union drop a failing `shift` branch in favor of optional slice keys.
+ */
+const compareTargetObject = querySliceInput
+  .extend({
+    shift: ComparisonShiftSchema.shape.shift
+      .optional()
+      .describe("相对时间偏移，如 { years: -2 } 或 { months: -3 }（与切片字段互斥）"),
+  })
+  .superRefine((target, ctx) => {
+    const hasSlice =
+      target.clock !== undefined ||
+      target.filters !== undefined ||
+      target.org_scope !== undefined ||
+      target.metrics !== undefined;
+    if (target.shift !== undefined && hasSlice) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["shift"],
+        message: "shift 不能与 clock、metrics、filters 或 org_scope 同传",
+      });
+    } else if (target.shift === undefined && !hasSlice) {
+      ctx.addIssue({
+        code: "custom",
+        message: "对照对象至少指定 shift，或指定 clock、metrics、filters、org_scope 之一",
+      });
+    }
+  });
+
 /** A view's display hints as a request writes them: unknown keys are refused. */
 const presentationInput = PresentationInputSchema.optional().describe(
   "展示方式（默认自动推荐，仅按明确要求指定图表或表格时传）：plot 可选 series、rank（含 delta 差值条）或 matrix，指标名须取自 plottable_measures",
@@ -131,29 +204,36 @@ const queryFields = querySliceInput.extend({
     .describe(
       '配合 from 使用："pinned"（默认）按视图或原运行自身策略重放，"latest" 改用最新数据与允许升级的口径',
     ),
-  group_by: ViewSpecSchema.shape.group_by.describe(
-    "分组维度列名列表；新查询省略按最小合法粒度汇总，续查传 [] 清除可选分组（须保留 required_group_by，固定分组指标不可取消）",
-  ),
-  filters: querySliceInput.shape.filters.describe(
-    "切片筛选条件（各项取交集，数值按基本单位如 5% 填 0.05）；续查省略继承，传入数组整体替换（追加须带回原筛选），传 [] 清除",
-  ),
+  group_by: ViewSpecSchema.shape.group_by
+    .nullable()
+    .describe(
+      "分组维度列名列表；新查询省略按最小合法粒度汇总，续查传 null 或 [] 清除可选分组（须保留 required_group_by，固定分组指标不可取消）",
+    ),
+  filters: z
+    .union([z.array(queryFilterInput), filterPatchInput])
+    .nullable()
+    .optional()
+    .describe(
+      "切片筛选条件（数值按基本单位如 5% 填 0.05）：传数组设定或整体替换；基于 from 续查推荐传 { add?, remove? } 增量追加或移除列条件；传 null 或 [] 清除",
+    ),
   org_scope: orgScopeInput
     .nullable()
     .describe(
-      '按组织或部门缩小范围（受授权限制），例：[{"kind":"scoped","organizations":["组织名"]}] 或 department_ids；多项取交集，续查传 null 清除继承范围',
+      '按组织或部门缩小范围（受授权限制），例：{"organizations":["组织名"]} 或 {"department_ids":["dept_1"]}（多组交集传数组）；续查传 null 清除',
     ),
   sort: z
     .union([z.string(), z.array(z.string()), ViewSpecSchema.shape.sort.unwrap()])
+    .nullable()
     .optional()
     .describe(
-      '排序规则：支持 "-指标"（降序）/"+维度"（升序）或对象数组；对比排行传 [{column:"指标列名",direction:"desc",value:"delta"}]（支持 delta/abs_delta/pct_change）',
+      '排序规则：支持 "-指标"（降序）/"+维度"（升序）或对象数组；对比排行传 [{column:"指标列名",direction:"desc",value:"delta"}]（支持 delta/abs_delta/pct_change）；续查传 null 清除',
     ),
   limit: ViewSpecSchema.shape.limit
     .nullable()
     .describe("返回行数上限，常与 sort 配合取 Top N；续查传 null 清除继承限制")
     .optional(),
   compare_to: z
-    .union([z.string().min(1), querySliceInput, ComparisonShiftSchema])
+    .union([z.string().min(1), compareTargetObject])
     .nullable()
     .optional()
     .describe(
@@ -239,7 +319,7 @@ export const relativeClock = z.discriminatedUnion("kind", [
 const relativeClockInput = z
   .union([relativeClock, z.string()])
   .describe(
-    'clock_mode="relative" 时必填，推荐传 JSON 对象：{"kind":"latest"} 或 {"kind":"trailing","count":12,"unit":"month"}',
+    'clock_mode="relative" 时可选，省略时按原卡片跨度自动推断（单时点取 latest，连续趋势取对应 trailing 窗口）；推荐传 JSON 对象：{"kind":"latest"} 或 {"kind":"trailing","count":12,"unit":"month"}',
   );
 const artifactId = z.string().min(1).max(200);
 
@@ -253,41 +333,143 @@ export const saveArtifactInput = z.strictObject({
   clock_mode: z.enum(["fixed", "relative"]).default("fixed"),
   relative_clock: relativeClockInput.optional(),
   presentation: presentationInput,
+  drop_comparison: z.literal(true).optional(),
 });
 
-export const saveViewInput = z.strictObject({
-  action: z
-    .enum(["save", "archive"])
-    .optional()
-    .describe('操作类型：默认 "save" 保存新视图，"archive" 归档已有视图'),
-  view_id: artifactId.optional().describe('要归档的视图 ID（仅 action="archive" 时必填）'),
-  intent: z
-    .enum(["live", "snapshot"])
-    .optional()
-    .describe(
-      '保存意图（默认 "live"）："live" 动态追踪最新数据与时钟，"snapshot" 定格口径、数据版本与时点',
-    ),
-  run_id: artifactId.optional().describe("要保存的查询 run_id（保存时必填）"),
-  title: saveArtifactInput.shape.title.describe("视图标题（省略时沿用原查询标题）"),
-  description: saveArtifactInput.shape.description.describe("视图说明（可选）"),
-  visibility: saveArtifactInput.shape.visibility.describe(
-    '可见范围：默认 "private" 仅本人可见，"shared" 共享给其他成员（仍按各自权限裁剪数据）',
-  ),
-  presentation: saveArtifactInput.shape.presentation,
-  trailing_window: z
-    .enum(["latest", "last_6_months", "last_12_months"])
-    .optional()
-    .describe("动态追踪的相对时间窗口（仅用于 live，不能与 snapshot 同传）"),
-  advanced_pins: z
-    .strictObject({
-      logic_mode: saveArtifactInput.shape.logic_mode.removeDefault().optional(),
-      vintage_mode: saveArtifactInput.shape.vintage_mode.removeDefault().optional(),
-      clock_mode: saveArtifactInput.shape.clock_mode.removeDefault().optional(),
-      relative_clock: relativeClockInput.optional(),
-    })
-    .optional()
-    .describe("高级锁定策略覆盖（仅需自定义口径/数据版本/时钟组合时使用，一般用 intent 即可）"),
-});
+const SAVE_ONLY_FIELDS = [
+  "run_id",
+  "intent",
+  "trailing_window",
+  "advanced_pins",
+  "title",
+  "description",
+  "visibility",
+  "presentation",
+  "drop_comparison",
+] as const;
+
+export const saveViewInput = z
+  .strictObject({
+    action: z
+      .enum(["save", "archive"])
+      .optional()
+      .describe('操作类型：默认 "save" 保存新视图，"archive" 归档已有视图'),
+    view_id: artifactId.optional().describe('要归档的视图 ID（仅 action="archive" 时必填）'),
+    intent: z
+      .enum(["live", "snapshot", "custom"])
+      .optional()
+      .describe(
+        '保存策略（默认 "live"）："live" 动态追踪最新数据与时钟（可配 trailing_window）；"snapshot" 定格口径、数据版本与时点；"custom" 必须配合 advanced_pins 显式指定三项锁定策略',
+      ),
+    run_id: artifactId.optional().describe("要保存的查询 run_id（保存时必填）"),
+    title: saveArtifactInput.shape.title.describe("视图标题（省略时沿用原查询标题）"),
+    description: saveArtifactInput.shape.description.describe("视图说明（可选）"),
+    visibility: saveArtifactInput.shape.visibility
+      .removeDefault()
+      .optional()
+      .describe(
+        '可见范围（默认 "private" 仅本人可见）："shared" 共享给其他成员——数据按查看者各自权限重新计算，但标题与说明向所有成员原样展示、不随权限裁剪，切勿写入受限数据',
+      ),
+    presentation: saveArtifactInput.shape.presentation,
+    trailing_window: z
+      .enum(["latest", "last_6_months", "last_12_months"])
+      .optional()
+      .describe('动态追踪的相对时间窗口（仅用于 intent="live"，省略时按原卡片跨度自动推断）'),
+    advanced_pins: z
+      .strictObject({
+        logic_mode: saveArtifactInput.shape.logic_mode.removeDefault(),
+        vintage_mode: saveArtifactInput.shape.vintage_mode.removeDefault(),
+        clock_mode: saveArtifactInput.shape.clock_mode.removeDefault(),
+        relative_clock: relativeClockInput.optional(),
+      })
+      .optional()
+      .describe(
+        '仅用于 intent="custom"：显式指定 logic_mode、vintage_mode、clock_mode（clock_mode="relative" 时可指定 relative_clock）',
+      ),
+    drop_comparison: z
+      .literal(true)
+      .optional()
+      .describe("仅当原卡片含一次性诊断对比且用户已确认只保存当前侧主结果时传 true"),
+  })
+  .superRefine((input, ctx) => {
+    const action = input.action ?? "save";
+    if (action === "archive") {
+      if (!input.view_id) {
+        ctx.addIssue({ code: "custom", path: ["view_id"], message: "归档须指定 view_id" });
+      }
+      for (const field of SAVE_ONLY_FIELDS) {
+        if (input[field] !== undefined) {
+          ctx.addIssue({
+            code: "custom",
+            path: [field],
+            message: `归档（action="archive"）不能同时指定 ${field}`,
+          });
+        }
+      }
+      return;
+    }
+    if (input.view_id !== undefined) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["view_id"],
+        message: '保存视图不接受 view_id；归档已有视图请传 action: "archive"',
+      });
+    }
+    if (!input.run_id) {
+      ctx.addIssue({ code: "custom", path: ["run_id"], message: "保存须指定 run_id" });
+    }
+    const intent = input.intent ?? "live";
+    if (intent === "live" && input.advanced_pins !== undefined) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["advanced_pins"],
+        message: '自定义锁定策略请传 intent: "custom" 并配合 advanced_pins，不能与 live 混用',
+      });
+    }
+    if (intent === "snapshot") {
+      if (input.trailing_window !== undefined) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["trailing_window"],
+          message: "snapshot 使用固定时点，不能同时指定 trailing_window",
+        });
+      }
+      if (input.advanced_pins !== undefined) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["advanced_pins"],
+          message:
+            'snapshot 已定格全部策略，不能同时传 advanced_pins；自定义组合请用 intent: "custom"',
+        });
+      }
+    }
+    if (intent === "custom") {
+      if (input.trailing_window !== undefined) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["trailing_window"],
+          message:
+            'intent: "custom" 请在 advanced_pins.relative_clock 中指定相对时钟，不能同时传 trailing_window',
+        });
+      }
+      if (input.advanced_pins === undefined) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["advanced_pins"],
+          message: 'intent: "custom" 必须提供 advanced_pins',
+        });
+      } else if (
+        input.advanced_pins.clock_mode === "fixed" &&
+        input.advanced_pins.relative_clock !== undefined
+      ) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["advanced_pins", "relative_clock"],
+          message: 'clock_mode="fixed" 时不能指定 relative_clock',
+        });
+      }
+    }
+  });
 /** Which pins an upgrade moves to latest. */
 export const upgradeTarget = z.enum(["logic", "vintage", "both"]);
 export type UpgradeTarget = z.output<typeof upgradeTarget>;

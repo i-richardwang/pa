@@ -931,6 +931,14 @@ describe("提案", () => {
     expect(added.view.queryByRole("alert")).toBeNull();
     expect(added.view.getByRole("button", { name: "添加" })).toBeTruthy();
     expect(added.view.queryByRole("button", { name: "修改文字" })).toBeNull();
+    harness.reset();
+
+    const dropped = await openThread(
+      withProposal({ change: { ...savedView, comparison_dropped: true } }),
+    );
+    expect(dropped.view.getByRole("alert").textContent).toBe(
+      "原卡片的一次性诊断对比无法随视图持久化，保存后仅保留当前侧主结果",
+    );
   });
 
   test("指标提案写明口径与差异；发布为官方指标还列出发布目标与核对基准", async () => {

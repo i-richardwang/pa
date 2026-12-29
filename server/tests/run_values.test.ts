@@ -422,13 +422,31 @@ test("capacity failures tell the model to wait and a timeout tells it to narrow"
     assert.equal(result.success, false);
     return describeKernelError(result.error);
   };
-  for (const formulaBad of [
-    queryInput.safeParse({ metrics: [{ inline: { title: "测试", steps: 123 } }] }),
-    queryInput.safeParse({ metrics: [{ inline: {} }] }),
-    queryInput.safeParse({ metrics: [{ aggregate: { title: "测试", source: "s" } }] }),
-    defineInput.safeParse({ title: "测试", steps: 123 }),
-  ])
-    assert.match(parseErr(formulaBad).next_action, /include_guide: true/);
+  for (const [sample, expectedPath] of [
+    [
+      queryInput.safeParse({ metrics: [{ inline: { title: "测试", steps: 123 } }] }),
+      /metrics\.0\.inline\.steps/,
+    ],
+    [queryInput.safeParse({ metrics: [{ inline: {} }] }), /metrics\.0\.inline\.title/],
+    [
+      queryInput.safeParse({ metrics: [{ aggregate: { title: "测试", source: "s" } }] }),
+      /metrics\.0\.aggregate\.time/,
+    ],
+    [defineInput.safeParse({ title: "测试", steps: 123 }), /steps/],
+  ] as const) {
+    const describedErr = parseErr(sample);
+    assert.match(describedErr.next_action, /include_guide: true/);
+    assert.match(describedErr.message, expectedPath);
+  }
+  assert.match(
+    parseErr(queryInput.safeParse({ filters: { add: [{ column: "org_name", op: "bad" }] } }))
+      .message,
+    /filters\.add\.0\.op/,
+  );
+  assert.match(
+    parseErr(queryInput.safeParse({ org_scope: { organizations: [123] } })).message,
+    /org_scope\.organizations\.0/,
+  );
   for (const plainBad of [
     queryInput.safeParse({ metrics: [123] }),
     queryInput.safeParse({ metrics: [{}] }),

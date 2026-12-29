@@ -11,9 +11,11 @@ import {
 } from "@pa/kernel";
 import { z } from "zod";
 import { codeOfStatus, PlatformError } from "../platform/errors.ts";
+import type { WriteChange } from "../protocol/agent.ts";
 
 export type KernelErrorCode =
   | "VALIDATION_ERROR"
+  | "CONFIRMATION_REQUIRED"
   | PresentationErrorCode
   | "FORBIDDEN"
   | "PII_UNAUTHORIZED"
@@ -45,7 +47,14 @@ const CONFLICT_ACTION =
 const STALE_ACTION =
   "数据已发布新版本：请用 query 重新计算最新结果，再基于新的 run_id 查看明细或继续操作。";
 const REPIN_ACTION = '请用 query 传 pin_mode: "latest" 重跑，或在看板中升级该视图后再继续。';
-const FORMULA_SCHEMA_PATHS = new Set(["steps", "aggregate", "inline", "output"]);
+const TOP_FORMULA_FIELDS = new Set(["steps", "aggregate", "output", "params"]);
+const METRIC_FORMULA_FIELDS = new Set(["inline", "aggregate"]);
+
+interface FlatZodIssue {
+  path: readonly PropertyKey[];
+  message: string;
+  missing: boolean;
+}
 
 function isMissingValue(issue: z.core.$ZodIssue): boolean {
   return (
@@ -55,19 +64,78 @@ function isMissingValue(issue: z.core.$ZodIssue): boolean {
   );
 }
 
-/** True when a Zod failure actually occurred inside a custom formula field (including union branches). */
-function hasFormulaIssue(issues: readonly z.core.$ZodIssue[]): boolean {
-  return issues.some((issue) => {
-    if (issue.path.some((part) => FORMULA_SCHEMA_PATHS.has(String(part)))) {
-      return !(issue.path.length === 1 && isMissingValue(issue));
+function isUnionRootMismatch(issue: z.core.$ZodIssue): boolean {
+  return (
+    issue.path.length === 0 && (issue.code === "invalid_type" || issue.code === "unrecognized_keys")
+  );
+}
+
+function selectUnionBranch(
+  branches: readonly (readonly z.core.$ZodIssue[])[],
+): readonly z.core.$ZodIssue[] | undefined {
+  const candidates = branches.filter(
+    (branch) => branch.length > 0 && !branch.some(isUnionRootMismatch),
+  );
+  if (candidates.length === 0) return undefined;
+  if (candidates.length === 1) return candidates[0];
+  const nested = candidates.filter((branch) =>
+    branch.some((sub) => sub.path.length > 1 || (sub.path.length === 1 && !isMissingValue(sub))),
+  );
+  if (nested.length === 1) return nested[0];
+  const pool = nested.length > 0 ? nested : candidates;
+  const scored = pool
+    .map((branch) => ({
+      branch,
+      missingTop: branch.filter((s) => s.path.length === 1 && isMissingValue(s)).length,
+      maxDepth: Math.max(...branch.map((s) => s.path.length)),
+    }))
+    .sort((a, b) => a.missingTop - b.missingTop || b.maxDepth - a.maxDepth);
+  if (
+    scored.length === 1 ||
+    scored[0]!.missingTop < scored[1]!.missingTop ||
+    scored[0]!.maxDepth > scored[1]!.maxDepth
+  ) {
+    return scored[0]!.branch;
+  }
+  return undefined;
+}
+
+/** Unwraps matched `invalid_union` branches so callers see the exact failing nested field path. */
+function flattenZodIssues(
+  issues: readonly z.core.$ZodIssue[],
+  prefix: readonly PropertyKey[] = [],
+): FlatZodIssue[] {
+  const flat: FlatZodIssue[] = [];
+  for (const issue of issues) {
+    const path = [...prefix, ...issue.path];
+    if (issue.code === "invalid_union") {
+      const matched = selectUnionBranch(issue.errors);
+      if (matched) {
+        flat.push(...flattenZodIssues(matched, path));
+        continue;
+      }
     }
-    if (issue.code !== "invalid_union") return false;
-    return issue.errors.some(
-      (branch) =>
-        !branch.some((sub) => sub.code === "unrecognized_keys" && sub.path.length === 0) &&
-        hasFormulaIssue(branch),
-    );
-  });
+    flat.push({ path, message: issue.message, missing: isMissingValue(issue) });
+  }
+  return flat;
+}
+
+function isFormulaPath(path: readonly PropertyKey[]): boolean {
+  const [p0, p1, p2, p3] = path;
+  if (p0 !== undefined && TOP_FORMULA_FIELDS.has(String(p0))) return true;
+  if (p0 === "metrics" && typeof p1 === "number" && p2 !== undefined) {
+    return METRIC_FORMULA_FIELDS.has(String(p2));
+  }
+  if (p0 === "compare_to" && p1 === "metrics" && typeof p2 === "number" && p3 !== undefined) {
+    return METRIC_FORMULA_FIELDS.has(String(p3));
+  }
+  return false;
+}
+
+function hasFormulaIssue(issues: readonly FlatZodIssue[]): boolean {
+  return issues.some(
+    (issue) => isFormulaPath(issue.path) && !(issue.path.length === 1 && issue.missing),
+  );
 }
 
 /**
@@ -80,13 +148,18 @@ export class KernelRequestError extends PlatformError {
   readonly nextAction?: string;
   readonly runId?: string;
   readonly plottableMeasures?: PlottableMeasureInfo[];
+  readonly change?: WriteChange;
   constructor(
     status: number,
     code: KernelErrorCode,
     message: string,
     diagnostics?: KernelDiagnostic[],
     nextAction?: string,
-    extras?: { runId?: string; plottableMeasures?: PlottableMeasureInfo[] },
+    extras?: {
+      runId?: string;
+      plottableMeasures?: PlottableMeasureInfo[];
+      change?: WriteChange;
+    },
   ) {
     super(status, message);
     this.code = code;
@@ -94,6 +167,7 @@ export class KernelRequestError extends PlatformError {
     this.nextAction = nextAction;
     this.runId = extras?.runId;
     this.plottableMeasures = extras?.plottableMeasures;
+    this.change = extras?.change;
   }
 }
 
@@ -125,15 +199,19 @@ export const kernelErrors = {
     verdict: Extract<PresentationVerdict, { status: "invalid" }>,
     capabilities: PresentationCapabilities,
     runId?: string,
+    scopeChanged?: boolean,
   ) => {
+    const scopeNote = scopeChanged
+      ? " 注意：当前账号的组织权限已相对原卡片变化，该新结果已按当前最新权限重新计算。"
+      : "";
     const reuse = runId
       ? `计算结果已保存（run_id: "${runId}"），可直接调用 query({ from: "${runId}", presentation: ... }) 调整展示方式而无需重算。`
       : "";
-    const suggestion = reuse ? `${verdict.suggestion}。${reuse}` : verdict.suggestion;
+    const suggestion = reuse ? `${verdict.suggestion}。${reuse}${scopeNote}` : verdict.suggestion;
     const nextAction =
       verdict.disposition === "ask_user"
-        ? `请按 diagnostics[].suggestion 向用户说明可选指标或展示方式，等用户选择后再继续，不要替用户决定。${reuse}`
-        : `请按 diagnostics[].suggestion 修正 presentation 后重试。${reuse}`;
+        ? `请按 diagnostics[].suggestion 向用户说明可选指标或展示方式，等用户选择后再继续，不要替用户决定。${reuse}${scopeNote}`
+        : `请按 diagnostics[].suggestion 修正 presentation 后重试。${reuse}${scopeNote}`;
     return new KernelRequestError(
       422,
       verdict.code,
@@ -154,6 +232,15 @@ export const kernelErrors = {
       },
     );
   },
+  confirmationRequired: (message: string, nextAction: string, change: WriteChange) =>
+    new KernelRequestError(
+      409,
+      "CONFIRMATION_REQUIRED",
+      message,
+      [diagnostic("PARAM_INVALID", "expect_digest", message, nextAction, "ask_user")],
+      nextAction,
+      { change },
+    ),
   busy: () => new KernelRequestError(429, "TOO_MANY_REQUESTS", "当前分析请求过多，请稍后重试"),
   timeout: (timeoutMs: number) =>
     new KernelRequestError(
@@ -174,6 +261,7 @@ export interface DescribedKernelError {
   diagnostics?: KernelDiagnostic[];
   run_id?: string;
   plottable_measures?: PlottableMeasureInfo[];
+  change?: WriteChange;
 }
 
 function normalizeDiagnostics(diagnostics: KernelDiagnostic[]): KernelDiagnostic[] {
@@ -250,18 +338,20 @@ export function describeKernelError(error: unknown): DescribedKernelError {
       ...(normalized && { diagnostics: normalized }),
       ...(error.runId && { run_id: error.runId }),
       ...(error.plottableMeasures && { plottable_measures: error.plottableMeasures }),
+      ...(error.change && { change: error.change }),
     };
   }
   if (error instanceof KernelError) return describeDiagnosticsFailure(error.diagnostics);
   if (error instanceof z.ZodError) {
-    const needsGuide = hasFormulaIssue(error.issues);
+    const issues = flattenZodIssues(error.issues);
+    const needsGuide = hasFormulaIssue(issues);
     return {
       code: "VALIDATION_ERROR",
       disposition: "retry_with_fix",
       next_action: needsGuide
         ? "请按上述参数路径修正入参；编写自定义公式、aggregate 或 steps 语法不确定时，先调用 catalog({ include_guide: true }) 查阅语法手册。"
         : "请按上述参数路径与约束修正工具入参后重试。",
-      message: error.issues.map((i) => `${i.path.join(".") || "输入"}：${i.message}`).join("；"),
+      message: issues.map((i) => `${i.path.join(".") || "输入"}：${i.message}`).join("；"),
     };
   }
   if (error instanceof PlatformError && [401, 403].includes(error.status))

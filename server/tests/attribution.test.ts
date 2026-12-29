@@ -1247,7 +1247,9 @@ demoTest(
     assert.equal(ordinary.payload.rows[0]?.active_headcount?.value, 580);
     const fresh = await explain(service, localAdmin, ask);
     assert.equal(fresh.scope_changed, true);
-    assert.ok(!("scope_changed" in formatAttributionForAgent(fresh)));
+    const formatted = formatAttributionForAgent(fresh);
+    assert.equal(formatted.scope_changed, true);
+    assert.match(formatted.scope_changed_note ?? "", /组织权限已变化/);
     const level = split(fresh, "job_level_band");
     assert.ok(level.kind === "additive_structure");
     assert.equal(level.slices.find((s) => s.key === "初级")?.contribution, 273);

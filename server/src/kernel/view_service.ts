@@ -6,6 +6,7 @@ import {
   type ClockBinding,
   type ClockSpec,
   type ComposedView,
+  diagnostic,
   executeUnit,
   graphOrgSources,
   isReservedMetricId,
@@ -576,26 +577,32 @@ export class ViewService {
 
   /** What a request by intent writes: a view to archive, or a run to save under its pins. */
   byIntent(principal: Principal, raw: unknown): WriteRequest<ArtifactView> {
-    const { action, view_id, run_id, intent, trailing_window, advanced_pins, ...input } =
-      saveViewInput.parse(raw);
-    if (action === "archive") {
-      if (run_id || intent || trailing_window || advanced_pins || input.presentation)
-        throw kernelErrors.validation(
-          "归档不能同时指定 run_id、intent、trailing_window、advanced_pins 或 presentation",
-        );
-      if (!view_id) throw kernelErrors.validation("归档须指定 view_id");
-      return this.archival(principal, view_id);
-    }
-    if (intent === "snapshot" && trailing_window)
-      throw kernelErrors.validation("snapshot 使用固定时点，不能同时指定 trailing_window");
-    if (!run_id) throw kernelErrors.validation("保存须指定 run_id");
-    const { unit, values } = this.store.getRun(principal, run_id);
-    const relative = trailing_window ? TRAILING[trailing_window] : relativeClockOf(values);
+    const {
+      action,
+      view_id,
+      run_id,
+      intent,
+      trailing_window,
+      advanced_pins,
+      visibility,
+      ...input
+    } = saveViewInput.parse(raw);
+    if (action === "archive") return this.archival(principal, view_id!);
+    const { unit, values } = this.store.getRun(principal, run_id!);
+    const resolvedIntent = intent ?? "live";
+    const pins =
+      resolvedIntent === "custom"
+        ? advanced_pins!
+        : pinsForIntent(
+            resolvedIntent,
+            unit.status,
+            trailing_window ? TRAILING[trailing_window] : relativeClockOf(values),
+          );
     return this.saving(principal, {
       ...input,
-      run_id,
-      ...pinsForIntent(intent ?? "live", unit.status, relative),
-      ...advanced_pins,
+      run_id: run_id!,
+      visibility: visibility ?? "private",
+      ...pins,
     });
   }
 
@@ -627,6 +634,7 @@ export class ViewService {
             source_title: run.view_spec.title,
             ...(description && { description }),
             visibility: draft.visibility,
+            ...(input.drop_comparison && { comparison_dropped: true as const }),
             ...followsOf(draft, run.unit.status),
             ...openingOf(draft, card, targetPayload),
           }),
@@ -868,7 +876,7 @@ export class ViewService {
       );
     const relative =
       input.clock_mode === "relative"
-        ? (relativeClockFrom(input.relative_clock) ?? { kind: "latest" as const })
+        ? (relativeClockFrom(input.relative_clock) ?? relativeClockOf(card.run.values))
         : undefined;
     const {
       title = card.payload.title,
@@ -903,6 +911,25 @@ export class ViewService {
         }
         throw kernelErrors.presentation(verdict, capabilities);
       }
+    }
+    const diagnosticComparison = Boolean(
+      card.payload.comparison && !card.payload.view_spec.compare_to,
+    );
+    if (diagnosticComparison && !input.drop_comparison) {
+      throw new KernelError([
+        diagnostic(
+          "PARAM_INVALID",
+          "drop_comparison",
+          "该卡片包含一次性诊断对比（无法随视图持久化重放），直接保存只会保留当前侧主结果并丢弃对比",
+          "请先征得用户同意：若确认仅保存当前侧主结果，调用 save_view 并传 drop_comparison: true（加入看板请先保存视图再传 view_id）；若需持久化对比，请先用 query 的同比/环比/时间偏移或筛选切片重新对比后再保存",
+          "ask_user",
+        ),
+      ]);
+    }
+    if (!diagnosticComparison && input.drop_comparison) {
+      throw kernelErrors.validation(
+        "当前卡片不包含需要丢弃的一次性诊断对比，无需传 drop_comparison",
+      );
     }
     const normalized = presentation !== undefined ? normalizePresentation(presentation) : undefined;
     const wording = { title, ...(description?.trim() && { description: description.trim() }) };
@@ -998,8 +1025,8 @@ export class ViewService {
       ...input
     }: Pick<
       z.output<typeof saveViewInput>,
-      "intent" | "title" | "description" | "visibility" | "presentation"
-    > & { run_id: string },
+      "title" | "description" | "visibility" | "presentation"
+    > & { run_id: string; intent?: "live" | "snapshot" },
     preset: BoardSummary["preset"],
     envelope: ExecutionEnvelope = {},
   ) {

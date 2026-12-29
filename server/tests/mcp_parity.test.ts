@@ -106,7 +106,7 @@ test("an external MCP host gets the built-in agent's instructions, tools, schema
       const query = (args: object) => request("tools/call", { name: "query", arguments: args });
       const ambiguous = await query(roster);
       assert.equal(ambiguous.isError, true);
-      assert.match(JSON.stringify(ambiguous.content), /一个人群/);
+      assert.match(JSON.stringify(ambiguous.content), /共有 2 行.*overall_row.*限定到 1 行/);
       const empty = await both("query", {
         ...roster,
         filters: [{ column: "org_name", op: "eq", value: "Org X" }],

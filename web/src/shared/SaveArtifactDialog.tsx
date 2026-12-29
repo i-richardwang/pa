@@ -6,7 +6,12 @@ import { type FormEvent, type ReactElement, useState } from "react";
 import { errorText } from "#/lib/errors";
 import { useSaveArtifactMutation } from "#/queries";
 import { UPDATE_OPTIONS, VISIBILITY_OPTIONS } from "#/shared/choice_options";
-import { applySaveIntent, defaultPinForm, type PinForm } from "#/shared/saved_view";
+import {
+  applySaveIntent,
+  defaultPinForm,
+  hasDiagnosticComparison,
+  type PinForm,
+} from "#/shared/saved_view";
 import {
   ChoiceCards,
   ChoiceLine,
@@ -68,7 +73,10 @@ function SaveArtifactForm({
       form.visibility !== "private" ||
       strategyKey !== "live",
   );
-  const presentation = useSavePresentation(payload, saveSource, form, strategyKey);
+  const diagnosticComparison = hasDiagnosticComparison(payload);
+  const presentation = useSavePresentation(payload, saveSource, form, strategyKey, {
+    dropComparison: diagnosticComparison,
+  });
   const error = errorText(presentation.error);
 
   function patchMeta(next: Pick<Partial<PinForm>, "title" | "description" | "visibility">): void {
@@ -91,6 +99,13 @@ function SaveArtifactForm({
       <DialogBody>
         <div className="grid gap-4">
           {error ? <Alert tone="danger" title={error} role="alert" /> : null}
+          {diagnosticComparison ? (
+            <Alert
+              tone="warning"
+              title="该对比仅用于当前查看，保存视图后仅保留当前侧结果"
+              role="alert"
+            />
+          ) : null}
           <Field label="名称">
             <Input
               maxLength={200}
@@ -136,7 +151,7 @@ function SaveArtifactForm({
           type="submit"
           variant="primary"
         >
-          存为视图
+          {diagnosticComparison ? "仅保存当前侧" : "存为视图"}
         </Button>
       </DialogFooter>
     </DialogForm>
