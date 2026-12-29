@@ -83,7 +83,10 @@ export function reviseParagraphs(
   for (const { paragraph, before, after } of edits) {
     const target = paragraphs[paragraph - 1];
     if (!target || target.raw !== before)
-      throw kernelErrors.conflict("段落与原文不一致，请重新读取正文后再修改");
+      throw kernelErrors.conflict(
+        "段落与原文不一致，请重新读取正文后再修改",
+        "请重新调用 catalog({ inspect: { boards: [board_id] } }) 读取最新正文与 paragraph_lines 后再提交修订。",
+      );
     if (pending.has(target.start)) throw kernelErrors.validation("一次修改不能重复指定同一段");
     if (before === after) throw kernelErrors.validation("修改前后内容相同");
     pending.set(target.start, after);

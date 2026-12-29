@@ -58,9 +58,9 @@ const aggregateShapeInput = z.strictObject({
 });
 export const aggregateMetricInput = z.union([aggregateShapeInput, z.string()]);
 const metricCallArgs = {
-  as: ident.optional(),
-  params: z.record(ident, z.unknown()).optional().describe("参数值，null 恢复默认"),
-  measures: ViewMetricRefSchema.shape.measures,
+  as: ident.optional().describe("输出列别名"),
+  params: z.record(ident, z.unknown()).optional().describe("业务参数值，null 恢复默认"),
+  measures: ViewMetricRefSchema.shape.measures.describe("primary 仅主指标，all 全部子指标"),
 };
 /** One metric slot in a query: named metric, local reference, inline DAG or aggregate shorthand. */
 export const metricItemInput = z
@@ -83,13 +83,15 @@ export const metricItemInput = z
   ])
   .meta({ id: "MetricItem" });
 export const queryFilterInput = z.strictObject({
-  column: ident,
+  column: ident.describe("筛选字段名"),
   op: z
     .enum(ViewFilterSchema.options.flatMap((s) => s.shape.op.options))
-    .describe("仅用 is_null/is_not_null 判空")
+    .describe(
+      "传入 values 默认 in，否则默认 eq；判空只用 is_null / is_not_null（勿传 value: null）",
+    )
     .optional(),
-  value: ScalarSchema.optional(),
-  values: z.array(ScalarSchema).min(1).optional(),
+  value: ScalarSchema.optional().describe("单值条件（用于 eq/neq/gt/gte/lt/lte）"),
+  values: z.array(ScalarSchema).min(1).optional().describe("多值集合（用于 in/not_in）"),
 });
 /**
  * The organization narrowing a request writes into a view: a list of clauses a row must all pass.
@@ -101,30 +103,63 @@ export const querySliceInput = z.strictObject({
   clock: clockShorthandSchema.optional(),
   metrics: z.array(metricItemInput).min(1).optional(),
   filters: z.array(queryFilterInput).optional(),
-  org_scope: orgScopeInput.nullable().describe("取交集，对照侧替换，null 清除，受授权限制"),
+  org_scope: orgScopeInput
+    .nullable()
+    .describe("对照侧组织范围：传入替换主查询范围，传 null 对照全部授权范围，省略沿用主查询范围"),
 });
 /** A view's display hints as a request writes them: unknown keys are refused. */
 const presentationInput = PresentationInputSchema.optional().describe(
-  "仅按明确要求指定图表，plot 引用 plottable_measures 原始列名",
+  "展示方式（默认自动推荐，仅按明确要求指定图表或表格时传）：plot 可选 series、rank（含 delta 差值条）或 matrix，指标名须取自 plottable_measures",
 );
 const queryFields = querySliceInput.extend({
-  clock: querySliceInput.shape.clock.describe(
-    "latest、YYYY-MM、YYYY-MM-DD、YYYY-MM..YYYY-MM、last_N_months / last_N_years、时点数组或 ClockSpec",
+  metrics: querySliceInput.shape.metrics.describe(
+    "查询指标列表（新查询必填）：支持指标 ID、带参数/别名的对象、单源 aggregate 简写或 inline 自定义公式，可多指标并排混查",
   ),
-  from: z.string().min(1).optional().describe("官方视图、已存视图或本人的 run_id"),
-  pin_mode: z.enum(["pinned", "latest"]).optional(),
-  group_by: ViewSpecSchema.shape.group_by,
+  clock: querySliceInput.shape.clock.describe(
+    '观察时点或时段，默认 latest（续查继承）：支持 "latest"、"YYYY-MM"、"YYYY-MM-DD"、"YYYY-Q1"、"YYYY"、"YYYY-MM..YYYY-MM"、"last_6_months" / "last_N_years"、时点数组或 ClockSpec 对象',
+  ),
+  from: z
+    .string()
+    .min(1)
+    .optional()
+    .describe(
+      "续查起点：官方视图 ID、已存视图 ID 或本人的 run_id（不能传指标 ID）；仅传 run_id 与 presentation 换图不重算",
+    ),
+  pin_mode: z
+    .enum(["pinned", "latest"])
+    .optional()
+    .describe(
+      '配合 from 使用："pinned"（默认）按视图或原运行自身策略重放，"latest" 改用最新数据与允许升级的口径',
+    ),
+  group_by: ViewSpecSchema.shape.group_by.describe(
+    "分组维度列名列表；新查询省略按最小合法粒度汇总，续查传 [] 清除可选分组（须保留 required_group_by，固定分组指标不可取消）",
+  ),
+  filters: querySliceInput.shape.filters.describe(
+    "切片筛选条件（各项取交集，数值按基本单位如 5% 填 0.05）；续查省略继承，传入数组整体替换（追加须带回原筛选），传 [] 清除",
+  ),
+  org_scope: orgScopeInput
+    .nullable()
+    .describe(
+      '按组织或部门缩小范围（受授权限制），例：[{"kind":"scoped","organizations":["组织名"]}] 或 department_ids；多项取交集，续查传 null 清除继承范围',
+    ),
   sort: z
     .union([z.string(), z.array(z.string()), ViewSpecSchema.shape.sort.unwrap()])
     .optional()
-    .describe("-列降序、+列升序；对照支持 delta、abs_delta、pct_change"),
-  limit: ViewSpecSchema.shape.limit.nullable().describe("null 清除继承的条数限制").optional(),
+    .describe(
+      '排序规则：支持 "-指标"（降序）/"+维度"（升序）或对象数组；对比排行传 [{column:"指标列名",direction:"desc",value:"delta"}]（支持 delta/abs_delta/pct_change）',
+    ),
+  limit: ViewSpecSchema.shape.limit
+    .nullable()
+    .describe("返回行数上限，常与 sort 配合取 Top N；续查传 null 清除继承限制")
+    .optional(),
   compare_to: z
     .union([z.string().min(1), querySliceInput, ComparisonShiftSchema])
     .nullable()
     .optional()
-    .describe("省略继承可重放对照，null 清除；一次性用 latest 或 run_id"),
-  presentation: PresentationInputSchema.optional(),
+    .describe(
+      '对比目标："yoy"（同比）、"mom"（环比）、{shift:{years:-2}}、切片对象（如 {clock:"2025-11"} 或 {org_scope:null}）、"baseline"（对比官方）、"latest"（已存视图对比最新）或已有 run_id；续查省略继承可重放对照，传 null 取消',
+    ),
+  presentation: presentationInput,
   present: z
     .union([
       z.boolean(),
@@ -134,7 +169,9 @@ const queryFields = querySliceInput.extend({
       }),
     ])
     .optional()
-    .describe("false 静默，名单用 records"),
+    .describe(
+      '前台呈现：默认 true 展示卡片；中间核对设 false；用户明确要看名单/构成记录时传 {records:true}（多指标传列名数组），查看整体行加 row:"overall"',
+    ),
 });
 export const queryInput = queryFields;
 
@@ -161,31 +198,34 @@ const viewSliceArgs = {
 };
 /** A figure whoever certifies knows from elsewhere, as it reads there: 3.2% is 0.032 to 3 decimals. */
 const certificationCheckInput = z.strictObject({
-  clock: clockShorthandSchema,
+  clock: clockShorthandSchema.describe("固定时点（不支持 last_N_*）"),
   group_by: viewFields.group_by,
   params: z.record(z.string(), z.unknown()).optional(),
-  row_where: z.record(z.string(), ScalarSchema).optional(),
-  column: z.string().min(1),
-  expect: z.number().describe("基本单位值，3.2% 填 0.032，3.2 万元填 32000 元"),
+  row_where: z
+    .record(z.string(), ScalarSchema)
+    .optional()
+    .describe("多行结果时定位唯一行的维度键值"),
+  column: z.string().min(1).describe("核对的指标列名"),
+  expect: z.number().describe("基本单位期望值（3.2% 填 0.032，3.2 万元填 32000）"),
   decimals: FigurePrecisionSchema.describe(
-    "基本单位小数位，3.2% 填 3，3.2 万元填 -3。0 为精确整数，units 为四舍五入到个位",
+    "基本单位小数位（3.2% 填 3，3.2 万元填 -3；0 精确整数，units 取整到个位）",
   ),
 });
 
 /** Which metric to certify and under what official name; how it computes is not up for change. */
 export const certifyInput = z.strictObject({
-  metric_id: ident.describe("个人指标"),
-  version_to_certify: z.string().optional(),
-  id: ident.refine((id) => !isReservedMetricId(id), "请使用业务指标标识"),
-  version: z.string().min(1).max(40),
-  title: z.string().trim().min(1).max(200).optional().describe("省略时沿用原名"),
-  domain: DomainSchema.optional(),
-  description: z.string().max(2000).optional(),
+  metric_id: ident.describe("待认证的个人指标 ID"),
+  version_to_certify: z.string().optional().describe("个人版本号，省略取最新"),
+  id: ident.refine((id) => !isReservedMetricId(id), "请使用业务指标标识").describe("官方指标 ID"),
+  version: z.string().min(1).max(40).describe("官方版本号"),
+  title: z.string().trim().min(1).max(200).optional().describe("官方名称，省略沿用原名"),
+  domain: DomainSchema.optional().describe("所属业务域"),
+  description: z.string().max(2000).optional().describe("官方口径说明"),
   checks: z
     .array(certificationCheckInput)
     .max(50)
     .default([])
-    .describe("外部已核对的数值，须与真实数据相符；最新结果没有可留底的数值时必填"),
+    .describe("外部已核对的真实数值；无留底值或含无默认参数时必填"),
 });
 
 export const relativeClock = z.discriminatedUnion("kind", [
@@ -216,15 +256,28 @@ export const saveArtifactInput = z.strictObject({
 });
 
 export const saveViewInput = z.strictObject({
-  action: z.enum(["save", "archive"]).optional(),
-  view_id: artifactId.optional(),
-  intent: z.enum(["live", "snapshot"]).optional(),
-  run_id: artifactId.optional(),
-  title: saveArtifactInput.shape.title,
-  description: saveArtifactInput.shape.description,
-  visibility: saveArtifactInput.shape.visibility,
+  action: z
+    .enum(["save", "archive"])
+    .optional()
+    .describe('操作类型：默认 "save" 保存新视图，"archive" 归档已有视图'),
+  view_id: artifactId.optional().describe('要归档的视图 ID（仅 action="archive" 时必填）'),
+  intent: z
+    .enum(["live", "snapshot"])
+    .optional()
+    .describe(
+      '保存意图（默认 "live"）："live" 动态追踪最新数据与时钟，"snapshot" 定格口径、数据版本与时点',
+    ),
+  run_id: artifactId.optional().describe("要保存的查询 run_id（保存时必填）"),
+  title: saveArtifactInput.shape.title.describe("视图标题（省略时沿用原查询标题）"),
+  description: saveArtifactInput.shape.description.describe("视图说明（可选）"),
+  visibility: saveArtifactInput.shape.visibility.describe(
+    '可见范围：默认 "private" 仅本人可见，"shared" 共享给其他成员（仍按各自权限裁剪数据）',
+  ),
   presentation: saveArtifactInput.shape.presentation,
-  trailing_window: z.enum(["latest", "last_6_months", "last_12_months"]).optional(),
+  trailing_window: z
+    .enum(["latest", "last_6_months", "last_12_months"])
+    .optional()
+    .describe("动态追踪的相对时间窗口（仅用于 live，不能与 snapshot 同传）"),
   advanced_pins: z
     .strictObject({
       logic_mode: saveArtifactInput.shape.logic_mode.removeDefault().optional(),
@@ -232,7 +285,8 @@ export const saveViewInput = z.strictObject({
       clock_mode: saveArtifactInput.shape.clock_mode.removeDefault().optional(),
       relative_clock: relativeClockInput.optional(),
     })
-    .optional(),
+    .optional()
+    .describe("高级锁定策略覆盖（仅需自定义口径/数据版本/时钟组合时使用，一般用 intent 即可）"),
 });
 /** Which pins an upgrade moves to latest. */
 export const upgradeTarget = z.enum(["logic", "vintage", "both"]);
@@ -268,22 +322,23 @@ export const runIdInput = z.strictObject({ run_id: z.string().min(1) });
 export const metricRecipeInput = runIdInput.extend({
   measure: ident.describe("指标列名，返回该列所属指标的配方"),
 });
-export const explainInput = runIdInput.extend({
-  measure: ident.optional().describe("指标列名，卡片只有一个指标列时可省略"),
+export const explainInput = z.strictObject({
+  run_id: z.string().min(1).describe("单时点或对比卡片的 run_id，或已有归因的 attr_ 标识"),
+  measure: ident.optional().describe("待拆解的指标列名（单指标卡可省略）"),
   dimensions: z
     .array(ident)
     .min(1)
     .max(MAX_ATTRIBUTION_DIMENSIONS)
     .optional()
-    .describe("指定时仅计算所选维度，省略时扫描分类维度"),
+    .describe("指定拆解维度键；省略时扫描可用分类维度"),
   top_n: z
     .number()
     .int()
     .min(1)
     .max(MAX_ATTRIBUTION_SLICES)
     .optional()
-    .describe(`每个维度返回的分组数，默认 ${DEFAULT_ATTRIBUTION_SLICES}，卡片始终含全部分组`),
-  present: z.boolean().optional(),
+    .describe(`每维返回的代表分组数，默认 ${DEFAULT_ATTRIBUTION_SLICES}（卡片含全量）`),
+  present: z.boolean().optional().describe("默认 true 展示卡片，false 静默"),
 });
 export const rerunCardInput = z.strictObject({
   require_same_org_scope: z.literal(true).optional(),

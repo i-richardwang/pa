@@ -159,12 +159,19 @@ export function commitWrite<T>(
 
 /** What every tool that writes also takes: a look at the change first, then a hold on it. */
 export const WRITE_CONTROLS = {
-  dry_run: z.boolean().optional().describe("只返回将写入的内容与 digest，不执行"),
-  expect_digest: z.string().optional().describe("dry_run 的 digest，不一致则拒绝执行"),
+  dry_run: z.boolean().optional().describe("预演开关：true 时仅返回待写入摘要与 digest，不落库"),
+  expect_digest: z
+    .string()
+    .optional()
+    .describe("安全校验：填入 dry_run 返回的 digest，状态变化时拒绝执行"),
 };
 export type WriteControls = { dry_run?: boolean; expect_digest?: string };
 
-const planMoved = () => kernelErrors.conflict("状态已变化，请确认最新内容后再提交");
+const planMoved = () =>
+  kernelErrors.conflict(
+    "状态已变化，请确认最新内容后再提交",
+    "目标对象或依赖数据已变化：如使用了 expect_digest，请重新传 dry_run: true 获取最新摘要与 digest 后再提交；看板修订请先重读原件。",
+  );
 
 /** Refuses a write that is no longer the one its caller reviewed. */
 export function requireDigest({ planDigest }: Plan<unknown>, expected?: string): void {

@@ -281,7 +281,7 @@ test("the model endpoint receives exactly the MCP model tools, schemas and instr
       const request = sent.at(-1)!;
       assert.deepEqual(request.messages[0], {
         role: "system",
-        content: `${surface.instructions}\n${HOST_NOTE}`,
+        content: `${surface.instructions}\n\n${HOST_NOTE}`,
       });
       const agentTools = new Map(request.tools.map((t) => [t.function.name, t.function]));
       assert.deepEqual(

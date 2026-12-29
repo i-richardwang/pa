@@ -39,11 +39,14 @@ const widths = { full: 12, "2/3": 8, "1/2": 6, "1/3": 4, "1/4": 3 };
 const id = z.string().min(1).max(200);
 const tile = z
   .strictObject({
-    run_id: id.optional(),
-    view_id: id.optional(),
-    markdown: markdownText.optional(),
+    run_id: id.optional().describe("将某次查询保存为视图瓦片（与 view_id/markdown 互斥）"),
+    view_id: id.optional().describe("引用已有视图 ID（与 run_id/markdown 互斥）"),
+    markdown: markdownText.optional().describe("Markdown 文本瓦片（与 run_id/view_id 互斥）"),
     presentation: saveViewInput.shape.presentation,
-    width: z.enum(["full", "2/3", "1/2", "1/3", "1/4"]).optional(),
+    width: z
+      .enum(["full", "2/3", "1/2", "1/3", "1/4"])
+      .optional()
+      .describe("网格布局宽度，Markdown 默认 full，视图默认 1/2"),
   })
   .refine(
     (t) => [t.run_id, t.view_id, t.markdown].filter(Boolean).length === 1,
@@ -55,9 +58,9 @@ const tile = z
   });
 const replacement = z
   .strictObject({
-    tile_id: id,
-    view_id: id.optional(),
-    run_id: id.optional(),
+    tile_id: id.describe("要替换的原视图瓦片 tile_id"),
+    view_id: id.optional().describe("新视图 ID（与 run_id 互斥）"),
+    run_id: id.optional().describe("用新查询保存并替换（与 view_id 互斥）"),
     presentation: saveViewInput.shape.presentation,
   })
   .refine(
@@ -66,29 +69,71 @@ const replacement = z
   );
 export const boardInput = z
   .strictObject({
-    action: z.enum(["create", "add_tile", "edit_text", "revise", "freeze_report", "archive"]),
-    revision: z.int().positive().optional(),
-    replacements: z.array(replacement).min(1).max(MAX_BOARD_TILES).optional(),
-    order: z.array(id).min(2).max(MAX_BOARD_TILES).optional(),
+    action: z
+      .enum(["create", "add_tile", "edit_text", "revise", "freeze_report", "archive"])
+      .describe(
+        "操作类型：create 创建、add_tile 追加瓦片、revise 组合修订（文字/换图/调序）、edit_text 仅改文字、freeze_report 定稿报告、archive 归档",
+      ),
+    revision: z
+      .int()
+      .positive()
+      .optional()
+      .describe("原件当前版本号（edit_text / revise 必填，由 catalog.inspect.boards 获取）"),
+    replacements: z
+      .array(replacement)
+      .min(1)
+      .max(MAX_BOARD_TILES)
+      .optional()
+      .describe("仅用于 revise：替换本页可用视图瓦片，不影响其他看板"),
+    order: z
+      .array(id)
+      .min(2)
+      .max(MAX_BOARD_TILES)
+      .optional()
+      .describe(
+        "仅用于 revise：按最终阅读顺序列出全部原 tile_id 各一次（网格沿用原格位，不可用项保持原位）",
+      ),
     edits: z
       .array(
         z.strictObject({
-          tile_id: id,
-          paragraph: z.int().positive(),
-          before: markdownText,
-          after: markdownText,
+          tile_id: id.describe("文本瓦片 tile_id"),
+          paragraph: z
+            .int()
+            .positive()
+            .describe("块内从 1 起的普通段落序号（对应 paragraph_lines 的第 N 项，勿传行号值）"),
+          before: markdownText.describe("完整原段 Markdown，用于校验未改动"),
+          after: markdownText.describe("修改后的单段 Markdown"),
         }),
       )
       .min(1)
       .max(MAX_BOARD_TILES)
-      .optional(),
-    board_id: id.optional(),
-    title: id.trim().min(1).optional(),
-    description: z.string().max(2000).optional(),
-    preset: z.enum(["dashboard", "report"]).optional(),
-    layout_mode: BoardLayoutSchema.optional(),
-    visibility: z.enum(["private", "shared"]).optional(),
-    tiles: z.array(tile).max(MAX_BOARD_TILES).optional(),
+      .optional()
+      .describe("用于 edit_text / revise：仅润色或修订文字段落，须沿用原数据依据"),
+    board_id: id.optional().describe("目标看板 ID（除 create 外均必填）"),
+    title: id.trim().min(1).optional().describe("看板标题（create 必填）"),
+    description: z.string().max(2000).optional().describe("看板说明（create 可选）"),
+    preset: z
+      .enum(["dashboard", "report"])
+      .optional()
+      .describe(
+        '数据策略（create 可选，默认 dashboard）："dashboard" 支持动态追踪，"report" 仅容纳锁定视图',
+      ),
+    layout_mode: BoardLayoutSchema.optional().describe(
+      '排版方式（create 可选）："grid" 网格按 width 排版，"document" 报告按顺序流式排版',
+    ),
+    visibility: z
+      .enum(["private", "shared"])
+      .optional()
+      .describe(
+        '可见范围（create 可选，默认 "private"）："shared" 共享给其他成员——视图数据按查看者权限重新计算，但标题、说明与 Markdown 正文向所有查看者原样展示、不随权限裁剪，切勿写入超出共享范围的数据',
+      ),
+    tiles: z
+      .array(tile)
+      .max(MAX_BOARD_TILES)
+      .optional()
+      .describe(
+        "瓦片列表（create 可选，add_tile 必传且非空），每项填 run_id、view_id 或 markdown 之一",
+      ),
   })
   .refine(
     ({
@@ -379,7 +424,11 @@ export function boardWrite(
         throw kernelErrors.forbidden("只有看板所有者可以修改该看板");
       if (board?.archived) throw kernelErrors.conflict("看板已归档，无法修改");
       if (board && revision) {
-        if (board.revision !== revision) throw kernelErrors.conflict(BOARD_MOVED);
+        if (board.revision !== revision)
+          throw kernelErrors.conflict(
+            BOARD_MOVED,
+            "看板已更新，请重新调用 catalog({ inspect: { boards: [board_id] } }) 读取最新 revision 和正文后再提交修订。",
+          );
         return planRevision(kernel, p, boards, board, { edits, replacements, order }, budgeted);
       }
       const target = board ?? {

@@ -407,7 +407,11 @@ export class KernelStore {
   /** Returns the caller's own retained card; anything else is indistinguishable from missing. */
   getRun(principal: Principal, cardId: string): KernelRunRecord {
     const run = this.findRun(principal, cardId);
-    if (!run) throw kernelErrors.notFound("分析结果不存在或已过期，请重新运行分析");
+    if (!run)
+      throw kernelErrors.notFound(
+        "分析结果不存在或已过期，请重新运行分析",
+        "该 run_id 不存在或已过期，请用 query 重新查询后再继续。",
+      );
     return run;
   }
   findRun(principal: Principal, cardId: string): KernelRunRecord | undefined {
@@ -427,13 +431,21 @@ export class KernelStore {
   /** Only attribution evidence and re-admission can read internal runs. */
   getAttributionRun(principal: Principal, runId: string): KernelRunRecord {
     const run = this.retainedRun(principal, runId);
-    if (!run) throw kernelErrors.notFound("分析结果不存在或已过期，请重新运行分析");
+    if (!run)
+      throw kernelErrors.notFound(
+        "分析结果不存在或已过期，请重新运行分析",
+        "该 run_id 不存在或已过期，请用 query 重新查询后再继续。",
+      );
     return run;
   }
 
   private retainedRun(principal: Principal, cardId: string): KernelRunRecord | undefined {
     if (isAttributionId(cardId))
-      throw kernelErrors.validation("该句柄是归因结果而非卡片，请改用它的 base_run_id");
+      throw kernelErrors.validation(
+        "该句柄是归因结果而非卡片，请改用它的 base_run_id",
+        undefined,
+        "请改用该归因结果返回中的 base_run_id 调用 query、save_view 或 create_export 等工具。",
+      );
     const now = this.now().toISOString();
     const own = this.db.prepare(
       `SELECT * FROM kernel_run WHERE id = ? AND user_id = ? AND ${RETAINED}`,
@@ -558,9 +570,17 @@ export class KernelStore {
         `SELECT * FROM kernel_attribution AS a WHERE a.id = ? AND a.user_id = ? AND ${LIVE_ATTRIBUTION}`,
       )
       .get(id, principal.userId, this.now().toISOString()) as Row | undefined | null;
-    if (!row) throw kernelErrors.notFound("归因结果不存在或已过期，请重新拆解");
+    if (!row)
+      throw kernelErrors.notFound(
+        "归因结果不存在或已过期，请重新拆解",
+        "该归因结果不存在或已过期，请对原卡片重新调用 explain。",
+      );
     const parsed = FindingsShape.safeParse(JSON.parse(String(row.attribution_json)));
-    if (!parsed.success) throw kernelErrors.notFound("归因结果已过期，请重新拆解");
+    if (!parsed.success)
+      throw kernelErrors.notFound(
+        "归因结果已过期，请重新拆解",
+        "该归因结果已过期，请对原卡片重新调用 explain。",
+      );
     const members = this.db
       .prepare("SELECT dimension, run_id FROM kernel_attribution_run WHERE attribution_id = ?")
       .all(id) as Row[];

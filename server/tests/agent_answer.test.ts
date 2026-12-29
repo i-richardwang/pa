@@ -440,6 +440,13 @@ test("any long result that was read folds, the directory that heads the session 
     ...run("catalog", long),
     ...run("lookup", long),
     ...run("query", JSON.stringify({ code: "KERNEL_DIAGNOSTICS", message: long })),
+    ...run("query", JSON.stringify({ run_id: "run_1", title: "在职人数（按组织）", text: long })),
+    ...run(
+      "query",
+      JSON.stringify({ run_id: "run_2", title: `${"甲".repeat(42)}`, text: long }),
+      "c_query_2",
+    ),
+    ...run("query", JSON.stringify({ run_id: "run_3", title: "   ", text: long }), "c_query_3"),
     ...run("explain", JSON.stringify({ run_id: "attr_1", text: long })),
     ...run("board", '{"ok":true}'),
     ...run(madeUp, long),
@@ -460,6 +467,9 @@ test("any long result that was read folds, the directory that heads the session 
       again("catalog"),
       again("lookup"),
       again("query"),
+      "（较早查询结果已折叠，run_id=run_1，标题「在职人数（按组织）」；如需明细数值请重新查询或引用该 run_id）",
+      `（较早查询结果已折叠，run_id=run_2，标题「${"甲".repeat(40)}…」；如需明细数值请重新查询或引用该 run_id）`,
+      "（较早查询结果已折叠，run_id=run_3；如需明细数值请重新查询或引用该 run_id）",
       "（较早查询结果已折叠，run_id=attr_1；如需明细数值请重新查询或引用该 run_id）",
       '{"ok":true}',
       long,
@@ -953,7 +963,8 @@ test("a question beside other calls is put off until their results are read", ()
           .map((m) => JSON.parse(m.content) as Record<string, unknown>);
         assert.deepEqual(asked, {
           ok: false,
-          message: "`ask_user` 须单独调用，请先读取工具结果后再决定是否追问",
+          message:
+            "`ask_user` 不能与其他工具同时调用；请先完成当前工具查询并读取结果，再决定是否单独调用 `ask_user`。",
         });
         assert.ok(read!.run_id);
         return [call("ask_user", { question: "选哪个？", options: [QUESTION.options[0]] })];

@@ -7,7 +7,7 @@ import {
   type OutputColumn,
   type QueryComparison,
 } from "@pa/kernel";
-import { formatQueryForAgent } from "../src/kernel/agent_format.ts";
+import { ANSWER_HINT, formatQueryForAgent } from "../src/kernel/agent_format.ts";
 import { crystalCsv, csvFilename } from "../src/kernel/card_actions.ts";
 import { projectResultTable } from "@pa/kernel/protocol";
 
@@ -294,6 +294,7 @@ test("a model reads up to a hundred rows whole and thirty of a longer result", (
     [100, 100, 100, false],
   );
   assert.equal("truncation_note" in whole, false);
+  assert.equal(whole.answer_hint, ANSWER_HINT);
   assert.equal(whole.console_url, "https://pa.example/explore?run=run_1");
 
   const long = formatQueryForAgent(many(101), { baseUrl });
@@ -302,14 +303,12 @@ test("a model reads up to a hundred rows whole and thirty of a longer result", (
     [30, 30, 101, true],
   );
   assert.ok(long.truncation_note);
+  assert.equal(long.answer_hint, ANSWER_HINT);
   assert.equal(long.console_url, "https://pa.example/explore?run=run_1");
   assert.equal(long.truncation_reason, "row_limit");
   assert.match(long.truncation_note, /超过 100 行，仅返回前 30 行，共 101 行/);
   assert.match(long.truncation_note, /并非按指标从高到低/);
-  assert.match(
-    long.truncation_note,
-    /用户能看到结果卡时.*无需复述链接.*create_export.*console_url/,
-  );
+  assert.match(long.truncation_note, /create_export.*console_url/);
 
   const note = (view: Partial<CrystalBoxPayload["view_spec"]>) => {
     const payload = many(101);
@@ -354,8 +353,21 @@ test("a wide table is cut to the character budget, however few rows it has", () 
     assert.match(none.truncation_note, new RegExp(`已省略预览行，共 ${count} 行。`));
     assert.doesNotMatch(none.truncation_note, /仅返回前|预览行按/);
     assert.ok(none.console_url);
+    assert.equal("answer_hint" in none, false);
     assert.ok(JSON.stringify(none).length <= 24_000);
   }
+});
+
+test("多行展示卡片附带精简表达提示，单行、空表、静默与名单展开均不附带", () => {
+  assert.equal(formatQueryForAgent(many(2)).answer_hint, ANSWER_HINT);
+  assert.equal("answer_hint" in formatQueryForAgent(many(1)), false);
+  assert.equal("answer_hint" in formatQueryForAgent(many(0)), false);
+  assert.equal("answer_hint" in formatQueryForAgent(many(5), { card_presented: false }), false);
+  assert.equal(
+    "answer_hint" in
+      formatQueryForAgent(many(5), { records: [{ measure: "headcount", row: "overall" }] }),
+    false,
+  );
 });
 
 test("a preview keeps every difference on its row and lists none apart", () => {

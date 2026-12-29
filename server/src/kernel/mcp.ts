@@ -42,6 +42,15 @@ const SCOPES = [
 type WidgetScope = (typeof SCOPES)[number];
 const WIDGET_TOKEN_FORBIDDEN = "这张卡片已过期，请在对话里重新查询";
 
+const CARD_TOOL_ALTERNATIVES: Record<WidgetScope, string> = {
+  rerun_card: "请改用 query，传 from: 原 run_id 并附带要调整的条件。",
+  list_dimension_values: "请改用 lookup 的 dimensions 查找维度合法筛选值。",
+  compare_baseline: '请改用 query，传 from: 原 run_id 与 compare_to: "baseline"。',
+  metric_recipe: "请改用 catalog，传 inspect: { run_id, measure } 查看指标配方。",
+  explain_card: "请改用 explain 并传入同一 run_id。",
+  export_csv: "请改用 create_export 并传入同一 run_id。",
+};
+
 /** The refusal of a card tool: a card is told its token ran out, a model which tool is its own. */
 function cardToolRefusal(tool: string, token: unknown): DescribedKernelError {
   if (typeof token === "string" && token.trim())
@@ -55,9 +64,8 @@ function cardToolRefusal(tool: string, token: unknown): DescribedKernelError {
     // Nothing the caller may not see was asked for, so the advice to check permissions is wrong.
     disposition: "retry_with_fix",
     next_action:
-      tool === "export_csv"
-        ? "请改用 create_export 并传入同一 run_id。"
-        : "请改用 query、explain 等模型工具完成同样的分析。",
+      CARD_TOOL_ALTERNATIVES[tool as WidgetScope] ??
+      "请改用 query、explain 等模型工具完成同样的分析。",
   };
 }
 
@@ -271,7 +279,10 @@ export function createKernelMcpServer(
     server,
     "crystal",
     CRYSTAL_CARD_URI,
-    { _meta: { ui }, description: "透明口径分析结果" },
+    {
+      _meta: { ui },
+      description: "PA 透明口径分析结果卡片（展示图表、数据表、可信等级、口径与数据水位）",
+    },
     async () => ({
       contents: [
         {
@@ -280,7 +291,8 @@ export function createKernelMcpServer(
           text: await widgetHtml(join(webDir, "widget", "crystal.html")),
           _meta: {
             ui,
-            "openai/widgetDescription": "呈现分析结果、可信等级、口径与数据水位",
+            "openai/widgetDescription":
+              "展示人员分析结果图表与数据表，附带可信等级、业务口径与数据水位",
             "openai/widgetPrefersBorder": false,
             "openai/widgetCSP": { connect_domains: [], resource_domains: [] },
           },

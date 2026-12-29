@@ -7,6 +7,8 @@ import { formatQueryForAgent } from "../src/kernel/agent_format.ts";
 import { boardMonthClock, KernelBoardService } from "../src/kernel/boards.ts";
 import { describeKernelError, KernelRequestError, kernelErrors } from "../src/kernel/errors.ts";
 import { type ExecutionEnvelope, ExecutionGate } from "../src/kernel/execution.ts";
+import { queryInput } from "../src/kernel/inputs.ts";
+import { defineInput } from "../src/kernel/metric_definition.ts";
 import { KernelStore } from "../src/kernel/store.ts";
 import { sharedToolSurface } from "../src/kernel/tools.ts";
 import { PlatformError } from "../src/platform/errors.ts";
@@ -413,6 +415,27 @@ test("capacity failures tell the model to wait and a timeout tells it to narrow"
   const gone = describeKernelError(kernelErrors.unreplayable("固定的那份历史数据已清理"));
   assert.equal(gone.message, "固定的那份历史数据已清理");
   assert.match(gone.next_action, /pin_mode: "latest"/);
+  assert.match(describeKernelError(kernelErrors.notFound("找不到视图")).next_action, /catalog/);
+  assert.match(describeKernelError(kernelErrors.stale()).next_action, /query/);
+  assert.match(describeKernelError(kernelErrors.conflict("版本冲突")).next_action, /catalog/);
+  const parseErr = (result: { success: boolean; error?: unknown }) => {
+    assert.equal(result.success, false);
+    return describeKernelError(result.error);
+  };
+  for (const formulaBad of [
+    queryInput.safeParse({ metrics: [{ inline: { title: "测试", steps: 123 } }] }),
+    queryInput.safeParse({ metrics: [{ inline: {} }] }),
+    queryInput.safeParse({ metrics: [{ aggregate: { title: "测试", source: "s" } }] }),
+    defineInput.safeParse({ title: "测试", steps: 123 }),
+  ])
+    assert.match(parseErr(formulaBad).next_action, /include_guide: true/);
+  for (const plainBad of [
+    queryInput.safeParse({ metrics: [123] }),
+    queryInput.safeParse({ metrics: [{}] }),
+    queryInput.safeParse({ metrics: [{ unit_id: "foo", version: 123 }] }),
+    queryInput.safeParse({ limit: 0 }),
+  ])
+    assert.doesNotMatch(parseErr(plainBad).next_action, /include_guide/);
 });
 
 test("a saturated kernel refuses the queries it cannot admit and serves them once it is free", () =>

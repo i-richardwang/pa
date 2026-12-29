@@ -13,7 +13,7 @@ import {
 import { localAdmin } from "../src/core/auth.ts";
 import { KernelRequestError } from "../src/kernel/errors.ts";
 import type { KernelService } from "../src/kernel/service.ts";
-import { formatAttributionForAgent } from "../src/kernel/agent_format.ts";
+import { ANSWER_HINT, formatAttributionForAgent } from "../src/kernel/agent_format.ts";
 import { KernelStore } from "../src/kernel/store.ts";
 import { createKernelToolSurface } from "../src/kernel/tools.ts";
 import type { Principal } from "../src/platform/principal.ts";
@@ -241,7 +241,9 @@ test("a card that cannot be explained is refused with what to do instead", () =>
     });
     assert.equal(chosen.measure.key, "levels");
     assert.equal(chosen.dimensions[0]?.status, "unconserved");
-    assert.deepEqual(formatAttributionForAgent(chosen).unconserved, chosen.dimensions);
+    const unconservedOnly = formatAttributionForAgent(chosen);
+    assert.deepEqual(unconservedOnly.unconserved, chosen.dimensions);
+    assert.equal("answer_hint" in unconservedOnly, false);
 
     const apart = await on({
       clock: "2026-11",
@@ -631,6 +633,11 @@ demoTest(
     close(move.rate_effect_total + move.mix_effect_total, change.delta!);
     assert.equal(move.denominator_title, "月均在职人数");
     const formatted = formatAttributionForAgent(change, { top_n: 1 });
+    assert.equal(formatted.answer_hint, ANSWER_HINT);
+    assert.equal(
+      "answer_hint" in formatAttributionForAgent(change, { card_presented: false, top_n: 1 }),
+      false,
+    );
     const compact = formatted.dimensions.find((d) => d.key === "gender");
     assert.ok(compact?.kind === "weighted_change");
     assert.equal(compact.slices.length, 1);
