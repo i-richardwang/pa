@@ -1,3 +1,4 @@
+import { useVisitState, useVisitBookmark } from "#/shared/visit_history";
 import { encodeCsv } from "@pa/kernel/protocol";
 import type { KernelAuditOverview } from "@pa/server/console-protocol";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
@@ -56,10 +57,11 @@ const OUTCOME_OPTIONS = [
  * the entries are filtered: the other segments always cover everything in the time range.
  */
 export function AuditUsagePanel(): ReactElement {
-  const [segment, setSegment] = useState<Segment>("entries");
-  const [days, setDays] = useState(DEFAULT_AUDIT_DAYS);
-  const [filter, setFilter] = useState<AuditEntryFilter>({});
-  const [offset, setOffset] = useState(0);
+  const bookmark = useVisitBookmark("AuditUsagePanel");
+  const [segment, setSegment] = useVisitState<Segment>("AuditUsagePanel.segment", "entries");
+  const [days, setDays] = useVisitState("AuditUsagePanel.days", DEFAULT_AUDIT_DAYS);
+  const [filter, setFilter] = useVisitState<AuditEntryFilter>("AuditUsagePanel.filter", {});
+  const [offset, setOffset] = useVisitState("AuditUsagePanel.offset", 0);
 
   const everything = useQuery({
     ...auditQueryOptions({ days, limit: AUDIT_PAGE_SIZE, offset: 0 }),
@@ -129,6 +131,7 @@ export function AuditUsagePanel(): ReactElement {
         }
       />
       <ListScrollBody
+        bookmark={bookmark}
         key={segment}
         resetKey={isPlaceholderData ? undefined : JSON.stringify([days, filter])}
       >

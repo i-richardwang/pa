@@ -198,6 +198,8 @@ export interface CardHost {
    * Left out, the card expands itself over the page it is on.
    */
   fullscreen?: { active: boolean; toggle?: () => void };
+  /** Pause the surrounding workspace while the card previews in place, then release it on close. */
+  isolatePreview?: (surface: HTMLElement) => (() => void) | undefined;
 
   /** Real-name records behind one cell: the web console alone lends this. */
   drilldown?: (cell: CrystalDrillCell) => void;
@@ -214,7 +216,7 @@ export interface CardHost {
 
 export type ReadingCardHost = Pick<
   CardHost,
-  "metricRecipe" | "copyText" | "exportCsv" | "drilldown" | "fullscreen"
+  "metricRecipe" | "copyText" | "exportCsv" | "drilldown" | "fullscreen" | "isolatePreview"
 > & {
   onExplore?: () => void;
 };

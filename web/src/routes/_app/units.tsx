@@ -1,6 +1,7 @@
 import { createFileRoute, redirect, useNavigate } from "@tanstack/react-router";
 import { useCallback } from "react";
 import { isUnitsTab, UnitsPage, type UnitsTab } from "#/features/units";
+import { continueVisit } from "#/shared/visit_history";
 import { prefetchCatalog, useCatalogNavigation } from "./-catalog";
 
 export const Route = createFileRoute("/_app/units")({
@@ -30,6 +31,7 @@ function UnitsRoute() {
     (next: UnitsTab) =>
       void navigate({
         to: "/units",
+        state: continueVisit,
         search: { tab: next === "personal" ? next : undefined, term: undefined },
       }),
     [navigate],
@@ -42,7 +44,13 @@ function UnitsRoute() {
           ? {
               id: metric,
               version,
-              close: () => void navigate({ to: "/units", search: { tab }, replace: true }),
+              close: () =>
+                void navigate({
+                  to: "/units",
+                  search: { tab },
+                  replace: true,
+                  state: continueVisit,
+                }),
             }
           : undefined
       }

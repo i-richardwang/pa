@@ -1,3 +1,4 @@
+import { usePageDraft } from "./page_draft";
 import type { CrystalBoxPayload } from "@pa/kernel/protocol";
 import type { SaveSource } from "@pa/result-view";
 import { classifyPinIntent } from "@pa/server/console-protocol";
@@ -61,6 +62,12 @@ function SaveArtifactForm({
   const submitting = save.isPending;
   const [form, setForm] = useState<PinForm>(() => defaultPinForm(payload));
   const strategyKey = classifyPinIntent(form, payload.trust_badge);
+  usePageDraft(
+    form.title !== payload.title ||
+      (form.description ?? "") !== (payload.view_spec.description ?? "") ||
+      form.visibility !== "private" ||
+      strategyKey !== "live",
+  );
   const presentation = useSavePresentation(payload, saveSource, form, strategyKey);
   const error = errorText(presentation.error);
 

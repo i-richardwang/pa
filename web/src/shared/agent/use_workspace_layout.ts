@@ -1,89 +1,67 @@
 import { useCallback, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
+import { type AssistantPresentation, useWorkspaceBounds } from "#/ui/index";
 import type { AgentCopilot } from "./copilot_context";
 
-const PANEL = {
-  threshold: 960,
-  gap: 6,
-  pageMin: 520,
-  bounds: { min: 360, initial: 420, max: 600 },
-} as const;
-
-export const AGENT_PANEL_BOUNDS = PANEL.bounds;
-
 export type WorkspaceNavState = {
-  chatOrigin?: string;
-  exploreOrigin?: { label: "对话" | "看板" | "上页"; href: string };
-  restoreDock?: boolean;
-  copilotNav?: { kind: "expand" | "dock" | "object"; token: number; slotKey?: string };
+  exploreOrigin?:
+    | { kind: "chat" | "board" | "metric"; href: string }
+    | { kind: "page"; href: string; fromCover: boolean };
+  restoreCover?: boolean;
 };
 
-export function agentBounds(width: number | null) {
-  if (width === null) return PANEL.bounds;
-  if (width < PANEL.threshold) return null;
-  return {
-    ...PANEL.bounds,
-    max: Math.max(
-      PANEL.bounds.min,
-      Math.min(PANEL.bounds.max, Math.floor(width) - PANEL.gap - PANEL.pageMin),
-    ),
-  };
+function presentationFor(
+  { enabled, open }: Pick<AgentCopilot, "enabled" | "open">,
+  isChat: boolean,
+  canDock: boolean,
+  expanded: boolean,
+): AssistantPresentation {
+  if (!enabled) return "hidden";
+  if (isChat) return "full";
+  if (!open) return "hidden";
+  if (!canDock) return "cover";
+  return expanded ? "expanded" : "docked";
 }
 
-/** Navigation intents ride in history state and take effect only once the route commits. */
 export function useWorkspaceLayout(
   copilot: AgentCopilot,
   isChat: boolean,
   navigate: (href: string, state?: WorkspaceNavState) => void,
-  navState?: WorkspaceNavState,
-  currentHref?: string,
+  currentHref: string,
+  restoreCover = false,
 ) {
-  const { enabled, open, isRunning, focusComposer, showSidebar, slotKey } = copilot;
-  const [workspace, workspaceRef] = useState<HTMLDivElement | null>(null);
-  const [width, setWidth] = useState<number | null>(null);
+  const { enabled, open, isRunning, showSidebar, sessionId } = copilot;
+  const { workspaceRef, bounds } = useWorkspaceBounds();
+  const canDock = bounds !== null;
+  const [expanded, setExpanded] = useState(false);
+  const previous = useRef({ chat: isChat, href: currentHref });
+  // Only a committed change of destination can displace the conversation.
+  const onCommit = useEffectEvent((chat: boolean, href: string) => {
+    const last = previous.current;
+    previous.current = { chat, href };
+    if (chat === last.chat && href === last.href) return;
+    setExpanded(false);
+    if (chat) {
+      if (open) showSidebar(false, "navigation");
+    } else if (last.chat) {
+      const active = !!(
+        copilot.turns.length ||
+        copilot.isRunningHere ||
+        copilot.draft.trim() ||
+        copilot.mentions.length
+      );
+      showSidebar(canDock && active, "navigation");
+    } else if (!canDock) {
+      if (open) showSidebar(false, "navigation");
+      else if (restoreCover && copilot.sidebarSource === "navigation")
+        showSidebar(true, "navigation");
+    }
+  });
   useLayoutEffect(() => {
-    const node = workspace;
-    if (!node || typeof ResizeObserver === "undefined") return;
-    const measure = () => setWidth(node.clientWidth);
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, [workspace]);
-  const bounds = agentBounds(width);
-  const overlay = bounds === null;
-  const origin = isChat ? navState?.chatOrigin : undefined;
-  const nav = navState?.copilotNav;
-  const nextToken = useRef(0);
-  const minted = useRef(new Set<number>());
-  const wasChat = useRef(isChat);
-  const onCommit = useEffectEvent(
-    (nowChat: boolean, committedNav: WorkspaceNavState["copilotNav"]) => {
-      const committedKind =
-        committedNav && minted.current.delete(committedNav.token) ? committedNav.kind : undefined;
-      if (!wasChat.current && nowChat) {
-        if (committedKind === "expand") focusComposer();
-      } else if (wasChat.current && !nowChat) {
-        const busy = !!(
-          copilot.turns.length ||
-          copilot.isRunningHere ||
-          copilot.draft.trim() ||
-          copilot.mentions.length
-        );
-        showSidebar(committedKind === "dock" || (!overlay && (committedKind === "object" || busy)));
-        if (committedKind === "dock") focusComposer();
-      } else if (!nowChat && committedKind === "object") {
-        showSidebar(!overlay);
-      }
-      wasChat.current = nowChat;
-    },
-  );
-  useLayoutEffect(() => {
-    onCommit(isChat, nav);
-  }, [isChat, nav]);
-  useLayoutEffect(() => {
-    if (navState?.restoreDock && enabled && !isChat) showSidebar(true);
-  }, [navState?.restoreDock, enabled, isChat, showSidebar]);
-  const presentation = !enabled ? "hidden" : isChat ? "full" : open ? "docked" : "hidden";
+    onCommit(isChat, currentHref);
+  }, [isChat, currentHref]);
+
+  const presentation = presentationFor(copilot, isChat, canDock, expanded);
+  if (expanded && presentation !== "expanded") setExpanded(false);
   const [mounted, setMounted] = useState(false);
   const [finished, setFinished] = useState(false);
   const running = useRef(isRunning);
@@ -94,44 +72,28 @@ export function useWorkspaceLayout(
     running.current = isRunning;
   }, [presentation, isRunning]);
 
-  const mint = useCallback((kind: "expand" | "dock" | "object", extra?: { slotKey?: string }) => {
-    const token = ++nextToken.current;
-    minted.current.add(token);
-    return { kind, token, ...extra };
-  }, []);
-
-  const sessionId = copilot.sessionId;
   const openObject = useCallback(
     (path: string) => {
+      if (path === currentHref) {
+        setExpanded(false);
+        if (!canDock) showSidebar(false, "navigation");
+        return;
+      }
       const from: WorkspaceNavState["exploreOrigin"] =
         isChat && sessionId
-          ? { label: "对话", href: `/chat/${encodeURIComponent(sessionId)}` }
-          : currentHref && currentHref !== path
-            ? { label: "上页", href: currentHref }
-            : undefined;
-      navigate(path, {
-        copilotNav: mint("object"),
-        ...(path.startsWith("/explore?") && { exploreOrigin: from }),
-      });
+          ? { kind: "chat", href: `/chat/${encodeURIComponent(sessionId)}` }
+          : { kind: "page", href: currentHref, fromCover: !canDock };
+      navigate(path, path.startsWith("/explore?") ? { exploreOrigin: from } : undefined);
     },
-    [navigate, mint, sessionId, isChat, currentHref],
+    [navigate, sessionId, isChat, currentHref, canDock, showSidebar],
   );
-  function expand(from: string, chat: string) {
-    navigate(chat, { chatOrigin: from, copilotNav: mint("expand", { slotKey }) });
-  }
-  function dock(fallback: string) {
-    navigate(origin ?? fallback, { copilotNav: mint("dock") });
-  }
   return {
     workspaceRef,
     bounds,
-    overlay,
     presentation,
     finished,
     openObject,
-    expand,
-    dock,
-    hasOrigin: !!origin,
+    toggleExpanded: () => setExpanded((value) => !value),
     mounted: enabled && (mounted || presentation !== "hidden"),
   } as const;
 }

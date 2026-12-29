@@ -28,7 +28,7 @@ type CommandPaletteProps = {
   onOpenAccount?: () => void;
   onOpenKeys?: () => void;
   onOpenSettings?: () => void;
-  onSelectItem?: (item: PaletteItem) => void;
+  onCreateBoard?: () => void;
   placeholder?: string;
 };
 
@@ -41,7 +41,7 @@ export function CommandPalette({
   onOpenAccount,
   onOpenKeys,
   onOpenSettings,
-  onSelectItem,
+  onCreateBoard,
   placeholder = "跳转至或搜索…",
 }: CommandPaletteProps): React.ReactElement {
   const [query, setQuery] = useOverlayDraft(open, "");
@@ -77,8 +77,8 @@ export function CommandPalette({
 
   function pick(item: PaletteItem): void {
     if (!open) return;
-    if (onSelectItem) {
-      onSelectItem(item);
+    if (item.kind === "create-board" && onCreateBoard) {
+      onCreateBoard();
       return;
     }
     if (item.kind === "settings") {
@@ -124,7 +124,7 @@ export function CommandPalette({
             title: itemLabel(item),
             description: hint,
             icon: itemIcon(item),
-            // 页面保留真实链接和修饰键行为，设置类操作仍在当前页面打开。
+            // 新建操作在原页执行，修饰键和复制链接仍可使用独立的创建地址。
             render: path ? (
               // biome-ignore lint/a11y/useAnchorContent: Magpie 在渲染结果时把标题、类型和图标传入链接
               <a

@@ -134,7 +134,7 @@ function AssetReader({
         <header
           className={
             inline === "split"
-              ? "flex min-h-titlebar shrink-0 flex-wrap items-center gap-2 pl-6 pr-16"
+              ? "flex min-h-titlebar shrink-0 flex-wrap items-center gap-2 pl-6 pr-[max(1.5rem,var(--assistant-inset,0px))]"
               : "flex flex-col items-start gap-1.5 px-6 pt-1 empty:hidden"
           }
         >

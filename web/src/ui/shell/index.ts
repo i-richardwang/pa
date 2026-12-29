@@ -7,3 +7,5 @@ export * from "./palette_item.tsx";
 export * from "./view_chrome.tsx";
 export { SplitLayout, useSplitLayout } from "./split_layout";
 export { buildPaletteSources } from "./palette_sources";
+export { type AssistantPresentation, ASSISTANT, useWorkspaceBounds } from "./workspace_layout";
+export { escapeOwner, useExclusivePage, isolateWorkspace } from "./workspace_keys";

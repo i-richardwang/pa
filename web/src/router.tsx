@@ -48,11 +48,4 @@ declare module "@tanstack/react-router" {
   interface Register {
     router: ReturnType<typeof getRouter>;
   }
-  interface HistoryState {
-    exploreTab?: "saved";
-    exploreOrigin?: { label: "看板" | "对话" | "上页"; href: string };
-    restoreDock?: boolean;
-    chatOrigin?: string;
-    copilotNav?: { kind: "expand" | "dock" | "object"; token: number; slotKey?: string };
-  }
 }

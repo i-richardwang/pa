@@ -66,11 +66,7 @@ export function CrystalBoxCard({
   host: provided = BARE_HOST,
 }: CrystalBoxCardProps) {
   const payload = useCurrentPayload(source);
-  const { fullscreen, toggleFullscreen, article } = useCardLayout(
-    payload.title,
-    provided.fullscreen,
-    false,
-  );
+  const { fullscreen, toggleFullscreen, article } = useCardLayout(payload.title, provided, false);
   const baselinePanelId = useId();
   const attributionPanelId = useId();
   const visitIdentity = visitKey ?? source;

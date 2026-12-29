@@ -4,7 +4,8 @@ import {
   type BoardView,
   type BoardVisibility,
 } from "@pa/server/console-protocol";
-import { type FormEvent, type ReactElement, useLayoutEffect, useState } from "react";
+import { usePageDraft } from "#/shared/page_draft";
+import { createContext, type FormEvent, type ReactElement, useLayoutEffect, useState } from "react";
 import { errorText } from "#/lib/errors";
 import { useCreateBoardMutation, useUpdateBoardMutation } from "#/queries";
 import { BoardLayoutChoice, VISIBILITY_OPTIONS } from "#/shared/choice_options";
@@ -58,6 +59,12 @@ function BoardForm({
   onSubmit: (draft: BoardDraft) => void;
 }): ReactElement {
   const [draft, setDraft] = useState(initial);
+  usePageDraft(
+    draft.title !== initial.title ||
+      draft.description !== initial.description ||
+      draft.visibility !== initial.visibility ||
+      draft.layout_mode !== initial.layout_mode,
+  );
   const shared = draft.visibility === "shared";
   const set = (patch: Partial<BoardDraft>) => {
     if (!pending) setDraft((current) => ({ ...current, ...patch }));
@@ -148,6 +155,8 @@ function BoardForm({
   );
 }
 
+export const CreateBoard = createContext<() => void>(() => {});
+
 export function CreateBoardDialog({
   open,
   onOpenChange,
@@ -164,7 +173,13 @@ export function CreateBoardDialog({
   }, [open, reset]);
 
   return (
-    <Dialog busy={create.isPending} title="新建看板或报告" open={open} onOpenChange={onOpenChange}>
+    <Dialog
+      disablePointerDismissal
+      busy={create.isPending}
+      title="新建看板或报告"
+      open={open}
+      onOpenChange={onOpenChange}
+    >
       <BoardForm
         choosesLayout
         error={errorText(create.error)}
@@ -198,7 +213,13 @@ export function BoardSettingsDialog({
   }, [open, reset]);
 
   return (
-    <Dialog busy={update.isPending} title="看板设置" open={open} onOpenChange={onOpenChange}>
+    <Dialog
+      disablePointerDismissal
+      busy={update.isPending}
+      title="看板设置"
+      open={open}
+      onOpenChange={onOpenChange}
+    >
       <BoardForm
         choosesLayout={false}
         error={errorText(update.error)}

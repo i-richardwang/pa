@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { afterAll, afterEach, beforeAll, describe, expect, mock, test } from "bun:test";
 import * as rtl from "../../../tests/query_dom";
+import { useState } from "react";
 import { resolve } from "node:path";
 import type { BoardSummary } from "@pa/server/console-protocol";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -26,6 +27,7 @@ describe("看板列表", () => {
   let original: Record<string, unknown>;
   let ui: typeof import("#/ui/index");
   let BoardsListPage: typeof import("./BoardsListPage").BoardsListPage;
+  let CreateBoardDialog: typeof import("./BoardFormDialogs").CreateBoardDialog;
   let boards: BoardSummary[] = [];
   let refusal: Error | null = null;
 
@@ -39,6 +41,7 @@ describe("看板列表", () => {
       },
     }));
     ui = await import("#/ui/index");
+    ({ CreateBoardDialog } = await import("./BoardFormDialogs"));
     ({ BoardsListPage } = await import("./BoardsListPage"));
   });
 
@@ -52,11 +55,32 @@ describe("看板列表", () => {
   });
 
   function PageTabs() {
-    return ui.useTitlebarTabs();
+    return (
+      <>
+        {ui.useTitlebarTabs()}
+        {ui.useTitlebarActions()}
+      </>
+    );
   }
 
   async function openList(scope: BoardScope = "all") {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const onScopeChange = mock((_scope: BoardScope) => {});
+    const onNavigateBoard = mock(() => {});
+    function List() {
+      const [open, setOpen] = useState(false);
+      return (
+        <>
+          <BoardsListPage
+            createBoard={() => setOpen(true)}
+            onNavigateBoard={onNavigateBoard}
+            onScopeChange={onScopeChange}
+            scope={scope}
+          />
+          <CreateBoardDialog open={open} onOpenChange={setOpen} onCreated={onNavigateBoard} />
+        </>
+      );
+    }
     await rtl.act(async () =>
       rtl.render(
         <QueryClientProvider client={client}>
@@ -64,7 +88,7 @@ describe("看板列表", () => {
             <ui.ToastProvider>
               <ui.ShellChromeProvider>
                 <PageTabs />
-                <BoardsListPage onNavigateBoard={() => {}} onScopeChange={() => {}} scope={scope} />
+                <List />
               </ui.ShellChromeProvider>
             </ui.ToastProvider>
           </ui.TooltipProvider>
@@ -78,7 +102,7 @@ describe("看板列表", () => {
       });
     const titles = () =>
       view.queryAllByRole("link", { name: /^看板/ }).map((link) => link.textContent);
-    return { view, press, titles };
+    return { view, press, titles, onScopeChange, onNavigateBoard };
   }
 
   test("一块看板都没有时只给新建入口；某个范围为空时仍能换到别的范围", async () => {
@@ -103,6 +127,17 @@ describe("看板列表", () => {
     await press("清空搜索");
     expect(titles()).toEqual(["看板 01", "看板 02"]);
     expect(search.value).toBe("");
+  });
+
+  test("从空列表新建，取消后保留当前范围", async () => {
+    const { view, press, onScopeChange, onNavigateBoard } = await openList("mine");
+    await press(/^新建看板/);
+    expect(view.getByRole("dialog", { name: "新建看板或报告" })).toBeTruthy();
+    await press("取消");
+    await rtl.waitFor(() => expect(view.queryByRole("dialog")).toBeNull());
+    expect(view.getByText("还没有自己的看板")).toBeTruthy();
+    expect(onScopeChange).not.toHaveBeenCalled();
+    expect(onNavigateBoard).not.toHaveBeenCalled();
   });
 
   test("新建看板聚焦名称，空白提交后将校验提示关联到名称", async () => {

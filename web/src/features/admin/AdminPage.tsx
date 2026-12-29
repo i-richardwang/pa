@@ -59,7 +59,7 @@ export function AdminPage({ tab, onLeave }: AdminPageProps): ReactElement {
         <EmptyPanel
           action={
             <Button onClick={onLeave} variant="primary">
-              返回看板
+              前往看板
             </Button>
           }
           description="如需访问，请联系管理员开通权限。"

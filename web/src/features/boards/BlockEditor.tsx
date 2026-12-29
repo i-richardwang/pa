@@ -1,7 +1,8 @@
+import type { BoardEdit } from "./board_model";
 import { MAX_BOARD_TEXT } from "@pa/server/console-protocol";
 import type { Node } from "@tiptap/pm/model";
 import { useEditor } from "@tiptap/react";
-import { type ReactElement, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type ReactElement, useLayoutEffect, useRef, useState } from "react";
 import { Button, Form, isComposingKey } from "#/ui/index";
 import { useEscape } from "#/shared/use_escape";
 import { parseProse, ProseSurface, proseExtensions, serializeProse, useProseUpdate } from "./prose";
@@ -16,7 +17,7 @@ export function BlockEditor({
   onSubmit,
   onCancel,
   onView,
-  onDirty,
+  onDraft,
 }: {
   initial: string;
   heading: boolean;
@@ -27,7 +28,7 @@ export function BlockEditor({
   onSubmit: (text: string) => Promise<boolean>;
   onCancel: () => void;
   onView?: () => void;
-  onDirty?: (dirty: boolean, save?: () => Promise<boolean>) => void;
+  onDraft: (draft?: BoardEdit) => void;
 }): ReactElement {
   const [extensions] = useState(() => proseExtensions());
   const [text, setText] = useState(initial);
@@ -70,10 +71,11 @@ export function BlockEditor({
   const tooLong = text.length > MAX_BOARD_TEXT;
   const submitted = useRef<Promise<boolean> | null>(null);
   const dirty = text !== initial;
-  useEffect(() => {
-    onDirty?.(dirty, async () => submitted.current ?? false);
-    return () => onDirty?.(false);
-  }, [dirty, onDirty]);
+  useLayoutEffect(() => {
+    if (!dirty) return;
+    onDraft({ save: async () => submitted.current ?? false });
+    return () => onDraft();
+  }, [dirty, onDraft]);
 
   function cancel() {
     if (pending) return;

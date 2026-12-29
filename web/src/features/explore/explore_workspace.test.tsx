@@ -38,10 +38,7 @@ function Explore({ initial, visited }: { initial: ExploreSearch; visited: string
       {copilot.open && (
         <modules.AgentWorkspace
           presentation="docked"
-          overlay={false}
-          onExpand={() => {}}
-          onDock={() => {}}
-          hasOrigin={false}
+          onToggleExpand={() => {}}
           onNavigate={() => {}}
         />
       )}

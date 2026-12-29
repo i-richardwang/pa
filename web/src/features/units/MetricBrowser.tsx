@@ -1,3 +1,4 @@
+import { useVisitState } from "#/shared/visit_history";
 import {
   type ReactElement,
   type ReactNode,
@@ -13,19 +14,45 @@ import {
   SplitLayout,
   useSplitLayout,
 } from "#/ui/index";
+import { useAgentCopilot } from "#/shared/agent/copilot_context";
 import { AssetSheet } from "#/shared/assets/AssetSheet";
 import { type ListContent, listState } from "#/shared/assets/list_kit";
 import { pageKey, type UnitsNavigation } from "#/shared/assets/units_model";
 
 type Candidate = { id: string; title: string; version: string };
 
+// Opening the assistant on a referenced preview counts as reading it. Keep this subscription
+// off the directory so typing in the composer doesn't re-render every row.
+function PreviewReference({
+  metric: { id, version },
+  select,
+}: {
+  metric: Candidate;
+  select: (id: string) => void;
+}) {
+  const { open, mentions } = useAgentCopilot();
+  const wasOpen = useRef(open);
+  useLayoutEffect(() => {
+    const opening = open && !wasOpen.current;
+    wasOpen.current = open;
+    if (
+      opening &&
+      mentions.some((m) => m.kind === "metric" && m.id === id && m.version === version)
+    )
+      select(id);
+  }, [open, mentions, id, version, select]);
+  return null;
+}
+
 function MetricToolbar({
+  inputRef,
   list,
   chip,
   shown,
   wide,
   searched,
 }: {
+  inputRef: React.RefObject<HTMLInputElement | null>;
   list: ListContent;
   chip?: ReactNode;
   shown: number;
@@ -37,6 +64,7 @@ function MetricToolbar({
     <div data-slot="catalog-tools" className={wide ? "px-1" : undefined}>
       <div className="flex items-center gap-1">
         <ListControlSearch
+          inputRef={inputRef}
           searching={query.isPending}
           aria-label="搜索指标字典"
           onValueChange={frame.onKeyword}
@@ -62,13 +90,17 @@ function MetricToolbar({
 }
 
 export function MetricBrowser({
+  space,
   rows,
+  catalog,
   navigation,
   chip,
   children,
   ...list
 }: ListContent & {
+  space: "certified" | "personal";
   rows: readonly Candidate[];
+  catalog: readonly Candidate[] | undefined;
   navigation: UnitsNavigation;
   chip?: ReactNode;
   children: (
@@ -79,24 +111,27 @@ export function MetricBrowser({
 }): ReactElement {
   const layout = useSplitLayout();
   const wide = !!layout.bounds;
-  const [chosen, setChosen] = useState<string>();
+  const [chosen, setChosen] = useVisitState<string | undefined>(
+    `catalog.metric.${space}`,
+    undefined,
+  );
   const [revision, setRevision] = useState(0);
   const entering = useRef(false);
+  const inputRef = useRef<HTMLInputElement>(null);
   const activeRow = useRef<HTMLButtonElement>(null);
-  const opener = useRef<HTMLButtonElement>(null);
+  const opener = useRef<HTMLElement>(null);
   const reader = useRef<HTMLDivElement>(null);
   const { status, searched, showControls, resetKey } = listState(list, rows.length);
   const { linked } = list.frame;
-  const selected = rows.find((row) => row.id === (linked?.id ?? chosen));
-  const candidate = linked
-    ? selected && { ...selected, version: linked.version ?? selected.version }
-    : (selected ?? (wide ? rows[0] : undefined));
-  const current = status ? undefined : candidate;
+  const target = linked?.id ?? chosen;
+  const candidate = target ? catalog?.find((row) => row.id === target) : wide ? rows[0] : undefined;
+  const current = list.query.isPending || list.query.error ? undefined : candidate;
+  const outside = current && target && !rows.some((row) => row.id === target);
   const root = current && {
     kind: "metric" as const,
     id: current.id,
     title: current.title,
-    version: current.version,
+    version: linked?.version ?? current.version,
   };
 
   function read(id: string) {
@@ -107,10 +142,11 @@ export function MetricBrowser({
     setRevision((value) => value + 1);
   }
   function back() {
-    linked?.close();
-    if (wide) activeRow.current?.focus();
+    const target = activeRow.current ?? inputRef.current;
+    if (wide) target?.focus();
     else {
-      opener.current = activeRow.current;
+      linked?.close();
+      opener.current = target ?? null;
       setChosen(undefined);
     }
   }
@@ -126,17 +162,20 @@ export function MetricBrowser({
   }, [chosen, revision, linked?.id]);
 
   const details = root ? (
-    <AssetSheet
-      key={`${pageKey(root)}:${revision}`}
-      readerRef={reader}
-      inline={wide ? "split" : "single"}
-      onRead={() => {
-        if (!linked) setChosen(root.id);
-      }}
-      close={back}
-      navigation={navigation}
-      root={root}
-    />
+    <>
+      <AssetSheet
+        key={`${pageKey(root)}:${revision}`}
+        readerRef={reader}
+        inline={wide ? "split" : "single"}
+        onRead={() => {
+          if (!linked) setChosen(root.id);
+        }}
+        close={back}
+        navigation={navigation}
+        root={root}
+      />
+      {!target && <PreviewReference metric={root} select={setChosen} />}
+    </>
   ) : null;
   const statusInReader = wide && !details && status;
   return (
@@ -148,6 +187,7 @@ export function MetricBrowser({
         <>
           {showControls && (
             <MetricToolbar
+              inputRef={inputRef}
               list={list}
               searched={searched}
               chip={chip}
@@ -155,7 +195,12 @@ export function MetricBrowser({
               shown={rows.length}
             />
           )}
-          <ListScrollBody resetKey={resetKey}>
+          {outside && wide && (
+            <p className="mt-2 px-2 text-caption text-secondary" role="status">
+              正在阅读的指标不在筛选结果中
+            </p>
+          )}
+          <ListScrollBody bookmark={list.frame.bookmark} resetKey={resetKey}>
             {statusInReader ? null : (status ?? children(current?.id, read, activeRow))}
           </ListScrollBody>
         </>

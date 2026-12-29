@@ -27,7 +27,7 @@ import {
   ChevronDownIcon,
   LockKeyholeIcon,
   Maximize2Icon,
-  SlidersHorizontalIcon,
+  ExternalLinkIcon,
   ChevronRightIcon,
 } from "lucide-react";
 import { type ReactElement, type ReactNode, useLayoutEffect, useRef, useState } from "react";
@@ -383,7 +383,7 @@ function QueryExhibit({
             onClick={() => setExpanded(true)}
           />
           {!compact && (
-            <IconButton icon={<SlidersHorizontalIcon />} label="在探索中调整" onClick={inspect} />
+            <IconButton icon={<ExternalLinkIcon />} label="在探索中打开" onClick={inspect} />
           )}
           <div className="flex items-center" ref={setTools} />
         </>

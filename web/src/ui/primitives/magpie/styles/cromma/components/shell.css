@@ -68,10 +68,8 @@
  * The sidebar's place: the pane, as wide as it was made within its bounds, 6px of the canvas
  * before it and the 6px gap to the page after it. Folded, it is the 48px icon rail.
  *
- * How far it is folded, `--cromma-shell-fold`, from 0 (open) to 1 (the rail), is the one thing that
- * moves: every size and colour of what stands on it follows from it, so all of it travels
- * together, as a card slides in from the window's edge. The width is not eased itself, so a drag of
- * the edge moves it at once.
+ * Only the surface folds. Its slot gives the workspace its final size in one step, so the
+ * page and its breakpoints do not follow every frame of the navigation animation.
  */
 @property --cromma-shell-fold {
   syntax: '<number>';
@@ -80,14 +78,14 @@
 }
 
 .cromma-shell-sidebar {
-  --cromma-shell-width: clamp(220px, var(--sidebar-width, 264px), 520px);
+  --cromma-shell-width: clamp(220px, var(--sidebar-width, 264px), min(520px, 100vw - var(--cromma-shell-reserved)));
 
   position: relative;
   flex: none;
   box-sizing: content-box;
   width: calc(var(--cromma-shell-width) + (48px - var(--cromma-shell-width)) * var(--cromma-shell-fold));
   padding-inline: calc(6px * (1 - var(--cromma-shell-fold)));
-  transition: --cromma-shell-fold var(--duration-base) var(--ease-standard);
+  z-index: 1;
 
   :root[data-style='cromma'][data-sidebar='collapsed'] & {
     --cromma-shell-fold: 1;
@@ -100,9 +98,12 @@
   width: 6px;
 }
 
-/* The sidebar's pane beside the page, whose ground goes as it folds. */
+/* Opaque while it passes over the page, and the colour of the canvas on the rail. */
 .cromma-shell-column {
-  --cromma-pane-ground: color-mix(in srgb, var(--color-pane) calc(100% * (1 - var(--cromma-shell-fold))), transparent);
+  --cromma-pane-ground: color-mix(in srgb, var(--color-canvas) calc(100% * var(--cromma-shell-fold)), var(--color-pane));
+
+  width: calc(var(--cromma-shell-width) + (48px - var(--cromma-shell-width)) * var(--cromma-shell-fold));
+  transition: --cromma-shell-fold var(--duration-base) var(--ease-standard);
 
   user-select: none;
   height: 100%;
@@ -380,28 +381,4 @@
   inset-inline-start: 6px;
   width: min(264px, 100vw - 60px);
   outline: none;
-}
-
-@media (width < 768px) {
-  .cromma-shell {
-    flex-direction: column;
-    padding: 0;
-  }
-
-  .cromma-shell-sidebar {
-    display: none;
-  }
-
-  .cromma-shell-strip {
-    display: flex;
-  }
-
-  .cromma-shell-main {
-    padding: 6px;
-
-    /* The strip over the page is all the canvas there is above it. */
-    .cromma-shell-strip + & {
-      padding-block-start: 0;
-    }
-  }
 }

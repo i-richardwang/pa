@@ -116,28 +116,28 @@ export const COPILOT_KEY = "j";
 const SHELL_SHORTCUTS = [
   {
     id: "command_palette",
-    key: "k",
+    keys: ["k"],
     primaryModifier: true,
     withinEditable: true,
     description: "全局搜索",
   },
   {
     id: "toggle_sidebar",
-    key: "b",
+    keys: ["[", "b"],
     primaryModifier: true,
     withinEditable: false,
     description: "收起或展开侧栏",
   },
   {
     id: "toggle_copilot",
-    key: COPILOT_KEY,
+    keys: [COPILOT_KEY],
     primaryModifier: true,
     withinEditable: true,
     description: "打开或收起 AI 助手",
   },
   {
     id: "shortcuts_help",
-    key: "?",
+    keys: ["?"],
     primaryModifier: false,
     withinEditable: false,
     description: "快捷键说明",
@@ -145,8 +145,10 @@ const SHELL_SHORTCUTS = [
 ] as const;
 
 /** The shortcuts that do something here: without a built-in agent, its key stays the browser's. */
-export function availableShortcuts(copilot: boolean) {
-  return SHELL_SHORTCUTS.filter(({ id }) => copilot || id !== "toggle_copilot");
+export function availableShortcuts(copilot: boolean, narrow: boolean) {
+  return SHELL_SHORTCUTS.filter(
+    ({ id }) => (copilot || id !== "toggle_copilot") && (!narrow || id !== "toggle_sidebar"),
+  );
 }
 
 function normalizePathname(pathname: string): string {

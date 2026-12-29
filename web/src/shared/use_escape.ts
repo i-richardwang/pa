@@ -1,26 +1,21 @@
-import { isComposingKey } from "#/ui/index";
-import { useEffect, useRef } from "react";
+import { useEffect, useEffectEvent } from "react";
+import { escapeOwner } from "#/ui/index";
 
-/**
- * Esc for a state of the page itself, the outermost thing it can close. Popups, dialogs and the
- * layers of a card stop the event or mark it handled; a dialog or side panel answers for its own focus.
- */
-export function useEscape(active: boolean, onEscape: () => void): void {
-  const latest = useRef(onEscape);
-  latest.current = onEscape;
+/** Inner controls get first refusal. A workspace Escape can change only one layer. */
+export function useEscape(
+  active: boolean,
+  onEscape: () => void,
+  owner: "page" | "assistant" = "page",
+): void {
+  const close = useEffectEvent(onEscape);
   useEffect(() => {
     if (!active) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented || isComposingKey(event)) return;
-      const { target } = event;
-      if (
-        target instanceof Element &&
-        target.closest('aside, [role="dialog"], [role="alertdialog"]')
-      )
-        return;
-      latest.current();
+      if (escapeOwner(event) !== owner) return;
+      event.preventDefault();
+      close();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [active]);
+  }, [active, owner]);
 }

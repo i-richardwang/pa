@@ -1,18 +1,20 @@
 import { createFileRoute, useNavigate, useLocation } from "@tanstack/react-router";
-import { useCallback, type ReactElement } from "react";
+import { use, useEffect, useCallback, type ReactElement } from "react";
 import {
   BOARDS_TAB_TITLE,
+  CreateBoard,
   type BoardScope,
-  type BoardListPosition,
   BoardsListPage,
   BoardsPending,
   isBoardScope,
 } from "#/features/boards";
+import { continueVisit } from "#/shared/visit_history";
 import { boardsQueryOptions } from "#/queries";
 
 declare module "@tanstack/react-router" {
   interface HistoryState {
-    boardList?: BoardListPosition;
+    boardList?: { scope?: BoardScope; visit?: string };
+    focusBoard?: string;
   }
 }
 
@@ -37,23 +39,33 @@ export const Route = createFileRoute("/_app/boards/")({
 function BoardsIndexRoute(): ReactElement {
   const { scope, create } = Route.useSearch();
   const navigate = useNavigate();
-  const position = useLocation({ select: (location) => location.state.boardList });
+  const createBoard = use(CreateBoard);
+  const changeScope = useCallback(
+    (next?: BoardScope) =>
+      navigate({
+        to: "/boards",
+        search: next === "all" ? {} : { scope: next },
+        replace: true,
+        state: continueVisit,
+      }),
+    [navigate],
+  );
+  useEffect(() => {
+    if (create) void changeScope(scope).then(createBoard);
+  }, [changeScope, create, scope, createBoard]);
+  const state = useLocation({ select: (location) => location.state });
   return (
     <BoardsListPage
-      create={create}
-      position={position}
-      onNavigateBoard={(boardId, boardList) =>
-        void navigate({ to: "/boards/$boardId", params: { boardId }, state: { boardList } })
+      createBoard={createBoard}
+      focusBoard={state.focusBoard}
+      onNavigateBoard={(boardId) =>
+        void navigate({
+          to: "/boards/$boardId",
+          params: { boardId },
+          state: { boardList: { scope, visit: state.__TSR_key } },
+        })
       }
-      onScopeChange={useCallback(
-        (next: BoardScope) =>
-          void navigate({
-            to: "/boards",
-            search: next === "all" ? {} : { scope: next },
-            replace: true,
-          }),
-        [navigate],
-      )}
+      onScopeChange={changeScope}
       scope={scope ?? "all"}
     />
   );

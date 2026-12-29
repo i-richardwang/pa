@@ -3,7 +3,7 @@ import { mergeProps } from '@base-ui/react/merge-props'
 import { useRender } from '@base-ui/react/use-render'
 import { clsx } from 'clsx'
 import { Menu as MenuGlyph } from 'lucide-react'
-import { useId } from 'react'
+import { useId, useSyncExternalStore } from 'react'
 
 import { currentPageProps } from '../contract/current'
 import { keyShortcuts } from '../contract/kbd'
@@ -24,7 +24,6 @@ import {
   setSidebarCollapsed,
   setSidebarWidth,
   useSidebarCollapsed,
-  useSidebarFoldKey,
   useSidebarMenuChange,
   useSidebarPanel,
   useSidebarPlace,
@@ -54,8 +53,24 @@ import { Truncate } from './truncate'
 /** How wide the sidebar may be made, and how wide it is until it is made otherwise. */
 const WIDTH: PanelBounds = { min: 220, max: 520, initial: 264 }
 
-/** The window too narrow for the sidebar beside the page, as the stylesheet's breakpoint says it. */
-const NARROW = '(width < 768px)'
+// Canvas before navigation, between panes and after the workspace.
+const FRAME = 3 * 6
+const DEFAULT_WORKSPACE = 768 - WIDTH.min - FRAME
+export const sidebarNarrow = (workspaceMin = DEFAULT_WORKSPACE) =>
+  `(width < ${workspaceMin + FRAME + WIDTH.min}px)`
+
+// The same media query governs the first server-rendered frame, the drawer and the fold keys.
+const NARROW_LAYOUT = `
+  .cromma-shell { flex-direction: column; padding: 0; }
+  .cromma-shell-sidebar { display: none; }
+  .cromma-shell-strip { display: flex; }
+  .cromma-shell-strip + .cromma-shell-main { padding: 0 6px 6px; }
+`
+
+function subscribeWidth(change: () => void) {
+  window.addEventListener('resize', change)
+  return () => window.removeEventListener('resize', change)
+}
 
 /** The frame: the sidebar beside the page on the canvas, or the strip over it on a narrow window. */
 export function AppShell(props: AppShellProps) {
@@ -101,14 +116,21 @@ function FoldButton() {
 }
 
 /** The gap the sidebar is made wider or narrower by, beside it. */
-function SidebarEdge({ nav }: { nav: string }) {
+function SidebarEdge({ nav, reserved }: { nav: string; reserved: number }) {
   const labels = useLabels()
+  const made = useSidebarWidth()
+  const max = useSyncExternalStore(
+    subscribeWidth,
+    () => Math.min(WIDTH.max, window.innerWidth - reserved),
+    () => WIDTH.max,
+  )
+  if (max <= WIDTH.min) return null
   return (
     <ResizeEdge
       label={labels.resizePanel(labels.navigation)}
       controls={nav}
-      made={useSidebarWidth()}
-      bounds={WIDTH}
+      made={made}
+      bounds={{ ...WIDTH, max }}
       grows="end"
       onResize={setSidebarWidth}
       className="cromma-shell-sidebar-edge"
@@ -147,20 +169,22 @@ function SidebarContent(props: SidebarProps & { tool: React.ReactNode }) {
  * the window has room for. The rows beside the page close nothing; the panel's close it as they
  * are pressed.
  */
-export function Sidebar(props: SidebarProps) {
+export function Sidebar({ workspaceMin = DEFAULT_WORKSPACE, ...props }: SidebarProps & { workspaceMin?: number }) {
+  const narrow = sidebarNarrow(workspaceMin)
+  const reserved = FRAME + workspaceMin
   const labels = useLabels()
   const folded = useSidebarCollapsed()
   const navId = useId()
-  const { root, popup, place } = useSidebarPanel(NARROW)
-  useSidebarFoldKey(NARROW)
+  const { root, popup, place } = useSidebarPanel(narrow)
 
   return (
     <>
-      <div className="cromma-shell-sidebar">
+      <style media={narrow}>{NARROW_LAYOUT}</style>
+      <div className="cromma-shell-sidebar" style={{ '--cromma-shell-reserved': `${reserved}px` } as React.CSSProperties}>
         <nav id={navId} aria-label={labels.navigation} className={clsx(PANE, 'cromma-shell-column')}>
           <SidebarContent {...props} tool={<FoldButton />} />
         </nav>
-        {!folded && <SidebarEdge nav={navId} />}
+        {!folded && <SidebarEdge nav={navId} reserved={reserved} />}
       </div>
       <BaseDrawer.Root {...root} swipeDirection="left">
         <header className="cromma-shell-strip">

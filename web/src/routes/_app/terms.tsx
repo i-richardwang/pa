@@ -1,6 +1,7 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { UnitsPage } from "#/features/units";
 import { visibleTermsQueryOptions } from "#/queries";
+import { continueVisit } from "#/shared/visit_history";
 import { prefetchCatalog, useCatalogNavigation } from "./-catalog";
 
 export const Route = createFileRoute("/_app/terms")({
@@ -27,7 +28,9 @@ function TermsRoute() {
       tab="terms"
       term={term}
       navigation={useCatalogNavigation()}
-      onTabChange={() => void navigate({ to: "/terms", search: {}, replace: true })}
+      onTabChange={() =>
+        void navigate({ to: "/terms", search: {}, replace: true, state: continueVisit })
+      }
     />
   );
 }

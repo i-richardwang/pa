@@ -1,5 +1,6 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { UnitsPage } from "#/features/units";
+import { continueVisit } from "#/shared/visit_history";
 import { prefetchCatalog, useCatalogNavigation } from "./-catalog";
 
 export const Route = createFileRoute("/_app/sources")({
@@ -20,7 +21,8 @@ function SourcesRoute() {
         source
           ? {
               id: source,
-              close: () => void navigate({ to: "/sources", search: {}, replace: true }),
+              close: () =>
+                void navigate({ to: "/sources", search: {}, replace: true, state: continueVisit }),
             }
           : undefined
       }

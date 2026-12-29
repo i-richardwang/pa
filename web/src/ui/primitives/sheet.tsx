@@ -2,8 +2,7 @@ import { Sheet as StandardSheet } from "./magpie/components/ui/index";
 import { Drawer } from "@base-ui/react/drawer";
 import { mergeProps } from "@base-ui/react/merge-props";
 import { useRender } from "@base-ui/react/use-render";
-import { usePopupSession } from "@pa/result-view";
-import { Fragment } from "react";
+import { OverlaySession } from "./overlay_session";
 import { cn } from "#/lib/cn";
 import { ScrollArea } from "#/ui/primitives/scroll-area";
 import { type OverlayControl, useDismissibleParts } from "./magpie/components/ui/contract/overlay";
@@ -31,7 +30,11 @@ type SidePanelProps = Omit<PanelProps, "edge">;
 export function Sheet(
   props: SidePanelProps | BottomSheetProps | React.ComponentProps<typeof StandardSheet>,
 ) {
-  const children = <Fragment key={usePopupSession(props.open)}>{props.children}</Fragment>;
+  const children = (
+    <OverlaySession open={props.open} busy={props.busy}>
+      {props.children}
+    </OverlaySession>
+  );
   if ("edge" in props) {
     const { title, back, ...panel } = props;
     return (

@@ -1,3 +1,4 @@
+import type { SessionInfo } from "@pa/server/console-protocol";
 import { periodText } from "@pa/kernel/protocol";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -5,11 +6,14 @@ import {
   type ErrorComponentProps,
   Outlet,
   redirect,
+  useBlocker,
   useRouter,
   useRouterState,
 } from "@tanstack/react-router";
-import { type ReactElement, useCallback, useEffect, useMemo, useState } from "react";
+import { type ReactElement, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AccountDialog, ApiKeysDialog } from "#/features/auth";
+import { flushSync } from "react-dom";
+import { CreateBoard, CreateBoardDialog, isBoardScope } from "#/features/boards";
 import { type ExploreSearch, exploreTarget } from "#/features/explore";
 import {
   artifactsQueryOptions,
@@ -17,8 +21,6 @@ import {
   certifiedUnitsQueryOptions,
   officialViewsQueryOptions,
   personalMetricsQueryOptions,
-  queryKeys,
-  queryRoots,
   sessionQueryOptions,
   agentConfigQueryOptions,
   visibleTermsQueryOptions,
@@ -26,9 +28,12 @@ import {
 } from "#/queries";
 import { AgentCopilotProvider, useAgentCopilot } from "#/shared/agent/copilot_context";
 import { useWorkspaceLayout, type WorkspaceNavState } from "#/shared/agent/use_workspace_layout";
+import { DraftOwner, type PageDraft } from "#/shared/page_draft";
+import { VisitHistory } from "#/shared/visit_history";
 import { AgentWorkspace } from "#/shared/agent/AgentWorkspace";
 import {
   AppShell,
+  ConfirmDialog,
   PageFailure,
   type PaletteSources,
   SHELL_PATHS,
@@ -36,6 +41,13 @@ import {
   toastManager,
   buildPaletteSources,
 } from "#/ui/index";
+
+declare module "@tanstack/react-router" {
+  interface HistoryState extends WorkspaceNavState {
+    exploreTab?: "saved";
+    continueChat?: string;
+  }
+}
 
 export const Route = createFileRoute("/_app")({
   beforeLoad: async ({ context, location }) => {
@@ -49,6 +61,7 @@ export const Route = createFileRoute("/_app")({
     }
     return { session };
   },
+  loader: ({ context }) => context.queryClient.prefetchQuery(agentConfigQueryOptions),
   errorComponent: AppFailure,
   component: AppRoute,
 });
@@ -69,8 +82,29 @@ const LIST_CHROME_PATHS = new Set<string>([
   SHELL_PATHS.sources,
 ]);
 
+function AppRoute() {
+  const { session: initial } = Route.useRouteContext();
+  const { data: session = initial } = useQuery(sessionQueryOptions);
+  const queryClient = useQueryClient();
+  const router = useRouter();
+  const [signedOut, setSignedOut] = useState(false);
+  const active = !signedOut && !!session.principal;
+
+  // End the whole workspace before clearing its cache. Mounted observers would refetch it.
+  useEffect(() => {
+    if (active) return;
+    queryClient.clear();
+    const redirect = signedOut ? undefined : router.state.location.href;
+    void router.navigate({ to: "/login", search: { redirect }, replace: true });
+  }, [active, queryClient, router, signedOut]);
+
+  return active ? <Workspace session={session} onSignedOut={() => setSignedOut(true)} /> : null;
+}
+
+type WorkspaceProps = { session: SessionInfo; onSignedOut: () => void };
+
 /** Holds the conversation above every page, so that it outlives going from one to another. */
-function AppRoute(): ReactElement {
+function Workspace(props: WorkspaceProps): ReactElement {
   const config = useQuery(agentConfigQueryOptions);
   const router = useRouter();
   const chatId = useRouterState({
@@ -81,29 +115,14 @@ function AppRoute(): ReactElement {
       return undefined;
     },
   });
-  const chatOrigin = useRouterState({
-    select: (state) => (state.resolvedLocation ?? state.location).state.chatOrigin,
+  const continueChat = useRouterState({
+    select: (state) => state.location.state.continueChat,
   });
-  const copilotNav = useRouterState({
-    select: (state) => (state.resolvedLocation ?? state.location).state.copilotNav,
-  });
-  const restoreDock = useRouterState({
-    select: (state) => (state.resolvedLocation ?? state.location).state.restoreDock,
-  });
-  const navState = useMemo<WorkspaceNavState>(
-    () => ({ chatOrigin, copilotNav, restoreDock }),
-    [chatOrigin, copilotNav, restoreDock],
-  );
   const onChatChange = useCallback(
     (id: string | undefined, replace: boolean, fromId?: string) => {
       const currentPath = router.state.location.pathname.replace(/\/$/, "");
       if (replace && currentPath !== chatHref(fromId)) return;
-      const origin = (router.state.resolvedLocation ?? router.state.location).state.chatOrigin;
-      void router.navigate({
-        href: chatHref(id),
-        replace,
-        ...(origin && { state: { chatOrigin: origin } }),
-      });
+      void router.navigate({ href: chatHref(id), replace });
     },
     [router],
   );
@@ -111,10 +130,10 @@ function AppRoute(): ReactElement {
     <AgentCopilotProvider
       enabled={config.data?.agent_enabled === true}
       chatId={chatId}
-      expandSlot={copilotNav?.kind === "expand" ? copilotNav : undefined}
+      continueChat={continueChat}
       onChatChange={onChatChange}
     >
-      <AppLayout isChat={chatId !== undefined} navState={navState} />
+      <AppLayout {...props} isChat={chatId !== undefined} />
     </AgentCopilotProvider>
   );
 }
@@ -125,15 +144,11 @@ function chatHref(id?: string) {
 
 function AppLayout({
   isChat,
-  navState,
-}: {
-  isChat: boolean;
-  navState: WorkspaceNavState;
-}): ReactElement | null {
+  session,
+  onSignedOut,
+}: WorkspaceProps & { isChat: boolean }): ReactElement | null {
   const copilot = useAgentCopilot();
-  const routeContext = Route.useRouteContext();
   const router = useRouter();
-  const queryClient = useQueryClient();
   const pathname = useRouterState({ select: (state) => state.location.pathname });
   const shownPathname = useRouterState({
     // An index route ends in a slash that its address does not have.
@@ -147,21 +162,18 @@ function AppLayout({
     },
   });
 
-  const sessionQuery = useQuery(sessionQueryOptions);
-  const session = sessionQuery.data ?? routeContext.session;
   const principal = session.principal;
-
-  // The route guard runs on navigation only, so a session that ended meanwhile purges caches and runs it again.
-  useEffect(() => {
-    if (!principal) {
-      queryClient.removeQueries({ queryKey: queryRoots.subjectData });
-      queryClient.removeQueries({ queryKey: queryRoots.admin });
-      queryClient.removeQueries({ queryKey: queryKeys.apiKeys });
-      void router.invalidate();
-    }
-  }, [principal, queryClient, router]);
-
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const { drafts, requestLeave, confirmation } = useLeaveGuard();
+  const [creatingAt, setCreatingAt] = useState<string>();
+  const visit = useRouterState({
+    select: (state) => state.location.state.__TSR_key,
+  });
+  if (creatingAt && creatingAt !== visit) setCreatingAt(undefined);
+  const createBoard = useCallback(
+    () => setCreatingAt(router.state.location.state.__TSR_key),
+    [router],
+  );
   const [accountOpen, setAccountOpen] = useState(false);
   const [keysOpen, setKeysOpen] = useState(false);
 
@@ -179,12 +191,18 @@ function AppLayout({
 
   const navigate = useCallback(
     (path: string, state?: WorkspaceNavState) => {
-      void router.navigate({ href: path, ...(state && { state }) });
+      const source = router.state.resolvedLocation ?? router.state.location;
+      const { boardList, __TSR_key: sourceVisit } = source.state;
+      void router.navigate({
+        href: path,
+        state: state?.exploreOrigin ? { ...state, sourceVisit, boardList } : state,
+      });
     },
     [router],
   );
 
   const handleSignOut = useCallback(async () => {
+    if (!(await requestLeave())) return;
     if (session.authMode) {
       const response = await fetch("/api/auth/sign-out", {
         method: "POST",
@@ -200,9 +218,8 @@ function AppLayout({
         return;
       }
     }
-    queryClient.clear();
-    void router.navigate({ href: "/login", replace: true });
-  }, [queryClient, router, session.authMode]);
+    onSignedOut();
+  }, [onSignedOut, session.authMode, requestLeave]);
 
   const paletteSources = useMemo<PaletteSources>(() => {
     if (!paletteOpen) return { boards: boardsQuery.data };
@@ -252,26 +269,20 @@ function AppLayout({
     artifactsQuery.isPending,
   ]);
 
-  const currentHref = useRouterState({
-    select: (state) => (state.resolvedLocation ?? state.location).href,
+  const location = useRouterState({
+    select: (state) => state.resolvedLocation ?? state.location,
   });
   const { enabled, isRunning, toggleCopilot, focusComposer } = copilot;
-  const {
-    workspaceRef,
-    bounds,
-    overlay,
-    presentation,
-    finished,
-    openObject,
-    expand,
-    dock,
-    mounted,
-    hasOrigin,
-  } = useWorkspaceLayout(copilot, isChat, navigate, navState, currentHref);
+  const { workspaceRef, bounds, presentation, finished, openObject, toggleExpanded, mounted } =
+    useWorkspaceLayout(copilot, isChat, navigate, location.href, location.state.restoreCover);
   const chat = chatHref(copilot.sessionId);
   const goTo = useCallback(
-    (path: string) => navigate(path === "/chat" ? chat : path),
-    [chat, navigate],
+    (path: string) => {
+      if (path === "/chat" && !copilot.sessionId) {
+        void router.navigate({ to: "/chat", state: { continueChat: copilot.slotKey } });
+      } else navigate(path === "/chat" ? chat : path);
+    },
+    [chat, copilot.sessionId, copilot.slotKey, navigate, router],
   );
   if (!principal) return null;
 
@@ -283,20 +294,15 @@ function AppLayout({
   };
 
   return (
-    <>
+    <DraftOwner value={drafts}>
       <AppShell
         aside={
           mounted ? (
             <AgentWorkspace
               presentation={presentation}
-              overlay={overlay}
-              bounds={bounds ?? undefined}
+              bounds={bounds}
               onNavigate={openObject}
-              hasOrigin={hasOrigin}
-              onExpand={() =>
-                expand((router.state.resolvedLocation ?? router.state.location).href, chat)
-              }
-              onDock={() => dock(SHELL_PATHS.boards)}
+              onToggleExpand={toggleExpanded}
             />
           ) : null
         }
@@ -305,12 +311,10 @@ function AppLayout({
             ? {
                 workspaceRef,
                 chatHref: chat,
-                open: presentation === "docked",
-                covering: presentation === "docked" && overlay,
+                presentation,
                 running: isRunning,
                 finished,
-                onPage: presentation === "full",
-                onToggle: isChat ? focusComposer : toggleCopilot,
+                onToggle: isChat || presentation === "expanded" ? focusComposer : toggleCopilot,
               }
             : undefined
         }
@@ -320,6 +324,7 @@ function AppLayout({
           (shownPathname === SHELL_PATHS.explore && !exploreHasTarget)
         }
         onNavigate={goTo}
+        onCreateBoard={createBoard}
         onOpenAccount={() => setAccountOpen(true)}
         onOpenKeys={() => setKeysOpen(true)}
         onPaletteOpenChange={setPaletteOpen}
@@ -332,10 +337,91 @@ function AppLayout({
         shownPathname={shownPathname}
         user={user}
       >
-        <Outlet />
+        <VisitHistory key={principal.userId}>
+          <CreateBoard value={createBoard}>
+            <Outlet />
+          </CreateBoard>
+        </VisitHistory>
       </AppShell>
+      {confirmation}
+      <CreateBoardDialog
+        open={creatingAt !== undefined}
+        onOpenChange={() => setCreatingAt(undefined)}
+        onCreated={(board) => {
+          // Release only the completed form before asking the underlying editor to leave.
+          flushSync(() => setCreatingAt(undefined));
+          const scope = router.state.location.search.scope;
+          const boardList =
+            shownPathname === SHELL_PATHS.boards
+              ? { visit, scope: isBoardScope(scope) ? scope : undefined }
+              : undefined;
+          const open = () =>
+            void router.navigate({
+              to: "/boards/$boardId",
+              params: { boardId: board.id },
+              state: { boardList },
+            });
+          if (!drafts.size) return open();
+          const notice = toastManager.add({
+            type: "success",
+            title: `已创建「${board.title}」`,
+            description: "当前编辑已保留，可从看板列表打开新内容。",
+            actionProps: {
+              children: "打开",
+              onClick: () => {
+                toastManager.close(notice);
+                open();
+              },
+            },
+          });
+        }}
+      />
       <AccountDialog onOpenChange={setAccountOpen} open={accountOpen} principal={principal} />
       <ApiKeysDialog onOpenChange={setKeysOpen} open={keysOpen} />
-    </>
+    </DraftOwner>
   );
+}
+
+function useLeaveGuard() {
+  const [drafts] = useState(() => new Set<PageDraft>());
+  const [answer, setAnswer] = useState<(leave: boolean) => void>();
+  const deciding = useRef(false);
+  const requestLeave = useCallback(async () => {
+    if (deciding.current) return false;
+    if (!drafts.size) return true;
+    deciding.current = true;
+    try {
+      const active = [...drafts];
+      if (active.some((draft) => draft.busy)) return false;
+      for (const draft of active) {
+        if (await draft.save?.()) continue;
+        return await new Promise<boolean>((resolve) => setAnswer(() => resolve));
+      }
+      return true;
+    } finally {
+      deciding.current = false;
+    }
+  }, [drafts]);
+  useBlocker({
+    shouldBlockFn: useCallback(async () => !(await requestLeave()), [requestLeave]),
+    enableBeforeUnload: useCallback(() => drafts.size > 0, [drafts]),
+  });
+  function finish(leave: boolean) {
+    setAnswer(undefined);
+    answer?.(leave);
+  }
+  const confirmation = answer ? (
+    <ConfirmDialog
+      open
+      title="放弃未保存的修改？"
+      description="离开后将丢失本页未保存的修改。已保存的内容不受影响。"
+      confirmLabel="放弃并离开"
+      variant="danger"
+      onConfirm={() => finish(true)}
+      onOpenChange={(open) => {
+        if (!open) finish(false);
+      }}
+    />
+  ) : null;
+  return { drafts, requestLeave, confirmation };
 }

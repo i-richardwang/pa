@@ -29,7 +29,7 @@ import {
 import { AddArtifactDialog } from "./AddArtifactDialog";
 import { BoardMasthead } from "./BoardMasthead";
 import { BoardNotice } from "./BoardNotices";
-import type { BoardViewport } from "./board_model";
+import type { BoardEdit, BoardViewport } from "./board_model";
 import { DocumentContext, documentNodes, stageView } from "./DocumentView";
 import { DOCUMENT_EDITOR_GRID } from "./document_layout";
 import {
@@ -81,7 +81,7 @@ export default function DocumentEditor({
   viewport,
   watermark,
   children,
-  onDirty,
+  onDraft,
   onDone,
   focusTile,
   insertFirst,
@@ -92,7 +92,7 @@ export default function DocumentEditor({
   viewport: BoardViewport;
   watermark: string | null;
   children: ReactNode;
-  onDirty?: (dirty: boolean, save?: () => Promise<boolean>) => void;
+  onDraft: (draft?: BoardEdit) => void;
   onDone: () => void;
   focusTile?: string;
   insertFirst: boolean;
@@ -152,9 +152,10 @@ export default function DocumentEditor({
     if (conflict && editor && !held && !insertion) receiveRevision(editor, board);
   }, [board, conflict, editor, held, insertion, receiveRevision]);
   useLayoutEffect(() => {
-    onDirty?.(held, () => leave.current());
-    return () => onDirty?.(false);
-  }, [held, onDirty]);
+    if (!held) return;
+    onDraft({ save: () => leave.current() });
+    return () => onDraft();
+  }, [held, onDraft]);
 
   const history = useEditorState({
     editor,

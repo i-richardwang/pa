@@ -37,15 +37,23 @@ const artifact = {
 
 describe("units_model", () => {
   test("从指标字典与视图库进入探索只传业务目标，不带会话参数", () => {
-    const paths: string[] = [];
-    const navigation = catalogNavigation((href) => paths.push(href));
-    navigation.runUnit("headcount");
+    const paths: unknown[] = [];
+    const navigation = catalogNavigation((...args) => paths.push(args));
+    navigation.runUnit({ id: "headcount", version: "1.0.0", space: "certified" });
+    navigation.runUnit({ id: "mine", version: "2.0.0", space: "personal" });
     navigation.runView("overview");
     navigation.openArtifact("art_1");
     expect(paths).toEqual([
-      "/explore?unit=headcount",
-      "/explore?view=overview",
-      "/explore?artifact=art_1",
+      [
+        "/explore?unit=headcount",
+        { kind: "metric", href: "/units?metric=headcount&version=1.0.0" },
+      ],
+      [
+        "/explore?unit=mine",
+        { kind: "metric", href: "/units?metric=mine&version=2.0.0&tab=personal" },
+      ],
+      ["/explore?view=overview"],
+      ["/explore?artifact=art_1"],
     ]);
   });
   test("pinSummary 依次列出逻辑、数据与时点三个锁定，多指标视图展示业务指标名称而非合成 ID", () => {

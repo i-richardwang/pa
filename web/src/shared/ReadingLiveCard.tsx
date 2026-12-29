@@ -2,7 +2,7 @@ import { hasDrilldown } from "@pa/kernel/protocol";
 import { ReadingCard, type ReadingCardHost, type ReadingCardProps } from "@pa/result-view";
 import { type ReactElement, useState } from "react";
 import { definitionHost } from "#/shared/definition_host";
-import { toastManager } from "#/ui/index";
+import { toastManager, isolateWorkspace } from "#/ui/index";
 import { type DrillTarget, RecordsSheet } from "./RecordsSheet";
 import { useCardExportCsv } from "./use_card_export_csv";
 
@@ -38,6 +38,7 @@ export function ReadingLiveCard({
         payload={payload}
         host={{
           ...definitionHost(payload.run_id),
+          isolatePreview: isolateWorkspace,
           exportCsv,
           onExplore,
           drilldown: enabled ? (cell) => setDrill({ payload, cell }) : undefined,

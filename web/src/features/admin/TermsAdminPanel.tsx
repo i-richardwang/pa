@@ -1,3 +1,4 @@
+import { useVisitState, useVisitBookmark } from "#/shared/visit_history";
 import type { BusinessTerm } from "@pa/server/console-protocol";
 import { useQuery } from "@tanstack/react-query";
 import { ArchiveIcon, PencilIcon, PlusIcon, RotateCcwIcon } from "lucide-react";
@@ -46,8 +47,9 @@ const ARCHIVE_FILTER_OPTIONS: ReadonlyArray<{ value: TermArchiveFilter; label: s
 ];
 
 export function TermsAdminPanel(): ReactElement {
-  const [filter, setFilter] = useState<TermArchiveFilter>("active");
-  const [keyword, setKeyword] = useState("");
+  const bookmark = useVisitBookmark("TermsAdminPanel");
+  const [filter, setFilter] = useVisitState<TermArchiveFilter>("TermsAdminPanel.filter", "active");
+  const [keyword, setKeyword] = useVisitState("TermsAdminPanel.keyword", "");
   const [editor, setEditor] = useState<{ term: BusinessTerm | null } | null>(null);
 
   const termsQuery = useQuery(termsQueryOptions);
@@ -134,7 +136,7 @@ export function TermsAdminPanel(): ReactElement {
         }
       />
 
-      <ListScrollBody resetKey={JSON.stringify([filter, keyword.trim()])}>
+      <ListScrollBody bookmark={bookmark} resetKey={JSON.stringify([filter, keyword.trim()])}>
         {termsQuery.error ? (
           <div className="mb-4">
             <LoadFailure error={termsQuery.error} retry={() => void termsQuery.refetch()} />

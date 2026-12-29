@@ -151,6 +151,7 @@ export function ListCount({
 }
 
 export function ListControlSearch({
+  inputRef,
   searching,
   value,
   onValueChange,
@@ -159,6 +160,7 @@ export function ListControlSearch({
 }: {
   value: string;
   onValueChange: (value: string) => void;
+  inputRef?: React.RefObject<HTMLInputElement | null>;
   searching?: boolean;
   placeholder?: string;
   "aria-label"?: string;
@@ -170,7 +172,10 @@ export function ListControlSearch({
       className="w-[236px] max-w-full @max-2xl/page:order-first @max-2xl/page:basis-full"
     >
       <SearchInput
-        ref={search}
+        ref={(node) => {
+          if (search) search.current = node;
+          if (inputRef) inputRef.current = node;
+        }}
         searching={searching}
         aria-label={ariaLabel}
         value={value}

@@ -5,7 +5,7 @@ import { useState } from "react";
 import { cn } from "#/lib/cn";
 import * as Magpie from "#/ui/primitives/magpie/components/ui/index";
 import { MenuIconChoices } from "#/ui/primitives/menu";
-import { availableShortcuts } from "./navigation.ts";
+import type { availableShortcuts } from "./navigation.ts";
 
 /** The pane's primary key, a plain key for editing, or a quiet navigation action. */
 export function HeaderTextAction({
@@ -57,32 +57,26 @@ export function ThemeSwitcher(): React.ReactElement {
 export function ShortcutsDialog({
   open,
   onOpenChange,
-  copilot,
+  shortcuts,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  copilot: boolean;
+  shortcuts: ReturnType<typeof availableShortcuts>;
 }): React.ReactElement {
   return (
     <Magpie.Dialog title="快捷键" onOpenChange={onOpenChange} open={open}>
       <Magpie.DialogBody>
         <ul className="flex flex-col text-xs">
-          {availableShortcuts(copilot).map((shortcut) => (
-            <li
-              className={cn(
-                "flex h-8 items-center justify-between gap-4",
-                shortcut.id === "toggle_sidebar" && "max-md:hidden",
-              )}
-              key={shortcut.id}
-            >
+          {shortcuts.map((shortcut) => (
+            <li className="flex h-8 items-center justify-between gap-4" key={shortcut.id}>
               <span className="text-primary">{shortcut.description}</span>
               <div className="flex items-center gap-2">
-                {shortcut.id === "toggle_sidebar" && <Magpie.Kbd keys={["mod", "["]} />}
-                <Magpie.Kbd
-                  keys={
-                    shortcut.primaryModifier ? ["mod", shortcut.key.toUpperCase()] : [shortcut.key]
-                  }
-                />
+                {shortcut.keys.map((key) => (
+                  <Magpie.Kbd
+                    key={key}
+                    keys={shortcut.primaryModifier ? ["mod", key.toUpperCase()] : [key]}
+                  />
+                ))}
               </div>
             </li>
           ))}

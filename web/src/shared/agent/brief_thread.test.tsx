@@ -197,7 +197,7 @@ describe("回答中的卡片", () => {
       answered(2, [card]),
     ]);
     expect(view.getByText(/AI 看不到实名明细/)).toBeTruthy();
-    await press("在探索中调整");
+    await press("在探索中打开");
     expect(opened).toEqual(["run_a"]);
     expect(exhibit("run_a").textContent).toContain("卡片 run_a");
   });

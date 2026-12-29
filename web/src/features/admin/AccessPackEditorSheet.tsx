@@ -15,6 +15,7 @@ import {
   useMemo,
   useState,
 } from "react";
+import { usePageDraft } from "#/shared/page_draft";
 import { errorText } from "#/lib/errors";
 import { useCreateAccessPackMutation, useUpdateAccessPackMutation } from "#/queries";
 import { matches } from "#/shared/catalog";
@@ -136,6 +137,11 @@ function AccessPackForm({
 
   const pending = createMutation.isPending || updateMutation.isPending;
   const hasChanges = editing ? hasAccessPackChanges(editing, form, sourcesDirty) : true;
+  usePageDraft(
+    editing
+      ? hasChanges
+      : Boolean(form.name || form.description || Object.keys(form.sources).length),
+  );
   const blockedByCatalog = !editing
     ? catalogState.status !== "ready"
     : sourcesDirty && catalogState.status !== "ready";

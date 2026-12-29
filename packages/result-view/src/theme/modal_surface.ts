@@ -1,4 +1,5 @@
-import { type RefObject, useEffect } from "react";
+import { type RefObject, useLayoutEffect } from "react";
+import type { CardHost } from "../card_host.ts";
 import { focusedDialog } from "./dismiss.ts";
 
 export const TAB_STOPS =
@@ -21,12 +22,17 @@ function wrapTarget(root: HTMLElement, backwards: boolean): HTMLElement | undefi
  * Makes an element that already covers the page behave as a modal one: focus moves in, stays in and
  * goes back to where it was, and the page behind does not scroll.
  */
-export function useModalSurface(active: boolean, root: RefObject<HTMLElement | null>): void {
-  useEffect(() => {
+export function useModalSurface(
+  active: boolean,
+  root: RefObject<HTMLElement | null>,
+  isolate: CardHost["isolatePreview"],
+): void {
+  useLayoutEffect(() => {
     const surface = root.current;
     if (!active || !surface) return;
     const opener = document.activeElement;
     surface.focus({ preventScroll: true });
+    const release = isolate?.(surface);
     const page = document.body.style;
     const overflow = page.overflow;
     page.overflow = "hidden";
@@ -41,8 +47,9 @@ export function useModalSurface(active: boolean, root: RefObject<HTMLElement | n
     return () => {
       document.removeEventListener("keydown", onKeyDown);
       page.overflow = overflow;
+      release?.();
       if (opener instanceof HTMLElement && opener.isConnected)
         opener.focus({ preventScroll: true });
     };
-  }, [active, root]);
+  }, [active, root, isolate]);
 }

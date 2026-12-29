@@ -21,7 +21,14 @@ import {
   personalMetricsQueryOptions,
   useRerunCardMutation,
 } from "#/queries";
-import { Button, Receipt, Segmented, QueryToolbar, QueryToolbarButton } from "#/ui/index";
+import {
+  Button,
+  Receipt,
+  Segmented,
+  QueryToolbar,
+  QueryToolbarButton,
+  isolateWorkspace,
+} from "#/ui/index";
 import { definitionHost } from "#/shared/definition_host";
 import { useCardExportCsv } from "./use_card_export_csv";
 import { QueryDrawer, QuerySheet } from "./QueryDrawer";
@@ -171,6 +178,7 @@ export function LiveCard({
       exportCsv(payload.run_id);
     },
     ...definitionHost(payload.run_id),
+    isolatePreview: isolateWorkspace,
     compareBaseline: (signal) => fetchBaseline(payload.run_id, signal),
     explain: (input, signal) => fetchAttribution({ run_id: payload.run_id, ...input }, signal),
     drilldown: hasDrilldown(payload) ? (cell) => setDrill({ payload, cell }) : undefined,

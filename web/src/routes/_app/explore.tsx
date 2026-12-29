@@ -1,6 +1,7 @@
 import { createFileRoute, useNavigate, useRouterState } from "@tanstack/react-router";
 import { useCallback, type ReactElement } from "react";
 import { ExplorePage, exploreTarget, validateExploreSearch } from "#/features/explore";
+import { useReturnVisit } from "#/shared/visit_history";
 import { artifactsQueryOptions, officialViewsQueryOptions } from "#/queries";
 
 export const Route = createFileRoute("/_app/explore")({
@@ -18,44 +19,52 @@ export const Route = createFileRoute("/_app/explore")({
   component: ExploreRoute,
 });
 
+const returnLabels = { board: "看板", chat: "对话", metric: "指标字典", page: "上页" };
+
 function ExploreRoute(): ReactElement {
   const search = Route.useSearch();
   const navigate = useNavigate();
   const returnTab = useRouterState({
-    select: (state) => state.resolvedLocation?.state.exploreTab ?? state.location.state.exploreTab,
+    select: (state) => state.location.state.exploreTab,
   });
   const origin = useRouterState({ select: (state) => state.location.state.exploreOrigin });
+  const sourceVisit = useRouterState({ select: (state) => state.location.state.sourceVisit });
+  const previous = useReturnVisit(sourceVisit);
   const boardList = useRouterState({ select: (state) => state.location.state.boardList });
   const fromSaved = !exploreTarget(search) && search.tab === "saved";
   return (
     <ExplorePage
-      origin={origin}
+      origin={origin && { href: origin.href, label: returnLabels[origin.kind] }}
       onNavigate={useCallback(
         (href) =>
           void navigate({
             href,
-            ...(origin?.label === "上页" &&
-              href === origin.href && { state: { restoreDock: true } }),
-            ...(origin?.label === "看板" && href === origin.href && { state: { boardList } }),
+            ...(href === origin?.href && {
+              state: {
+                ...previous,
+                restoreVisit: sourceVisit,
+                boardList,
+                restoreCover: origin.kind === "page" && origin.fromCover,
+              },
+            }),
             ...(fromSaved && href.startsWith("/explore?") && { state: { exploreTab: "saved" } }),
           }),
-        [navigate, fromSaved, origin, boardList],
+        [navigate, fromSaved, origin, boardList, previous, sourceVisit],
       )}
       onSearchChange={useCallback(
-        (next, replace) =>
+        (next, options) =>
           void navigate({
             to: "/explore",
             search: next,
-            replace,
+            replace: options?.replace,
             ...(exploreTarget(next) && {
               state: {
                 exploreTab: fromSaved ? "saved" : returnTab,
-                exploreOrigin: origin,
-                boardList,
+                ...(!options?.newVisit && { exploreOrigin: origin, boardList, sourceVisit }),
               },
             }),
           }),
-        [navigate, fromSaved, returnTab, origin, boardList],
+        [navigate, fromSaved, returnTab, origin, boardList, sourceVisit],
       )}
       returnTab={returnTab}
       search={search}

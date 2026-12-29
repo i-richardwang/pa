@@ -1,3 +1,4 @@
+import { useVisitBookmark, useVisitState } from "#/shared/visit_history";
 import type { BoardSummary } from "@pa/server/console-protocol";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -9,7 +10,7 @@ import {
   ListFilterIcon,
   ArrowDownUpIcon,
 } from "lucide-react";
-import { type ReactElement, useEffect, useMemo, useRef, useLayoutEffect, useState } from "react";
+import { type ReactElement, useMemo, useRef, useLayoutEffect, useState } from "react";
 import { useOpenCopilot } from "#/shared/agent/copilot_context";
 import { boardsQueryOptions } from "#/queries";
 import { BOARD_LAYOUT_OPTIONS } from "#/shared/labels";
@@ -43,7 +44,6 @@ import {
 } from "#/ui/index";
 import { ArchiveBoardDialog } from "./ArchiveBoardDialog";
 import { BoardCover } from "./BoardCover";
-import { CreateBoardDialog } from "./BoardFormDialogs";
 import {
   type BoardLayoutFilter,
   type BoardScope,
@@ -57,16 +57,6 @@ const LAYOUT_FILTER_OPTIONS: ReadonlyArray<{ value: BoardLayoutFilter; label: st
 ];
 
 type BoardSortKey = "updated" | "title" | "tiles";
-export interface BoardListPosition {
-  scope: BoardScope;
-  search: string;
-  layout: BoardLayoutFilter;
-  driftOnly: boolean;
-  sortBy: BoardSortKey;
-  offset: number;
-  top: number;
-  boardId: string;
-}
 const SORT_OPTIONS: ReadonlyArray<{ value: BoardSortKey; label: string }> = [
   { value: "updated", label: "最近更新" },
   { value: "title", label: "名称" },
@@ -88,35 +78,28 @@ const EMPTY_TEXT: Record<BoardScope, string> = {
 };
 
 export function BoardsListPage({
-  create,
+  createBoard,
   scope,
   onScopeChange,
   onNavigateBoard,
-  position,
+  focusBoard,
 }: {
-  create?: boolean;
+  createBoard: () => void;
   scope: BoardScope;
   onScopeChange: (scope: BoardScope) => void;
-  onNavigateBoard: (boardId: string, position?: BoardListPosition) => void;
-  position?: BoardListPosition;
+  onNavigateBoard: (boardId: string) => void;
+  focusBoard?: string;
 }): ReactElement {
   const host = useRef<HTMLDivElement>(null);
   const openCopilot = useOpenCopilot();
-  const restore = useRef(position?.scope === scope ? position : undefined);
-  const [searchInput, setSearchInput] = useState(restore.current?.search ?? "");
+  const bookmark = useVisitBookmark("boards");
+  const [searchInput, setSearchInput] = useVisitState("boards.search", "");
   const search = searchInput.trim();
-  const [layout, setLayout] = useState<BoardLayoutFilter>(restore.current?.layout ?? "all");
-  const [driftOnly, setDriftOnly] = useState(restore.current?.driftOnly ?? false);
-  const [sortBy, setSortBy] = useState<BoardSortKey>(restore.current?.sortBy ?? "updated");
-  const [offset, setOffset] = useState(restore.current?.offset ?? 0);
-  const [createOpen, setCreateOpen] = useState(false);
+  const [layout, setLayout] = useVisitState<BoardLayoutFilter>("boards.layout", "all");
+  const [driftOnly, setDriftOnly] = useVisitState("boards.driftOnly", false);
+  const [sortBy, setSortBy] = useVisitState<BoardSortKey>("boards.sort", "updated");
+  const [offset, setOffset] = useVisitState("boards.offset", 0);
   const [archiving, setArchiving] = useState<BoardSummary | null>(null);
-  useEffect(() => {
-    if (create) {
-      setCreateOpen(true);
-      onScopeChange(scope);
-    }
-  }, [create, onScopeChange, scope]);
 
   const boardsQuery = useQuery(boardsQueryOptions({ scope }));
   const boards = boardsQuery.data;
@@ -142,24 +125,19 @@ export function BoardsListPage({
     .join(" · ");
   const safeOffset = offset >= rows.length ? 0 : offset;
 
-  const body = () => host.current?.querySelector<HTMLElement>('[data-slot="list-scroll-body"]');
+  const loaded = !!boards;
   useLayoutEffect(() => {
-    if (!boards || !restore.current) return;
-    const { top, boardId } = restore.current;
-    restore.current = undefined;
-    const node = host.current?.querySelector<HTMLElement>('[data-slot="list-scroll-body"]');
-    if (!node) return;
+    if (!loaded || !focusBoard) return;
     const frame = requestAnimationFrame(() => {
-      node.scrollTop = top;
       if (document.activeElement !== document.body) return;
-      const link = node.querySelector<HTMLElement>(
-        `a[href="/boards/${encodeURIComponent(boardId)}"]`,
+      const link = host.current?.querySelector<HTMLElement>(
+        `a[href="/boards/${encodeURIComponent(focusBoard)}"]`,
       );
       link?.focus({ preventScroll: true });
       link?.scrollIntoView?.({ block: "nearest" });
     });
     return () => cancelAnimationFrame(frame);
-  }, [boards]);
+  }, [loaded, focusBoard]);
   useSetTitlebarTabs(
     useMemo(
       () =>
@@ -176,7 +154,7 @@ export function BoardsListPage({
             options={SCOPE_OPTIONS}
           />
         ),
-      [blank, scope, onScopeChange],
+      [blank, scope, onScopeChange, setOffset],
     ),
   );
 
@@ -186,7 +164,7 @@ export function BoardsListPage({
         blank ? null : (
           <HeaderTextAction
             icon={<PlusIcon />}
-            onClick={() => setCreateOpen(true)}
+            onClick={createBoard}
             variant="ghost"
             aria-label="新建看板或报告"
             title="新建看板或报告"
@@ -194,7 +172,7 @@ export function BoardsListPage({
             新建
           </HeaderTextAction>
         ),
-      [blank],
+      [blank, createBoard],
     ),
   );
 
@@ -206,18 +184,6 @@ export function BoardsListPage({
     };
   }
 
-  function openBoard(boardId: string) {
-    onNavigateBoard(boardId, {
-      scope,
-      search: searchInput,
-      layout,
-      driftOnly,
-      sortBy,
-      offset: safeOffset,
-      top: body()?.scrollTop ?? 0,
-      boardId,
-    });
-  }
   function showAll(): void {
     setSearchInput("");
     setLayout("all");
@@ -331,7 +297,12 @@ export function BoardsListPage({
 
         <ListScrollBody
           className="-mx-2 mt-0 px-2 pt-4"
-          resetKey={JSON.stringify([scope, search, layout, driftOnly, sortBy])}
+          bookmark={bookmark}
+          resetKey={
+            boards
+              ? JSON.stringify([scope, search, layout, driftOnly, sortBy, safeOffset])
+              : undefined
+          }
         >
           {boardsQuery.error ? (
             <LoadFailure error={boardsQuery.error} retry={() => void boardsQuery.refetch()} />
@@ -362,7 +333,7 @@ export function BoardsListPage({
                     </Button>
                   )}
                   <Button
-                    onClick={() => setCreateOpen(true)}
+                    onClick={createBoard}
                     variant={openCopilot ? "secondary" : "primary"}
                     aria-label="新建看板或报告"
                   >
@@ -382,7 +353,7 @@ export function BoardsListPage({
                     board={board}
                     key={board.id}
                     onArchive={() => setArchiving(board)}
-                    onOpen={() => openBoard(board.id)}
+                    onOpen={() => onNavigateBoard(board.id)}
                   />
                 ))}
               </CardGrid>
@@ -392,14 +363,6 @@ export function BoardsListPage({
         </ListScrollBody>
 
         <ArchiveBoardDialog board={archiving} onClose={() => setArchiving(null)} />
-        <CreateBoardDialog
-          onCreated={(board) => {
-            setCreateOpen(false);
-            openBoard(board.id);
-          }}
-          onOpenChange={setCreateOpen}
-          open={createOpen}
-        />
       </ListPageBody>
     </div>
   );

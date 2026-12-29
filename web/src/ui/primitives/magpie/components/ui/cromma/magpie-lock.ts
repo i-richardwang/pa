@@ -1,6 +1,6 @@
 // The cromma style's lock, written by Magpie's build: the release it is of, and the SHA-256 of each file it installs, by its place under the app's src/.
 
-export const VERSION = '0.10.0-pa.1'
+export const VERSION = '0.10.0-pa.2'
 
 export const LOCK: Record<string, string> = {
   'components/ui/contract/action.ts': '1f99dbb1a557102c06f6a84ada9ecdc8cdfc0375514351d4589abcc9ccedb058',
@@ -147,7 +147,7 @@ export const LOCK: Record<string, string> = {
   'components/ui/cromma/separator.tsx': '5cc8611ac9e0a48c93c4cf69f49a5a2d53560a81b8b52407acd36d5b9813ef60',
   'components/ui/cromma/setting-row.tsx': '15bf0c854ced88fad310cdb2e41b168ff2aae1bc8b278881204e530dd1331b22',
   'components/ui/cromma/sheet.tsx': 'ef28015d0df8aae3bd8fdffe77323573d8f58e99c9a2156028ac8ccc91e236ae',
-  'components/ui/cromma/shell.tsx': '60f99b7dfc9c7ad8f7fb3addbe2cf908f0a7ee897cd0062f1e000d8fb9c48d21',
+  'components/ui/cromma/shell.tsx': '278c9430c8192e3f10917a73308ed027e03b8cb5e5964d658413f1adfc32f269',
   'components/ui/cromma/skeleton.tsx': '04e99f990deeb6aaf5c2138bce1bcbe6a6dd6f0d259c0831783685d58f40c364',
   'components/ui/cromma/spinner.tsx': '3b0a56910b98d061a583f7e8088f2dfe071fb44423ea836f20f6eec3980fd86a',
   'components/ui/cromma/split-page.tsx': '4b8f00260ca2e2ec65456e7377d86c8827bc6c5e6aa1ea26fc495d1bdcaf94c4',
@@ -208,7 +208,7 @@ export const LOCK: Record<string, string> = {
   'styles/cromma/components/separator.css': '944ec617659c5b5362b4be6f962856c9409202195df03788f38b3ad6e2699083',
   'styles/cromma/components/setting-row.css': 'c184d9b9c1f7d5b75bdeda55fc8bf8f946789a05bb19f018a052bbc1ba8817f6',
   'styles/cromma/components/sheet.css': '99811ec2e543e1bc496066692109ef60366e393353139b1b47113eb49ef5aac3',
-  'styles/cromma/components/shell.css': 'e9f65abbc8c96a517207a35a068a1796cdc7d7f061a24c3a1a8e6688d145c08a',
+  'styles/cromma/components/shell.css': 'ea219981e9c0623b62f3548d5ee1881cd4cce63970ebf7b12c32875b5cbef12d',
   'styles/cromma/components/skeleton.css': '41a0f82d2daeedbc99af608430396ea0753144f5f8f8c06d36312286d0f1c23c',
   'styles/cromma/components/spinner.css': 'e4980dcc4cb3939b973749ecb2f8b69805bf19c4a6ee63718d395bcefaf07b71',
   'styles/cromma/components/split-page.css': 'aafa814d9017fe67582706c0b94fedb8e4c37e6dc3ce9979fb643085f16095d0',
