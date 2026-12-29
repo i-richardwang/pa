@@ -3,6 +3,7 @@ import {
   type CanonicalHybridUnit,
   type Definition,
   type DefinitionDiff,
+  type DirectRead,
   type TermContext,
 } from "@pa/kernel/protocol";
 import { type ReactNode, useId, useLayoutEffect, useRef, useState } from "react";
@@ -107,7 +108,7 @@ export function DefinitionView({
   title,
   compact,
   summarized,
-  shownSource,
+  shownRead,
   currentVersions,
   diff,
   onOpenMetric,
@@ -120,7 +121,7 @@ export function DefinitionView({
     title?: string;
     compact?: boolean;
     summarized?: boolean;
-    shownSource?: string;
+    shownRead?: DirectRead;
     currentVersions?: ReadonlyMap<string, string>;
     children?: ReactNode;
   }) {
@@ -140,7 +141,7 @@ export function DefinitionView({
         title={title}
         compact={compact}
         summarized={summarized}
-        shownSource={shownSource}
+        shownRead={shownRead}
         currentVersions={currentVersions}
         keptNames={diff && keptNames(diff)}
         onOpenMetric={onOpenMetric}

@@ -5,6 +5,8 @@
 
 import {
   columnTitles,
+  identityOf,
+  referredRows,
   termChildren,
   stepTerms,
   termText,
@@ -167,7 +169,11 @@ class Shared {
   size(term: Term): number {
     const known = this.sizes.get(term);
     if (known !== undefined) return known;
-    const size = termChildren(term).reduce((sum, child) => sum + this.size(child), 1);
+    let size = 1;
+    for (const child of termChildren(term)) {
+      size = Math.min(MAX_TERMS + 1, size + this.size(child));
+      if (size > MAX_TERMS) break;
+    }
     this.sizes.set(term, size);
     return size;
   }
@@ -198,8 +204,23 @@ export class DefinitionReader {
     string | object,
     { unit_id: string; output: string; measure: string }
   >();
+  /** Cohort call node behind a `use` key, to prove when a `matched` wraps an unmodified call. */
+  private readonly callNodeId = new Map<string, string>();
+  /** `matched` terms that wrap a direct unmodified `use` on unshifted keys with no extra filters. */
+  private readonly plainMatched = new WeakSet<Term>();
+  /** Cohort call metadata behind a stub `group` step so kept stubs never drop their `MetricUse`. */
+  private readonly groupCalls = new Map<
+    object,
+    { node: CheckedNode; output: string; callee: CalledUnit }
+  >();
+  /** Left and right IR node ids for a `match` step, resolved to unique leaf refs once kept. */
+  private readonly matchSides = new Map<object, { left: string; right: string }>();
+  /** Original DAG term behind an `elided` placeholder so `keep()` retains reachable leaves in O(V). */
+  private readonly elidedTerms = new WeakMap<Term, Term>();
   private readonly built = new Map<string, Rows>();
   private readonly callees = new Map<string, DefinitionReader>();
+  private readonly titles = new Map<string, string[]>();
+  private readonly whole = new Map<string, boolean>();
   private readonly grouped: boolean;
 
   constructor(
@@ -313,7 +334,14 @@ export class DefinitionReader {
       case "union": {
         const branches = node.inputs.map((input) => this.term(input, name));
         const [first, ...rest] = branches;
-        return rest.every((t) => t.fp === first!.fp) ? first! : opTerm("union", branches);
+        if (rest.every((t) => t.fp === first!.fp)) return first!;
+        const combined = opTerm("union", branches);
+        if (
+          this.shared.size(combined) <= MAX_TERMS &&
+          !branches.some((branch) => branch.t === "elided")
+        )
+          return combined;
+        return this.elide(c, combined);
       }
       case "call":
         throw new Error("A call is read through its callee");
@@ -375,7 +403,13 @@ export class DefinitionReader {
       return copied ? term : this.field(c, name, def, term);
     }
     if (this.shared.size(term) <= MAX_TERMS) return term;
-    return { t: "elided", step: this.idOf(c), fp: term.fp };
+    return this.elide(c, term);
+  }
+
+  private elide(c: CheckedNode, term: Term): Term {
+    const placeholder: Term = { t: "elided", step: this.idOf(c), fp: term.fp };
+    this.elidedTerms.set(placeholder, term);
+    return placeholder;
   }
 
   private field(c: CheckedNode, name: string, def: Pick<DerivedColumn, "title">, term: Term): Term {
@@ -452,8 +486,14 @@ export class DefinitionReader {
       from !== undefined && this.shared.isAggregated(from)
         ? rows!.steps.flatMap((step) => (step.r === "filter" ? conditionsOf(step.where) : []))
         : [];
-    const content = ["matched", term.fp, rows?.fp, pairsContent(moved(on))];
-    return opTerm("matched", [term, ...kept], content);
+    const shifted = moved(on);
+    const content = ["matched", term.fp, rows?.fp, pairsContent(shifted)];
+    const wrapped = opTerm("matched", [term, ...kept], content);
+    if (term.t === "use" && rows && !kept.length && !shifted.length) {
+      const callId = this.callNodeId.get(term.key);
+      if (callId && rows.id === this.rows(callId).id) this.plainMatched.add(wrapped);
+    }
+    return wrapped;
   }
 
   /**
@@ -462,6 +502,15 @@ export class DefinitionReader {
    * nothing, and has told already what was.
    */
   private isWhole(id: string, name: string): boolean {
+    const key = `${id} ${name}`;
+    const known = this.whole.get(key);
+    if (known !== undefined) return known;
+    const answer = this.checkWhole(id, name);
+    this.whole.set(key, answer);
+    return answer;
+  }
+
+  private checkWhole(id: string, name: string): boolean {
     if (!this.shared.isAggregated(id)) return true;
     const { node, alias_of, join } = this.shared.at(id);
     if (alias_of) return this.isWhole(alias_of, name);
@@ -607,7 +656,7 @@ export class DefinitionReader {
     const key = `${this.idOf(c)}.${name}`;
     const known = this.uses.get(key);
     if (known) return { t: "use", key, fp: known.reading.measures[0]!.formula.fp };
-    const { unit_id, version, title, status } = callee;
+    const { unit_id, version, title, description, status } = callee;
     const reader =
       this.callees.get(c.node.id) ??
       new DefinitionReader(this.shared, this.shared.at(output), this.depth + 1);
@@ -617,12 +666,14 @@ export class DefinitionReader {
     const { quantity, value_unit } = column;
     const reading = reader.definition([{ key: name, title: measure_title, quantity, value_unit }]);
     this.called.set(key, { unit_id, output, measure: name });
+    this.callNodeId.set(key, c.node.id);
     const by = dimensionsOf(c);
     this.uses.set(key, {
       key,
       unit_id,
       version,
       title,
+      ...(description && callee.primary_measure === name && { description }),
       status,
       measure_key: name,
       measure_title,
@@ -655,13 +706,16 @@ export class DefinitionReader {
     const { node, alias_of, callee } = c;
     if (alias_of) {
       const rows = this.rows(alias_of);
-      if (!this.shared.isAggregated(alias_of) || c.type.layer !== "cohort") return rows;
+      const hasMeasure = Object.values(c.type.columns).some((col) => col.role === "measure");
+      if (!this.shared.isAggregated(alias_of) || c.type.layer !== "cohort" || !hasMeasure)
+        return rows;
       const by = this.named(
         c,
         dimensionsOf(c).map((d) => d.column),
       );
       const step = this.step(c, { r: "group", by }, rows.fp);
       this.called.set(step, { unit_id: callee!.unit_id, output: alias_of, measure: "" });
+      this.groupCalls.set(step, { node: c, output: alias_of, callee: callee! });
       return { id: this.idOf(c), fp: rows.fp, steps: [step], ...orgOf(c) };
     }
     switch (node.op) {
@@ -833,28 +887,62 @@ export class DefinitionReader {
     const keep = KEEPS[node.join_type];
     const { org_attribution } = node;
     const { org_context } = c.type;
-    return this.step(
+    const left_title = this.shared.isAggregated(node.left) ? this.titleOf(node.left) : undefined;
+    const step = this.step(
       c,
       {
         r: "match",
         keep,
         with: target.id,
+        ...(left_title && { left_title }),
         target_title: this.titleOf(node.right),
         on,
         ...(org_attribution && org_context && { org_context }),
       },
       [keep, keys, target.fp, org_attribution],
     );
+    this.matchSides.set(step, { left: node.left, right: node.right });
+    return step;
+  }
+
+  /** Step id of the single cohort call or aggregate that produces the rows leaving `id`. */
+  private leafStepOf(id: string): { kind: "call" | "aggregate"; step: string } | undefined {
+    const { alias_of, callee, node, scan, type } = this.shared.at(id);
+    if (alias_of && callee && type.layer === "cohort")
+      return { kind: "call", step: this.idOf(this.shared.at(id)) };
+    if (node.op === "aggregate" || node.op === "survey_summarize")
+      return { kind: "aggregate", step: this.idOf(this.shared.at(id)) };
+    if (scan && node.op !== "attach_survival") return undefined;
+    if (node.op === "union" || (node.op === "join" && node.join_type === "full")) return undefined;
+    const next = alias_of ?? rowInputs(node)[0];
+    return next ? this.leafStepOf(next) : undefined;
+  }
+
+  private titlesOf(id: string): string[] {
+    const known = this.titles.get(id);
+    if (known) return known;
+    const { alias_of, callee, node, scan, type } = this.shared.at(id);
+    let result: string[];
+    if (alias_of && callee && type.layer === "cohort") result = [callee.title];
+    else if (scan && node.op !== "attach_survival") result = [scan.source.title];
+    else {
+      const inputs = alias_of
+        ? [alias_of]
+        : node.op === "union"
+          ? node.inputs
+          : node.op === "join" && node.join_type === "full"
+            ? [node.left, node.right]
+            : [];
+      const from = inputs.length ? inputs : rowInputs(node).slice(0, 1);
+      result = [...new Set(from.flatMap((input) => this.titlesOf(input)))];
+    }
+    this.titles.set(id, result);
+    return result;
   }
 
   /** What the rows leaving node `id` are called: the metric they are of, or the sources read. */
   private titleOf(id: string): string {
-    const { alias_of, callee, node, scan, type } = this.shared.at(id);
-    if (alias_of && callee && type.layer === "cohort") return callee.title;
-    if (scan && node.op !== "attach_survival") return scan.source.title;
-    const inputs = alias_of ? [alias_of] : node.op === "union" ? node.inputs : [];
-    const from = inputs.length ? inputs : rowInputs(node).slice(0, 1);
-    return [...new Set(from.map((input) => this.titleOf(input)))].join("、");
+    return this.titlesOf(id).join("、");
   }
 
   // The definition itself: the measures asked for and all they refer to.
@@ -885,6 +973,8 @@ export class DefinitionReader {
         for (const part of [figure.of, figure.of_b, figure.where, ...by])
           if (part) keep(part, figure.rows);
       }
+      const hidden = this.elidedTerms.get(term);
+      if (hidden && !met.has(hidden)) keep(hidden, home);
       if (termChildren(term).length && !met.has(term)) {
         met.add(term);
         for (const child of termChildren(term)) keep(child, home);
@@ -892,8 +982,7 @@ export class DefinitionReader {
     };
     const keepSteps = (steps: readonly RowStep[], home: string) => {
       for (const step of steps) {
-        const others = step.r === "union" ? step.rows : step.r === "group" ? [step.of] : [];
-        for (const other of step.r === "match" ? [step.with] : others) if (other) keepRows(other);
+        for (const other of referredRows(step)) keepRows(other);
         for (const term of stepTerms(step)) keep(term, home);
       }
     };
@@ -915,23 +1004,158 @@ export class DefinitionReader {
       }),
     );
     for (const { formula } of formulas) keep(formula, from.id);
+    const siteOf = (site: Site) => [...(site.via ?? []), site.step].join(".");
+    const hasUseForStep = (stepId: string) =>
+      Object.values(uses).some((u) => siteOf(u.site) === stepId);
     const aggregated = this.shared.isAggregated(id);
-    const result = !aggregated
-      ? []
-      : from.steps[0]!.r === "group"
-        ? from.steps.slice(1)
-        : from.steps;
+    const leadGroup = aggregated && from.steps[0]?.r === "group" ? from.steps[0] : undefined;
+    const leadCall = leadGroup && this.groupCalls.get(leadGroup);
+    const leadCovered =
+      !leadGroup ||
+      (leadGroup.of
+        ? Object.hasOwn(rows, leadGroup.of)
+        : from.steps.length > 1 || !leadCall || hasUseForStep(this.idOf(leadCall.node)));
+    const result = !aggregated ? [] : leadGroup && leadCovered ? from.steps.slice(1) : from.steps;
     if (!aggregated || !formulas.length) keepRows(from.id);
     keepSteps(result, from.id);
-    return sharing({
+
+    // Every kept cohort call stub (`group` without `of`), including an unmeasured left-hand cohort
+    // driving a join in `result`, must retain a `MetricUse` in `uses`.
+    const keptSteps = [
+      ...(leadGroup && this.groupCalls.has(leadGroup) ? [leadGroup] : []),
+      ...result,
+      ...Object.values(rows).flatMap((r) => r.steps),
+    ];
+    for (const step of keptSteps) {
+      const call = this.groupCalls.get(step);
+      if (!call) continue;
+      const stepId = this.idOf(call.node);
+      if (hasUseForStep(stepId)) continue;
+      const existing = [...this.uses.entries()].find(([, u]) => siteOf(u.site) === stepId);
+      if (existing) {
+        uses[existing[0]] = existing[1];
+        continue;
+      }
+      const primary =
+        call.callee.primary_measure ??
+        Object.entries(call.node.type.columns).find(([, col]) => col.role === "measure")?.[0];
+      if (!primary) continue;
+      const term = this.use(call.node, call.output, call.callee, primary);
+      if (term.t === "use") uses[term.key] = this.uses.get(term.key)!;
+    }
+
+    // Resolve unique leaf references onto kept `match` and stub `group` steps without mutating caches.
+    const uniqueKey = (entries: readonly [string, { site: Site }][]) => {
+      const byStep = new Map<string, string[]>();
+      for (const [key, { site }] of entries) {
+        const at = siteOf(site);
+        const list = byStep.get(at) ?? [];
+        list.push(key);
+        byStep.set(at, list);
+      }
+      return (stepId: string) => {
+        const list = byStep.get(stepId);
+        return list?.length === 1 ? list[0] : undefined;
+      };
+    };
+    const useKeyAt = uniqueKey(Object.entries(uses));
+    const figureKeyAt = uniqueKey(Object.entries(figures));
+    const refOf = (nodeId: string): string | undefined => {
+      const leaf = this.leafStepOf(nodeId);
+      if (!leaf) return undefined;
+      return leaf.kind === "call" ? useKeyAt(leaf.step) : figureKeyAt(leaf.step);
+    };
+    const annotate = (step: RowStep): RowStep => {
+      if (step.r === "group") {
+        const call = this.groupCalls.get(step);
+        const use = call && useKeyAt(this.idOf(call.node));
+        return use ? { ...step, use } : step;
+      }
+      if (step.r === "match") {
+        const sides = this.matchSides.get(step);
+        if (!sides) return step;
+        const left_ref = step.left_title ? refOf(sides.left) : undefined;
+        const target_ref = refOf(sides.right);
+        return left_ref || target_ref
+          ? { ...step, ...(left_ref && { left_ref }), ...(target_ref && { target_ref }) }
+          : step;
+      }
+      return step;
+    };
+    const annotatedRows = Object.fromEntries(
+      Object.entries(rows).map(([rowId, row]) => [
+        rowId,
+        { ...row, steps: row.steps.map(annotate) },
+      ]),
+    );
+    const annotatedResult = result.map(annotate);
+
+    const draft: Definition = {
       fp: this.shared.digests.get(id)!,
       measures: formulas,
       figures,
       uses,
-      rows,
-      result,
+      rows: annotatedRows,
+      result: annotatedResult,
       ...orgOf(output),
+    };
+    const allRowTerms = [
+      ...annotatedResult.flatMap(stepTerms),
+      ...Object.values(annotatedRows).flatMap((r) => [
+        ...r.steps.flatMap(stepTerms),
+        ...Object.values(r.fields ?? {}).map((f) => f.term),
+      ]),
+      ...Object.values(figures).flatMap((f) =>
+        [f.of, f.of_b, f.where].filter((t): t is Term => t !== undefined),
+      ),
+    ];
+    const plainUsesOf = (formula: Term): string[] => {
+      const candidates = new Set<string>();
+      const rejected = new Set<string>();
+      const fpsByIdentity = new Map<string, Set<string>>();
+      const visited = new Set<Term>();
+      const recordFp = (key: string, fp: string) => {
+        const idOfKey = identityOf(draft, key);
+        if (!idOfKey) return;
+        const set = fpsByIdentity.get(idOfKey) ?? new Set<string>();
+        set.add(fp);
+        fpsByIdentity.set(idOfKey, set);
+      };
+      const visit = (term: Term) => {
+        if (visited.has(term)) return;
+        visited.add(term);
+        const hidden = this.elidedTerms.get(term);
+        if (hidden) visit(hidden);
+        if (term.t === "op" && term.op === "matched") {
+          const inner = term.args[0];
+          if (inner?.t === "use") {
+            if (this.plainMatched.has(term)) candidates.add(inner.key);
+            else rejected.add(inner.key);
+            recordFp(inner.key, term.fp);
+            for (const extra of term.args.slice(1)) visit(extra);
+            return;
+          }
+        }
+        if (term.t === "use" || term.t === "figure" || term.t === "field") {
+          recordFp(term.key, term.fp);
+        }
+        for (const child of termChildren(term)) visit(child);
+      };
+      visit(formula);
+      for (const term of allRowTerms) visit(term);
+      return [...candidates]
+        .filter((key) => {
+          if (rejected.has(key)) return false;
+          const idOfKey = identityOf(draft, key);
+          return !idOfKey || (fpsByIdentity.get(idOfKey)?.size ?? 0) <= 1;
+        })
+        .toSorted();
+    };
+    const decoratedMeasures = formulas.map((measure): MeasureDef => {
+      const plain_uses = plainUsesOf(measure.formula);
+      return plain_uses.length ? { ...measure, plain_uses } : measure;
     });
+    return sharing({ ...draft, measures: decoratedMeasures });
   }
 }
 
@@ -1017,6 +1241,10 @@ export function buildViewDefinition(parts: readonly ViewMetricPart[]): Definitio
     const { unit, output } = checked;
     const reader = readerOf(checked);
     const bound_args = boundArguments(checked);
+    const allMeasures = measuresOf(checked);
+    const primary =
+      unit.primary_measure ?? (allMeasures.length === 1 ? allMeasures[0]!.key : undefined);
+    const summary = unit.description?.trim();
     return measures.map(({ key, from }): MetricUse => {
       const reading = reader.definition(measuresOf(checked, [from]));
       return {
@@ -1025,6 +1253,7 @@ export function buildViewDefinition(parts: readonly ViewMetricPart[]): Definitio
         version: unit.version,
         ...(ref.local && { local: true as const }),
         title: unit.title,
+        ...(summary && summary !== unit.title && from === primary && { description: summary }),
         status: unit.status,
         measure_key: from,
         measure_title: reading.measures[0]!.title,

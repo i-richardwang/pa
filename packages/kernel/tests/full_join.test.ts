@@ -685,6 +685,6 @@ test("support requires a non-null value on both sides of an OR predicate", async
       "summary",
     ),
   });
-  assert.match(sql, /\(i.org IS NULL OR i.org = 'A'\) AND i.org IS NOT NULL/);
+  assert.match(sql, /\(s.org IS NULL OR s.org = 'A'\) AND s.org IS NOT NULL/);
   assert.deepEqual(rows[0]!.n, { value: null, suppressed: true });
 });

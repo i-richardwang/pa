@@ -1127,8 +1127,8 @@ describe("4 · a diff points at what changed and nothing else", () => {
     const [change] = diff(joined("left_join"), joined("full_join")).changes;
     assert.ok(change?.part === "result" && change.before && change.after);
     const said = (step: typeof change.before) => formatRowStep(step!, { labels: {} }, "分组");
-    assert.match(said(change.before), /^关联.*，仅保留左侧分组$/);
-    assert.match(said(change.after), /两侧都保留/);
+    assert.match(said(change.before), /^仅保留「.*」中的分组/);
+    assert.match(said(change.after), /保留两侧全部分组/);
   });
 
   test("only the call that was opened is shown step by step", () => {

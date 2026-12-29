@@ -109,7 +109,10 @@ export function define(
 ): Definition {
   const { figures = {}, uses = {}, rows: held = [], result = [], org_context } = parts;
   return {
-    fp: fp(measures.map(({ formula }) => formula.fp)),
+    fp: fp(
+      measures.map(({ formula }) => formula.fp),
+      result.map(({ fp: stepFp }) => stepFp),
+    ),
     measures: measures.map((measure) => ({ key: "value", ...measure })),
     figures,
     uses,

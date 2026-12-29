@@ -2,6 +2,7 @@ import {
   aggregateText,
   type Definition,
   degenerateTerms,
+  type DirectRead,
   type Field,
   type Figure,
   formatRowStep,
@@ -9,6 +10,7 @@ import {
   isTautologyFormula,
   type MeasureDef,
   type MetricUse,
+  referredRows,
   resolveLeafLabels,
   type Rows,
   type RowStep,
@@ -36,7 +38,8 @@ interface Leads {
 }
 /** One measure's part of a definition, with what it takes to put its terms in words. */
 interface Scope extends Leads {
-  shownSource?: string;
+  /** Direct lone read already stated on the surrounding summary ticket, omitted once in `数据来源`. */
+  shownRead?: DirectRead;
   definition: Definition;
   ctx: TermContext;
   /** Keys of figures and measures that kept their name, though they compute something else now. */
@@ -54,6 +57,9 @@ function unitText(column: Pick<MeasureDef, "quantity" | "value_unit">): string {
   const label = unitLabel(column);
   return typeof unit === "object" && unit.scale ? `${unit.symbol}（显示为${label}）` : label;
 }
+
+const plainUsesOf = (measure?: MeasureDef): ReadonlySet<string> | undefined =>
+  measure?.plain_uses?.length ? new Set(measure.plain_uses) : undefined;
 
 /** One heading of a definition list and what stands under it; nothing when that is empty. */
 export function Entry({ term, children }: { term: string; children: ReactNode }) {
@@ -140,51 +146,157 @@ function sourcesOf({ rows, uses }: Definition): string[] {
   return [...new Set([...read, ...Object.values(uses).flatMap((use) => sourcesOf(use.reading))])];
 }
 
-/** Rows a step refers to; the result of a called metric is told where the metric is. */
-const referredRows = (step: RowStep): string[] => {
-  if (step.r === "match") return [step.with];
-  if (step.r === "union") return step.rows;
-  return step.r === "group" && step.of ? [step.of] : [];
-};
-
-/** Steps in the order they are taken, each over the other rows it brings in. */
+/**
+ * Steps in the order they are taken, each over the other rows it brings in.
+ * Non-leaf subgraphs shared across two or more places expand once as `分支 #k` and refer back as
+ * `同分支 #k`, keeping DAG rendering strictly linear while leaving trees untouched.
+ */
 function Steps({
   steps,
   unit,
+  ownerRowsId,
   ...scope
 }: Scope & {
   steps: readonly RowStep[];
-  /** What one row stands for. */
+  /** What one row stands for at the start of `steps`. */
   unit: "记录" | "分组";
+  /** Row set currently being described by `RowsBranch`, excluded when counting other told sources. */
+  ownerRowsId?: string;
 }) {
   const { definition, ctx, told, onJumpStep } = scope;
-  return steps.map((step) => (
-    <div key={`${placeOf(step.site)} ${step.r} ${step.fp}`} className="space-y-0.5">
-      <Fact site={step.site} onJumpStep={onJumpStep}>
-        {formatRowStep(step, ctx, unit)}
-      </Fact>
-      {step.r === "match" && step.org_context && step.org_context !== definition.org_context && (
-        <p className={aside}>组织归属按{step.org_context}</p>
-      )}
-      {step.r === "survival" && (
-        <p className={aside}>
-          {step.time_label}
-          {step.scope && `，仅含 ${termText(step.scope, ctx)}`}
-        </p>
-      )}
-      {referredRows(step).map((id) => {
-        const rows = definition.rows[id];
-        const own = rows?.steps.filter((s) => s.r !== "group" || (s.of && !told.has(s.of)));
-        if (!rows || !own?.length || told.has(id)) return null;
-        return (
-          <div key={id} className={`space-y-0.5 ${aside}`}>
-            <Steps {...scope} steps={own} unit="记录" />
-            <Fields {...scope} fields={fieldsOf(rows, own.flatMap(stepTerms))} />
-          </div>
+  const otherToldCount = ownerRowsId && told.has(ownerRowsId) ? told.size - 1 : told.size;
+  const toldSourceLabel = (rowsId: string): string | undefined => {
+    const names = [
+      ...new Set(
+        Object.entries(definition.figures)
+          .filter(([, fig]) => fig.rows === rowsId)
+          .map(([key]) => ctx.labels[key])
+          .filter((name): name is string => !!name),
+      ),
+    ];
+    return names.length ? names.join("、") : undefined;
+  };
+
+  const childOf = (parent: RowStep, id: string, path: ReadonlySet<string>) => {
+    const rows = definition.rows[id];
+    if (!rows || path.has(id) || (parent.r !== "union" && told.has(id))) return undefined;
+    const own =
+      parent.r === "union"
+        ? rows.steps
+        : rows.steps.filter(
+            (s) => s.r !== "group" || rows.steps.length > 1 || (!!s.of && !told.has(s.of)),
+          );
+    const fields = fieldsOf(rows, own.flatMap(stepTerms));
+    return own.length || fields.length ? { rows, own, fields } : undefined;
+  };
+
+  // Count how many times each reachable `Rows` will be encountered during single-expansion traversal.
+  const refCount = new Map<string, number>();
+  const counted = new Set<string>();
+  const countList = (list: readonly RowStep[], path: ReadonlySet<string>) => {
+    for (const step of list) {
+      for (const id of referredRows(step)) {
+        const child = childOf(step, id, path);
+        if (!child) continue;
+        refCount.set(id, (refCount.get(id) ?? 0) + 1);
+        if (counted.has(id)) continue;
+        counted.add(id);
+        const next = new Set(path);
+        next.add(id);
+        countList(child.own, next);
+      }
+    }
+  };
+  countList(steps, new Set());
+
+  const sharedId = new Map<string, number>();
+  const renderList = (
+    list: readonly RowStep[],
+    currentUnit: "记录" | "分组",
+    path: ReadonlySet<string>,
+  ): ReactNode =>
+    list.map((step, index) => {
+      const stepUnit: "记录" | "分组" =
+        currentUnit === "分组" || list.some((s, j) => j < index && s.r === "group")
+          ? "分组"
+          : "记录";
+      const occ = new Map<string, number>();
+      const children = referredRows(step).flatMap((id) => {
+        const child = childOf(step, id, path);
+        if (!child) return [];
+        const count = (occ.get(id) ?? 0) + 1;
+        occ.set(id, count);
+        const key = count === 1 ? id : `${id}#${count}`;
+        const nextPath = new Set(path);
+        nextPath.add(id);
+        const hasVisibleSubgraph = child.own.some((s) =>
+          referredRows(s).some((grand) => childOf(s, grand, nextPath) !== undefined),
         );
-      })}
-    </div>
-  ));
+        const isShared = hasVisibleSubgraph && (refCount.get(id) ?? 0) >= 2;
+        if (isShared && sharedId.has(id)) {
+          return [
+            <div key={key} className="space-y-0.5">
+              <Fact site={child.own.at(-1)!.site} onJumpStep={onJumpStep}>
+                同分支 #{sharedId.get(id)}
+              </Fact>
+            </div>,
+          ];
+        }
+        let tagId: number | undefined;
+        if (isShared) {
+          tagId = sharedId.size + 1;
+          sharedId.set(id, tagId);
+        }
+        const childUnit: "记录" | "分组" = step.r === "group" ? "记录" : stepUnit;
+        return [
+          <div key={key} className="space-y-0.5">
+            {tagId !== undefined && <p className="text-secondary">分支 #{tagId}</p>}
+            {renderList(child.own, childUnit, nextPath)}
+            <Fields {...scope} fields={child.fields} />
+          </div>,
+        ];
+      });
+      return (
+        <div key={`${placeOf(step.site)} ${step.r} ${step.fp}`} className="space-y-0.5">
+          <Fact site={step.site} onJumpStep={onJumpStep}>
+            {formatRowStep(step, ctx, stepUnit)}
+          </Fact>
+          {step.r === "match" &&
+            step.org_context &&
+            step.org_context !== definition.org_context && (
+              <p className={aside}>组织归属按{step.org_context}</p>
+            )}
+          {step.r === "survival" && (
+            <p className={aside}>
+              {step.time_label}
+              {step.scope && `，仅含 ${termText(step.scope, ctx)}`}
+            </p>
+          )}
+          {step.r === "group" &&
+            step.of &&
+            told.has(step.of) &&
+            path.size > 0 &&
+            otherToldCount > 1 &&
+            (() => {
+              const label = toldSourceLabel(step.of);
+              return label ? <p className={aside}>基于「{label}」的数据</p> : null;
+            })()}
+          {children.length > 0 && (
+            <div
+              className={
+                step.r === "union" && children.length > 1
+                  ? "space-y-1.5 *:border-trans-10 *:border-l *:pl-3"
+                  : `space-y-0.5 ${aside}`
+              }
+            >
+              {children}
+            </div>
+          )}
+        </div>
+      );
+    });
+
+  return renderList(steps, unit, new Set());
 }
 
 /** The computed columns of `rows` that `terms` read, those behind other columns included. */
@@ -280,7 +392,7 @@ function RowsBranch({
       </Entry>
       <Entry term="数据来源">
         {reads
-          .filter((read) => !scope.shownSource || read.source_title !== scope.shownSource)
+          .filter((read) => !scope.shownRead || read.fp !== scope.shownRead.fp)
           .map((read) => (
             <Fact key={read.fp} site={read.site} onJumpStep={onJumpStep}>
               {read.source_title} · {read.time_label}
@@ -294,7 +406,12 @@ function RowsBranch({
       </Entry>
       <Entry term="处理规则">
         {rows.steps.length > reads.length && (
-          <Steps {...scope} steps={rows.steps.filter((step) => step.r !== "read")} unit="记录" />
+          <Steps
+            {...scope}
+            steps={rows.steps.filter((step) => step.r !== "read")}
+            unit="记录"
+            ownerRowsId={rows.id}
+          />
         )}
       </Entry>
       <Entry term="计算字段">{fields.length > 0 && <Fields {...scope} fields={fields} />}</Entry>
@@ -353,7 +470,6 @@ function versionOf(use: MetricUse, versions?: ReadonlyMap<string, string>) {
 function UseBranch({
   use,
   marked,
-  startsOpen,
   summedAgain,
   definition,
   ctx,
@@ -361,16 +477,29 @@ function UseBranch({
   onOpenMetric,
   currentVersions,
   onJumpStep,
-}: Scope & { use: MetricUse; marked: boolean; startsOpen: boolean; summedAgain: boolean }) {
-  const [open, setOpen] = useState(startsOpen);
+}: Scope & { use: MetricUse; marked: boolean; summedAgain: boolean }) {
+  const [open, setOpen] = useState(false);
   const panelId = useId();
   const { reading, site } = use;
   const [measure] = reading.measures;
-  const label = ctx.labels[use.key]!;
-  const inner = { ...ctx, labels: resolveLeafLabels(measure, reading) };
+  const label = ctx.labels[use.key] ?? use.title;
+  const inner: TermContext = {
+    params: ctx.params,
+    labels: resolveLeafLabels(measure, reading),
+    plainUses: plainUsesOf(measure),
+  };
   const formula = measure && isDrawn(measure, reading, inner, use.title) && measure.formula;
+  const secondaryTitle =
+    use.measure_title && use.measure_title !== use.title ? use.measure_title : undefined;
+  const secondarySummary =
+    secondaryTitle && !formula && measure?.formula.t === "figure"
+      ? aggregateText(reading.figures[measure.formula.key]!, inner)
+      : undefined;
+  const labelNamesSecondary =
+    !!secondaryTitle && (label === secondaryTitle || label.endsWith(`（${secondaryTitle}）`));
   const unit = measure && unitText(measure);
   const notes = [
+    ...(secondaryTitle && !labelNamesSecondary ? [`取「${secondaryTitle}」`] : []),
     ...(unit ? [`单位 ${unit}`] : []),
     ...(summedAgain && use.by.length
       ? [`先按${use.by.map(({ title }) => title).join("、")}分组`]
@@ -449,8 +578,18 @@ function UseBranch({
         </div>
       ) : (
         <div className="text-secondary">
-          {formula && <p>{termText(formula, inner)}</p>}
-          <p>{sourcesOf(reading).join("、")}</p>
+          {use.description ? (
+            <p className="text-pretty">{use.description}</p>
+          ) : (
+            <>
+              {formula ? (
+                <p>{termText(formula, inner)}</p>
+              ) : (
+                secondarySummary && <p>{secondarySummary}</p>
+              )}
+              <p>{sourcesOf(reading).join("、")}</p>
+            </>
+          )}
           {elsewhere && <p>组织归属按{elsewhere}</p>}
         </div>
       )}
@@ -477,12 +616,12 @@ function isDrawn(
 const MARK = "\u0000";
 /** A formula in words, each metric in it leading to the version it calls. */
 function Formula({ formula, onOpenMetric, currentVersions, ...scope }: Scope & { formula: Term }) {
-  const { labels, params } = scope.ctx;
+  const { labels, params, plainUses } = scope.ctx;
   // Keys hold the places of the names, which parts of one calculation share.
   const marked = Object.fromEntries(
     Object.keys(labels).map((key) => [key, `${MARK}${key}${MARK}`]),
   );
-  return termText(formula, { labels: marked, params })
+  return termText(formula, { labels: marked, params, plainUses })
     .split(MARK)
     .map((text, i) => {
       const leaf = i % 2 === 1;
@@ -517,7 +656,6 @@ function Branches({
   leaves,
   drawn,
   marked = drawn,
-  startsOpen,
   ...scope
 }: Scope & {
   leaves: readonly string[];
@@ -525,7 +663,6 @@ function Branches({
   drawn: boolean;
   /** What stands above says which names were kept. */
   marked?: boolean;
-  startsOpen: boolean;
 }) {
   const { definition } = scope;
   const { figures, uses, rows } = definition;
@@ -547,7 +684,6 @@ function Branches({
             {...scope}
             use={use}
             marked={marked}
-            startsOpen={startsOpen}
             summedAgain={summedAgain.has(key)}
           />
         ) : (
@@ -570,8 +706,9 @@ function Measure({
   measure,
   title,
   nested,
+  summarized,
   ...scope
-}: Scope & { measure: MeasureDef; title: string; nested: boolean }) {
+}: Scope & { measure: MeasureDef; title: string; nested: boolean; summarized?: boolean }) {
   const { definition, ctx, keptNames } = scope;
   const { figures, uses, measures } = definition;
   const { formula } = measure;
@@ -581,7 +718,8 @@ function Measure({
   const called = formula.t === "use" ? uses[formula.key] : undefined;
   const named = called?.title === measure.title;
   const source = called?.reading.measures[0];
-  const unit = !nested && unitText(measure);
+  const scaled = typeof measure.value_unit === "object" && !!measure.value_unit.scale;
+  const unit = !nested && !(summarized && !several && !scaled) && unitText(measure);
   // A mark goes where the name it is about stands: on the measure unless a part below has it.
   const renamed =
     (formula.t === "use" && !named && isKept(formula.key, scope, [measure.title])) ||
@@ -617,14 +755,8 @@ function Measure({
           {reason}
         </p>
       ))}
-      {/* One metric called on its own is spelled out; several, or those behind a call, wait. */}
-      <Branches
-        {...scope}
-        leaves={leaves}
-        drawn={drawn}
-        marked={drawn || renamed}
-        startsOpen={!nested && !several}
-      />
+      {/* Called metrics stay at their call boundary by default; expand in place on demand. */}
+      <Branches {...scope} leaves={leaves} drawn={drawn} marked={drawn || renamed} />
     </section>
   );
 }
@@ -637,39 +769,49 @@ function DefinitionBody({
   keptNames,
   nested = false,
   summarized,
-  shownSource,
+  shownRead,
   ...leads
 }: Leads &
-  Pick<Scope, "definition" | "keptNames"> &
+  Pick<Scope, "definition" | "keptNames" | "shownRead"> &
   Pick<TermContext, "params"> & {
     title?: string;
     nested?: boolean;
     summarized?: boolean;
-    shownSource?: string;
   }) {
   const { measures, figures, uses, result, org_context } = definition;
   const several = measures.length > 1;
-  const told = new Set(Object.values(figures).map(({ rows }) => rows));
-  const scopeOf = (measure?: MeasureDef): Scope => {
-    const labels = resolveLeafLabels(measure, definition);
-    // Only a direct aggregate's source and observation time are present together on the ticket.
-    const formula = measure?.formula;
-    const rows = formula?.t === "figure" && definition.rows[figures[formula.key]!.rows];
-    const single = !several && rows && rows.steps.filter((step) => step.r === "read").length === 1;
-    return {
-      ...leads,
-      definition,
-      ctx: { labels, params },
-      keptNames,
-      told,
-      shownSource: single ? shownSource : undefined,
-    };
-  };
-  const whole = scopeOf(several ? undefined : measures[0]);
   const formulas = measures.map(({ formula }) => formula);
-  // Leaves come in the order they are met: those only the result is held to follow the measures'.
-  const measured = leavesOf(formulas, definition).length;
-  const others = leavesOf([...formulas, ...result.flatMap(stepTerms)], definition).slice(measured);
+  // The kernel keeps exactly the reachable figures and uses; formula leaves lead, others follow.
+  const measured = leavesOf(formulas, definition);
+  const seenId = new Set(measured.map((key) => identityOf(definition, key)));
+  const others: string[] = [];
+  for (const key of [...Object.keys(figures), ...Object.keys(uses)]) {
+    const id = identityOf(definition, key);
+    if (seenId.has(id)) continue;
+    seenId.add(id);
+    others.push(key);
+  }
+  const told = new Set(
+    [...measured, ...others].flatMap((key) => (figures[key] ? [figures[key]!.rows] : [])),
+  );
+  const scopeOf = (measure?: MeasureDef): Scope => ({
+    ...leads,
+    definition,
+    ctx: {
+      labels: resolveLeafLabels(measure, definition),
+      params,
+      plainUses: plainUsesOf(measure),
+    },
+    keptNames,
+    told,
+    shownRead,
+  });
+  const whole = scopeOf(several ? undefined : measures[0]);
+  const firstNonMatch = result.findIndex((step) => step.r !== "match");
+  const splitResult =
+    firstNonMatch < 0 || result.slice(firstNonMatch).every((step) => step.r !== "match");
+  const grouping = splitResult ? result.filter((step) => step.r === "match") : [];
+  const post = splitResult ? result.filter((step) => step.r !== "match") : result;
   // What follows one plain list of facts belongs to that list.
   const plain = !several && told.size === 1 && !Object.keys(uses).length;
   return (
@@ -681,15 +823,19 @@ function DefinitionBody({
           measure={measure}
           title={(!several && title) || measure.title}
           nested={nested}
+          summarized={summarized}
         />
       ))}
       <Facts>
+        <Entry term="分组范围">
+          {grouping.length > 0 && <Steps {...whole} steps={grouping} unit="分组" />}
+        </Entry>
         <Entry term="结果处理">
-          {result.length > 0 && <Steps {...whole} steps={result} unit="分组" />}
+          {post.length > 0 && <Steps {...whole} steps={post} unit="分组" />}
         </Entry>
         <Entry term="组织归属">{!summarized && org_context && <p>{org_context}</p>}</Entry>
       </Facts>
-      <Branches {...whole} leaves={others} drawn startsOpen={false} />
+      <Branches {...whole} leaves={others} drawn />
     </div>
   );
 }
@@ -703,7 +849,7 @@ export function ReadingView({
   title,
   compact = false,
   summarized,
-  shownSource,
+  shownRead,
   keptNames = NONE_KEPT,
   onOpenMetric,
   currentVersions,
@@ -717,7 +863,7 @@ export function ReadingView({
   /** Closer lines, for a definition that is one part of what is on show. */
   compact?: boolean;
   summarized?: boolean;
-  shownSource?: string;
+  shownRead?: DirectRead;
   /** Keys of the figures and measures a `DefinitionDiff` finds changed under the name they had. */
   keptNames?: ReadonlySet<string>;
 }) {
@@ -729,7 +875,7 @@ export function ReadingView({
       <DefinitionBody
         definition={reading}
         summarized={summarized}
-        shownSource={shownSource}
+        shownRead={shownRead}
         title={title}
         params={params}
         keptNames={keptNames}
