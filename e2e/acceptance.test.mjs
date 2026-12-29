@@ -5861,9 +5861,9 @@ async function verifyWorkEmail(newPage, env, dir) {
     await admin.goto("/admin/users");
     await signIn(admin, adminEmail);
     await admin.waitForURL(/\/admin\/users/);
-    // Let the initial member query finish before making the next request renew the session.
     await admin.getByRole("row").filter({ hasText: adminEmail }).waitFor();
-    // Age just the temporary fixture's first session past its daily renewal interval.
+    // An in-flight request can otherwise renew the fixture before the reload under test.
+    await admin.waitForLoadState("networkidle");
     const authDb = new DatabaseSync(join(otpEnv.PA_SERVER_DATA_DIR, "auth.db"));
     try {
       authDb
