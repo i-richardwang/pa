@@ -5488,6 +5488,9 @@ async function verifyWorkEmail(newPage, env, dir) {
       const input = page.locator('input[autocomplete="one-time-code"]');
       await input.waitFor();
       assert.equal(await input.getAttribute("inputmode"), "numeric");
+      await input.pressSequentially("012a3");
+      assert.equal(await input.inputValue(), "0123");
+      assert.equal(await page.getByText(/请只粘贴/).count(), 0);
       await input.evaluate(
         (field, message) => {
           const clipboardData = new DataTransfer();

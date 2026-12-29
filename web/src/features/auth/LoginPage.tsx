@@ -35,7 +35,7 @@ const fallback = {
 };
 
 // A copied email also contains the issuance time and TTL. Never guess between two codes.
-function readCode(text: string) {
+function pastedCode(text: string) {
   const compact = text.trim().replace(/(\d)[^\S\r\n]+(?=\d)/g, "$1");
   if (/^\d*$/.test(compact) && compact.length <= EMAIL_OTP_LENGTH) return compact;
   const codes = compact.match(/\d+/g)?.filter((part) => part.length === EMAIL_OTP_LENGTH);
@@ -189,11 +189,9 @@ function LoginForm({
     }
   }
 
-  function enterCode(value: string) {
+  function enterCode(digits: string | null) {
     if (submitting.current) return;
-    const digits = readCode(value);
     if (digits === null) {
-      setCode("");
       setError({ field: "otp", message: `请只粘贴一组 ${EMAIL_OTP_LENGTH} 位验证码` });
       return;
     }
@@ -245,10 +243,13 @@ function LoginForm({
                 autoComplete="one-time-code"
                 className="tabular-nums [&_input]:text-center [&_input]:text-lg [&_input]:tracking-[0.45em]"
                 inputMode="numeric"
-                onChange={(event) => enterCode(event.target.value)}
+                onChange={(event) => {
+                  const digits = event.target.value.replace(/\s/g, "");
+                  if (/^\d*$/.test(digits) && digits.length <= EMAIL_OTP_LENGTH) enterCode(digits);
+                }}
                 onPaste={(event) => {
                   event.preventDefault();
-                  enterCode(event.clipboardData.getData("text"));
+                  enterCode(pastedCode(event.clipboardData.getData("text")));
                 }}
                 readOnly={!!pending}
                 ref={codeRef}

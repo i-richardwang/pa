@@ -335,6 +335,9 @@ describe("Auth / Consent / Account / API Keys 交互", () => {
       (view.getByRole("button", { name: /秒后可重新发送/ }) as HTMLButtonElement).disabled,
     ).toBe(true);
     rtl.fireEvent.change(code, { target: { value: "01234" } });
+    rtl.fireEvent.change(code, { target: { value: "01234a" } });
+    expect(code.value).toBe("01234");
+    expect(view.queryByText(/请只粘贴/)).toBeNull();
     expect(calls).toEqual([
       ["/api/auth/email-otp/send-verification-otp", { email, type: "sign-in" }],
     ]);
