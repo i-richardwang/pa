@@ -8,9 +8,6 @@ import { closeSharedRuntime } from "@pa/server/runtime";
 import { serve, type ServerHandler } from "srvx";
 import { staticMiddleware } from "srvx/static";
 
-const dir = join(import.meta.dirname, "dist/client");
-const hashed = staticMiddleware({ dir, maxAge: 365 * 24 * 60 * 60, immutable: true });
-const files = staticMiddleware({ dir });
 const encoders = [
   {
     name: "br",
@@ -65,11 +62,19 @@ export function listen(
   config: Pick<Config, "port" | "bindHost" | "queryTimeoutMs">,
   server: { fetch: ServerHandler },
   {
+    clientDir = join(import.meta.dirname, "dist/client"),
     idleTimeoutSeconds = Math.ceil(actionBudgetMs(config.queryTimeoutMs) / 1000) + 10,
     drainTimeoutMs = 10_000,
     settleTimeoutMs,
-  }: { idleTimeoutSeconds?: number; drainTimeoutMs?: number; settleTimeoutMs?: number } = {},
+  }: {
+    clientDir?: string;
+    idleTimeoutSeconds?: number;
+    drainTimeoutMs?: number;
+    settleTimeoutMs?: number;
+  } = {},
 ) {
+  const hashed = staticMiddleware({ dir: clientDir, maxAge: 365 * 24 * 60 * 60, immutable: true });
+  const files = staticMiddleware({ dir: clientDir });
   const http = serve({
     port: config.port,
     hostname: config.bindHost,

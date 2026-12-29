@@ -1,8 +1,10 @@
-import { test } from "bun:test";
+import { spyOn, test } from "bun:test";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { brotliDecompressSync, gunzipSync } from "node:zlib";
+import { parseTrustedProxies } from "@pa/server/trusted-proxies";
+import { createWebServer } from "../src/server.ts";
 import { withKernel } from "../../server/tests/kernel_fixture.ts";
 
 function withHost(
@@ -53,6 +55,39 @@ function withHost(
     }
   });
 }
+
+test("only the aborted request's own disconnect bypasses Start error reporting", async () => {
+  using log = spyOn(console, "error").mockImplementation(() => {});
+  const serve = (signal: AbortSignal, error = signal.reason) => {
+    const server = createWebServer(() => {
+      throw error;
+    }, parseTrustedProxies());
+    return server.fetch(new Request("http://localhost/", { signal }));
+  };
+  const disconnect = AbortSignal.abort();
+  const cancelled = await serve(disconnect);
+  assert.equal(cancelled.status, 499);
+  assert.equal(cancelled.body, null);
+  assert.equal(log.mock.calls.length, 0);
+  const unrelated = new DOMException("Upstream cancelled", "AbortError");
+  assert.equal((await serve(disconnect, unrelated)).status, 500);
+  const timeout = new DOMException("Deadline", "TimeoutError");
+  assert.equal((await serve(AbortSignal.abort(timeout))).status, 500);
+  assert.deepEqual(
+    log.mock.calls.map(([error]) => error),
+    [unrelated, timeout],
+  );
+});
+
+test("cancelling a static response releases its file before GC and the host keeps serving", () =>
+  withHost("", async (url, stop) => {
+    for (let i = 0; i < 3; i++) {
+      assert.equal((await fetch(url + "cancel-asset")).status, 204);
+    }
+    const asset = await fetch(url + "assets/chunk.js");
+    assert.equal(await asset.text(), "export default 42;");
+    stop();
+  }));
 
 const forwarded = (client: string) => ({
   "x-pa-peer-ip": "192.0.2.45",
