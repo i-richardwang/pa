@@ -4,9 +4,12 @@ import {
   type AnalysisViewer,
   type ComposedView,
   type GovernancePolicy,
+  isLocalMetricRef,
   type KernelOrgDirectoryView,
   policyMeet,
   type UnitRegistry,
+  type UnitResolver,
+  type ViewMetricRef,
   type ViewSpec,
 } from "@pa/kernel";
 import type { CatalogProjection, EffectiveAccess, ViewScope } from "../platform/access.ts";
@@ -47,6 +50,89 @@ export interface RequestContext {
   quarantined: QuarantinedUnit[];
   /** The caller's personal metric ids whose every version is archived: replay-only, never new use. */
   archivedPersonal: ReadonlySet<string>;
+  /** Exact pinned metric slots from an authorized saved view eligible for archived replay. */
+  archivedReplayRefs?: readonly ViewMetricRef[];
+}
+
+/** Only a previously authorized artifact can supply replay slots, never the proposed view. */
+export function replaySlots(artifact: KernelArtifactRecord): ViewMetricRef[] {
+  return artifact.view_spec.metrics.flatMap((ref, i) => {
+    const pin = artifact.logic_pin.metrics[i];
+    return pin?.unit_id === ref.unit_id ? [{ ...ref, version: pin.version }] : [];
+  });
+}
+
+/** Every direct and transitive `call` target of `unit`, resolved against `registry` and deduped. */
+export function transitiveCallRefs(
+  registry: UnitResolver,
+  unit: AnalysisUnit,
+): { unit_id: string; version?: string }[] {
+  const refs: { unit_id: string; version?: string }[] = [];
+  const seen = new Set<string>();
+  const pending = unit.nodes.flatMap((n) =>
+    n.op === "call" ? [{ unit_id: n.unit_id, ...(n.version && { version: n.version }) }] : [],
+  );
+  for (let ref = pending.pop(); ref !== undefined; ref = pending.pop()) {
+    const callee = registry.resolve(ref.unit_id, ref.version);
+    const version = callee?.version ?? ref.version;
+    const key = `${ref.unit_id}@${version ?? ""}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    refs.push({ unit_id: ref.unit_id, ...(version && { version }) });
+    if (callee) {
+      for (const node of callee.nodes) {
+        if (node.op === "call")
+          pending.push({ unit_id: node.unit_id, ...(node.version && { version: node.version }) });
+      }
+    }
+  }
+  return refs;
+}
+
+/** Archived personal metric ids referenced by `ref` directly or through its transitive call closure. */
+export function archivedDepsOfRef(
+  registry: UnitResolver,
+  archivedPersonal: ReadonlySet<string>,
+  ref: { unit_id: string; version?: string },
+): string[] {
+  if (!archivedPersonal.size) return [];
+  const archived = new Set<string>();
+  if (archivedPersonal.has(ref.unit_id)) archived.add(ref.unit_id);
+  const unit = registry.resolve(ref.unit_id, ref.version);
+  if (unit) {
+    for (const dep of transitiveCallRefs(registry, unit)) {
+      if (archivedPersonal.has(dep.unit_id)) archived.add(dep.unit_id);
+    }
+  }
+  return [...archived];
+}
+
+/**
+ * Enforces that any metric ref with direct or transitive archived dependencies consumes an exact
+ * replay slot retained from an authorized saved view.
+ */
+export function assertArchivedReplayAllowed(
+  ctx: Pick<RequestContext, "registry" | "archivedPersonal" | "archivedReplayRefs">,
+  entries: readonly { ref: ViewMetricRef; retainedFromSource: boolean }[],
+  onArchived: (id: string) => void,
+): void {
+  if (!ctx.archivedPersonal.size) return;
+  const remaining = [...(ctx.archivedReplayRefs ?? [])];
+  for (const { ref, retainedFromSource } of entries) {
+    const archived = archivedDepsOfRef(ctx.registry, ctx.archivedPersonal, ref);
+    if (!archived.length) continue;
+    const slot = retainedFromSource
+      ? remaining.findIndex(
+          (allowed) =>
+            isLocalMetricRef(ref) === isLocalMetricRef(allowed) &&
+            allowed.unit_id === ref.unit_id &&
+            allowed.version === ref.version &&
+            allowed.as === ref.as,
+        )
+      : -1;
+    if (slot >= 0) remaining.splice(slot, 1);
+    else onArchived(archived[0]!);
+  }
 }
 
 /** Reachable run-local definitions referenced by `view`, sorted by id for deterministic keys and storage. */
@@ -209,7 +295,9 @@ export class RequestContexts {
     const localMap = new Map<string, AnalysisUnit>();
     for (const unit of artifact?.local_units ?? []) localMap.set(unit.id, unit);
     for (const unit of extraLocalUnits ?? []) localMap.set(unit.id, unit);
-    const shown = new Set(artifact?.view_spec.metrics.map((m) => m.unit_id));
+    const effectiveRegistry = localMap.size
+      ? resolvable.overlay([...localMap.values()])
+      : resolvable;
     let directory: KernelOrgDirectoryView | undefined;
     return {
       access,
@@ -222,12 +310,11 @@ export class RequestContexts {
       policy,
       units,
       ownRegistry: registry,
-      registry: localMap.size ? resolvable.overlay([...localMap.values()]) : resolvable,
+      registry: effectiveRegistry,
       localUnits: localMap,
       quarantined,
-      archivedPersonal: shown.size
-        ? new Set([...archivedPersonal].filter((id) => !shown.has(id)))
-        : archivedPersonal,
+      archivedPersonal,
+      ...(artifact && archivedPersonal.size && { archivedReplayRefs: replaySlots(artifact) }),
     };
   }
 }

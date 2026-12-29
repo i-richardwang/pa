@@ -23,19 +23,14 @@ steps:
     on:
       - group_by
     org_attribution: left
-  - id: result
-    op: derive
-    from: aligned
-    cols:
-      headcount_gap:
-        expr: planned_headcount - coalesce(active_headcount, 0)
-        title: 编制缺口
   - id: clean
     op: select
-    from: result
+    from: aligned
     cols:
       - group_by
-      - headcount_gap
+      - as: headcount_gap
+        expr: planned_headcount - coalesce(active_headcount, 0)
+        title: 编制缺口
 output: clean
 assertions:
   - id: engineering_gap_2026_11

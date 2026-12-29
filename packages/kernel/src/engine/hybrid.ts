@@ -1,5 +1,7 @@
 import {
+  AggregateBodySchema,
   STEP_OPS,
+  type AggregateBody,
   type CanonicalHybridStep,
   type CanonicalHybridUnit,
   type HybridDerivedCol,
@@ -9,7 +11,7 @@ import {
   type JoinStepOp,
 } from "../protocol/hybrid_shape.ts";
 import { syntax, unwrapJsonInput } from "./json_input.ts";
-import { canonical, isRecord } from "../protocol/schema_primitives.ts";
+import { canonical, IDENT_RE, isRecord } from "../protocol/schema_primitives.ts";
 import {
   formatExpr,
   formatTimeBinding,
@@ -346,7 +348,173 @@ function compileScanTime(raw: Rec, nodeId: string): TimeBinding {
   return parseTimeBinding({ mode: field, point: value }, nodeId);
 }
 
-function compileStep(raw: unknown, index: number): GraphNode {
+const SELECT_PLAIN_KEYS = ["column", "as", "title"];
+const SELECT_COMPUTED_KEYS = ["as", "expr", "title", "quantity", "value_unit"];
+
+function freshStepId(preferred: string, used: Set<string>): string {
+  if (!used.has(preferred)) {
+    used.add(preferred);
+    return preferred;
+  }
+  for (let i = 2; ; i++) {
+    const candidate = `${preferred}_${i}`;
+    if (!used.has(candidate)) {
+      used.add(candidate);
+      return candidate;
+    }
+  }
+}
+
+/** Reserves every author-declared and author-referenced step id so synthetic ids never hijack one. */
+function reservedStepIds(steps: readonly unknown[], output?: unknown): Set<string> {
+  const used = new Set<string>();
+  const add = (value: unknown) => {
+    if (typeof value === "string" && value) used.add(value);
+  };
+  add(output);
+  for (const step of steps) {
+    if (!isRecord(step)) continue;
+    add(step.id);
+    add(step.from);
+    add(step.input);
+    add(step.left);
+    add(step.right);
+    if (Array.isArray(step.inputs)) for (const ref of step.inputs) add(ref);
+  }
+  return used;
+}
+
+/** Mechanically expands a single-source aggregate body into canonical Hybrid steps. */
+export function expandAggregateSteps(body: AggregateBody): CanonicalHybridStep[] {
+  const { source, time, where, measures } = body;
+  return [
+    { id: "base", op: "scan", source, time },
+    ...(where !== undefined
+      ? [{ id: "filtered", op: "filter" as const, from: "base", where }]
+      : []),
+    {
+      id: "result",
+      op: "aggregate",
+      from: where !== undefined ? "filtered" : "base",
+      by: ["group_by"],
+      measures,
+    },
+  ];
+}
+
+function parseAggregateBody(input: unknown): AggregateBody {
+  const raw = unwrapJsonInput(input, "aggregate");
+  const parsed = AggregateBodySchema.safeParse(raw);
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0]!;
+    const path = issue.path.join(".");
+    const hint =
+      path === "time"
+        ? 'time 为必填时间绑定，例如 "at(clock)" 或 "during(start_of_year(clock), clock)"'
+        : path.startsWith("measures")
+          ? "measures 须至少包含 1 个结构化度量，每个度量显式声明 op（如 count、count_distinct、sum、avg、safe_ratio）"
+          : "请检查 aggregate 的 source、time、where、measures 字段";
+    throw syntax("", `aggregate 字段「${path || "(root)"}」不合法：${issue.message}`, hint);
+  }
+  return parsed.data;
+}
+
+function compileSelectStep(
+  raw: Rec,
+  id: string,
+  base: { id: string; label?: string },
+  used: Set<string>,
+): GraphNode[] {
+  const cols = need(
+    alias(raw, id, ["cols", "columns"]),
+    id,
+    "cols",
+    '写作 ["col", "col as alias"]、["group_by", "metric"] 或计算列对象 { "as": "new_col", "expr": "..." }',
+  );
+  if (!Array.isArray(cols))
+    throw syntax(
+      id,
+      `步骤「${id}」的 cols 必须是数组`,
+      '写作 ["col", "col as alias"]、["group_by", "metric"] 或计算列对象 { "as": "new_col", "expr": "..." }',
+    );
+  const { dynamic, items: columns } = splitGrouping(cols, id, "cols");
+  const items: SelectItem[] = [];
+  const derived: Record<string, DerivedColumn> = {};
+  for (const c of columns) {
+    if (typeof c === "string") {
+      const m = /^\s*(\S+)(?:\s+as\s+(\S+))?\s*$/i.exec(c);
+      if (!m)
+        throw syntax(
+          id,
+          `选择列「${c}」格式不合法`,
+          '写作 "col"、"col as alias" 或计算列对象 { "as": "new_col", "expr": "..." }',
+        );
+      items.push(m[2] ? { column: m[1]!, as: m[2] } : { column: m[1]! });
+    } else if (isRecord(c) && "expr" in c) {
+      if ("column" in c)
+        throw syntax(
+          id,
+          `步骤「${id}」的 select 项不能同时指定 column 与 expr`,
+          '保留列用 { "column": "...", "as"?: "...", "title"?: "..." }；计算输出列用 { "as": "...", "expr": "...", "title"?: "...", "quantity"?: "...", "value_unit"?: ... }',
+        );
+      rejectUnknown(c, SELECT_COMPUTED_KEYS, id, `步骤「${id}」的计算输出列`);
+      const as = c.as;
+      if (typeof as !== "string" || !IDENT_RE.test(as) || as === "group_by")
+        throw syntax(
+          id,
+          `步骤「${id}」的计算输出列缺少合法的 as 列名`,
+          '计算输出列必须指定小写 snake_case 的 as（且不能为 group_by），例如 { "as": "turnover_rate", "expr": "a / b" }',
+        );
+      if (c.expr === undefined || (typeof c.expr === "string" && !c.expr.trim()))
+        throw syntax(
+          id,
+          `步骤「${id}」的计算输出列「${as}」缺少有效 expr`,
+          '写作 { "as": "new_col", "expr": "a / b" }',
+        );
+      if (Object.hasOwn(derived, as))
+        throw syntax(
+          id,
+          `步骤「${id}」的 cols 中计算列「${as}」重复`,
+          "请为每个计算输出列指定唯一的 as 列名",
+        );
+      const { as: _as, expr: rawExpr, ...meta } = c;
+      derived[as] = { ...meta, expr: leafExpr(rawExpr, id) } as DerivedColumn;
+      items.push({ column: as });
+    } else if (isRecord(c)) {
+      rejectUnknown(c, SELECT_PLAIN_KEYS, id, `步骤「${id}」的选择列`);
+      items.push(c as unknown as SelectItem);
+    } else {
+      items.push(c as SelectItem);
+    }
+  }
+  if (!dynamic && items.length === 0)
+    throw syntax(id, `步骤「${id}」的 cols 不能为空`, '至少保留一列，例如 ["group_by", "metric"]');
+  const inputId = need(alias(raw, id, ["from", "input"]), id, "from", "填写上游步骤 id") as string;
+  if (Object.keys(derived).length > 0) {
+    const deriveId = freshStepId(`${id}_derive`, used);
+    return [
+      { id: deriveId, op: "derive", input: inputId, columns: derived },
+      {
+        ...base,
+        op: "select",
+        input: deriveId,
+        columns: items,
+        ...(dynamic && { pass_group_by: true as const }),
+      },
+    ];
+  }
+  return [
+    {
+      ...base,
+      op: "select",
+      input: inputId,
+      columns: items,
+      ...(dynamic && { pass_group_by: true as const }),
+    },
+  ];
+}
+
+function parseStepHeader(raw: unknown, index: number) {
   if (!isRecord(raw))
     throw syntax(
       "",
@@ -371,6 +539,16 @@ function compileStep(raw: unknown, index: number): GraphNode {
     );
   rejectUnknown(raw, [...COMMON_KEYS, ...keys], id, `步骤「${id}」（${String(op)}）`);
   const base = { id, ...(raw.label !== undefined ? { label: raw.label as string } : {}) };
+  return { raw, id, op, family, base };
+}
+
+function compileStep(
+  raw: Rec,
+  id: string,
+  op: unknown,
+  family: string,
+  base: { id: string; label?: string },
+): GraphNode {
   const from = () => need(alias(raw, id, ["from", "input"]), id, "from", "填写上游步骤 id");
   switch (family) {
     case "scan":
@@ -443,44 +621,6 @@ function compileStep(raw: unknown, index: number): GraphNode {
           id,
         ),
       };
-    case "select": {
-      const cols = need(
-        alias(raw, id, ["cols", "columns"]),
-        id,
-        "cols",
-        '写作 ["col", "col as alias"] 或 ["group_by", "metric"]',
-      );
-      if (!Array.isArray(cols))
-        throw syntax(
-          id,
-          `步骤「${id}」的 cols 必须是数组`,
-          '写作 ["col", "col as alias"] 或 ["group_by", "metric"]',
-        );
-      const { dynamic, items: columns } = splitGrouping(cols, id, "cols");
-      const items: SelectItem[] = [];
-      for (const c of columns) {
-        if (typeof c === "string") {
-          const m = /^\s*(\S+)(?:\s+as\s+(\S+))?\s*$/i.exec(c);
-          if (!m) throw syntax(id, `选择列「${c}」格式不合法`, '写作 "col" 或 "col as alias"');
-          items.push(m[2] ? { column: m[1]!, as: m[2] } : { column: m[1]! });
-        } else {
-          items.push(c as SelectItem);
-        }
-      }
-      if (!dynamic && items.length === 0)
-        throw syntax(
-          id,
-          `步骤「${id}」的 cols 不能为空`,
-          '至少保留一列，例如 ["group_by", "metric"]',
-        );
-      return {
-        ...base,
-        op: "select",
-        input: from() as string,
-        columns: items,
-        ...(dynamic && { pass_group_by: true as const }),
-      };
-    }
     case "derive":
       return {
         ...base,
@@ -584,7 +724,7 @@ function compileStep(raw: unknown, index: number): GraphNode {
 }
 
 /** Compiles every step and reports all step-level syntax errors at once. */
-export function compileHybridSteps(raw: unknown): GraphNode[] {
+export function compileHybridSteps(raw: unknown, output?: unknown): GraphNode[] {
   const steps = unwrapJsonInput(raw, "steps");
   if (!Array.isArray(steps) || !steps.length)
     throw syntax(
@@ -592,11 +732,15 @@ export function compileHybridSteps(raw: unknown): GraphNode[] {
       "steps 必须是非空数组",
       '写作 "steps": [{ "id": "base", "op": "scan", ... }, ...]',
     );
+  const used = reservedStepIds(steps, output);
   const nodes: GraphNode[] = [];
   const diagnostics: KernelDiagnostic[] = [];
   steps.forEach((step, i) => {
     try {
-      nodes.push(compileStep(step, i));
+      const header = parseStepHeader(step, i);
+      if (header.family === "select")
+        nodes.push(...compileSelectStep(header.raw, header.id, header.base, used));
+      else nodes.push(compileStep(header.raw, header.id, header.op, header.family, header.base));
     } catch (error) {
       if (!(error instanceof KernelError)) throw error;
       diagnostics.push(...error.diagnostics);
@@ -618,6 +762,7 @@ const UNIT_KEYS = [
   "params",
   "steps",
   "nodes",
+  "aggregate",
   "output",
   "lineage",
   "assertions",
@@ -638,23 +783,41 @@ export function compileInvariants(raw: unknown): UnitInvariant[] | undefined {
   });
 }
 
-/** Compiles Strict-Op Hybrid (`steps`) or a raw `AnalysisUnit` (`nodes`) into a validated unit. */
+/** Compiles Strict-Op Hybrid (`steps`, `aggregate`) or a raw `AnalysisUnit` (`nodes`). */
 export function compileHybridUnit(input: unknown): AnalysisUnit {
   const raw = unwrapJsonInput(input, "query");
   if (!isRecord(raw))
     throw syntax("", "分析单元必须是 JSON 对象", '写作 { "title": "...", "steps": [...] }');
   rejectUnknown(raw, UNIT_KEYS, "", "分析单元");
-  if (raw.steps !== undefined && raw.nodes !== undefined)
+  const sources = (["steps", "nodes", "aggregate"] as const).filter(
+    (key) => raw[key] !== undefined,
+  );
+  if (sources.length === 0)
     throw syntax(
       "",
-      "分析单元同时给出了 steps 与 nodes",
-      "Strict-Op Hybrid 用 steps；原始 IR 用 nodes；二选一",
+      "分析单元缺少计算定义（steps 或 aggregate）",
+      '写作 "steps": [{ "id": "base", "op": "scan", ... }]，或使用单源 aggregate 简写',
     );
-  const nodes = raw.steps !== undefined ? compileHybridSteps(raw.steps) : raw.nodes;
+  if (sources.length > 1)
+    throw syntax(
+      "",
+      `分析单元同时给出了 ${sources.join(" 与 ")}`,
+      "steps、nodes、aggregate 互斥，只能提供其中一项",
+    );
+  if (raw.aggregate !== undefined && raw.output !== undefined)
+    throw syntax(
+      "",
+      "aggregate 简写不支持指定 output",
+      "删除 output 字段（简写会自动确定输出步骤）",
+    );
+  const nodes =
+    raw.steps !== undefined
+      ? compileHybridSteps(raw.steps, raw.output)
+      : raw.aggregate !== undefined
+        ? compileHybridSteps(expandAggregateSteps(parseAggregateBody(raw.aggregate)))
+        : raw.nodes;
   if (Array.isArray(nodes) && nodes.some((n) => isRecord(n) && "legacy_unit" in n))
     throw syntax("", "legacy_unit 仅用于读取历史定义", "请在度量上声明 value_unit");
-  if (nodes === undefined)
-    throw syntax("", "分析单元缺少 steps", '写作 "steps": [{ "id": "base", "op": "scan", ... }]');
   const last = Array.isArray(nodes) ? nodes.at(-1) : undefined;
   const optional = (key: string) => (raw[key] !== undefined ? { [key]: raw[key] } : {});
   const result = validateUnit({

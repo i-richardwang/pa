@@ -47,7 +47,11 @@ import { gatherEvidence, settledEvidence } from "./metric_certification.ts";
 import { compileMetric, parseDefineInput } from "./metric_definition.ts";
 import { authoredRecipe, referenceSql, diffOf, parentOf, refOf } from "./metric_reading.ts";
 import type { KernelArtifactRecord } from "./records.ts";
-import type { RequestContext, RequestContexts } from "./request_context.ts";
+import {
+  type RequestContext,
+  type RequestContexts,
+  transitiveCallRefs,
+} from "./request_context.ts";
 import type { KernelStore } from "./store.ts";
 import type { UnitRepository } from "./unit_repository.ts";
 import type { ViewService } from "./view_service.ts";
@@ -391,7 +395,7 @@ export class MetricService {
             this.builtOn(principal, ctx, [
               ...(revised ? [{ unit_id: unit.id }] : []),
               ...(parent ? [{ unit_id: parent.id, version: parent.version }] : []),
-              ...callsOf(unit),
+              ...transitiveCallRefs(ctx.registry, unit),
             ]),
           ],
           wording,
@@ -553,7 +557,7 @@ export class MetricService {
             this.builtOn(principal, ctx, [
               { unit_id: subject.id, version: version_to_certify },
               ...(origin ? [{ unit_id: origin.id, version: origin.version }] : []),
-              ...callsOf(official.unit),
+              ...transitiveCallRefs(ctx.registry, official.unit),
             ]),
           ],
           wording,

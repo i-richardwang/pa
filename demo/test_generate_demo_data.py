@@ -546,11 +546,16 @@ class DemoDataTest(unittest.TestCase):
                 self.assertTrue(
                     unit.get("assertions"), "certified units carry regression assertions"
                 )
-                for step in unit["steps"]:
-                    if "source" in step:
-                        self.assertIn(step["source"], catalog)
-                    if step["op"] == "call":
-                        self.assertIn(step["unit_id"], units)
+                if "steps" in unit:
+                    for step in unit["steps"]:
+                        if "source" in step:
+                            self.assertIn(step["source"], catalog)
+                        if step["op"] == "call":
+                            self.assertIn(step["unit_id"], units)
+                elif "aggregate" in unit:
+                    self.assertIn(unit["aggregate"]["source"], catalog)
+                else:
+                    self.fail("unit must declare steps or aggregate")
 
     def test_published_facts_cover_demo_scenarios(self) -> None:
         demo_dir = Path(__file__).resolve().parent

@@ -57,11 +57,17 @@ import { localUnit } from "./metric_definition.ts";
 import type { PublicationManager } from "./publication_manager.ts";
 import { compareBusiness, prepareQueryView, referenceView, resolveFixedClock } from "./query.ts";
 import type { KernelArtifactRecord } from "./records.ts";
-import { localUnitsOf, type RequestContext, type RequestContexts } from "./request_context.ts";
+import {
+  archivedDepsOfRef,
+  localUnitsOf,
+  type RequestContext,
+  type RequestContexts,
+} from "./request_context.ts";
 import type { KernelStore } from "./store.ts";
 import type { UnitRepository } from "./unit_repository.ts";
 import {
   artifactSpec,
+  assertReplayableMetrics,
   frozenClock,
   executionDigest,
   metricPins,
@@ -107,17 +113,17 @@ function savedClockPin(
 function composeArtifact(
   ctx: RequestContext,
   artifact: ViewDraft,
-  latest = artifact.logic_pin.mode === "follow",
+  logic: "pinned" | "latest" | "upgrade" = artifact.logic_pin.mode === "follow"
+    ? "latest"
+    : "pinned",
 ) {
   const { registry, pkg } = ctx;
   const pin = savedClockPin(artifact);
-  const composed = prepareView(
-    ctx,
-    artifactSpec(ctx, artifact, latest),
-    pin.mode === "fixed" ? pin.spec : { kind: "latest" },
-  );
+  const spec = artifactSpec(ctx, artifact, logic);
+  assertReplayableMetrics(ctx, spec.metrics);
+  const composed = prepareView(ctx, spec, pin.mode === "fixed" ? pin.spec : { kind: "latest" });
   if (
-    !latest &&
+    logic === "pinned" &&
     artifact.logic_pin.logic_digest !==
       executionDigest(composed.unit, registry, pkg.catalog, composed.view_spec)
   )
@@ -434,6 +440,15 @@ export class ViewService {
     { copyOnWrite, logic, vintage }: { copyOnWrite: boolean; logic: boolean; vintage: boolean },
   ): string {
     const { run } = card;
+    // A dependency can be archived after the preview. Rebuild eligibility under the write lock
+    // from the original artifact and check the exact revision that ran, even for board copies.
+    const ctx = this.contexts.on(principal, card.ctx.pkg, card.live.pkg, {
+      artifact,
+      latestLogic: logic,
+    });
+    assertReplayableMetrics(ctx, card.payload.view_spec.metrics, () => {
+      throw kernelErrors.conflict("升级所需的指标已归档，已保持原锁定，请刷新后重试");
+    });
     const latest = draftOf(card, board.visibility, {
       logic_mode: artifact.logic_pin.mode,
       vintage_mode: artifact.vintage_pin.mode,
@@ -668,7 +683,7 @@ export class ViewService {
     const { presentation: _, ...targetView } = draft.view_spec;
     let composed: ComposedView;
     try {
-      composed = composeArtifact(runCtx, { ...draft, view_spec: targetView }, latestLogic);
+      composed = composeArtifact(runCtx, { ...draft, view_spec: targetView });
     } catch (error) {
       if (error instanceof KernelError) {
         throw kernelErrors.diagnostics("目标视图在保存后的口径或时点下无法执行", error.diagnostics);
@@ -676,8 +691,7 @@ export class ViewService {
       throw error;
     }
     const captureLogic = (ctx: RequestContext, resolved?: ComposedView) => {
-      const current =
-        resolved ?? composeArtifact(ctx, { ...draft, view_spec: targetView }, latestLogic);
+      const current = resolved ?? composeArtifact(ctx, { ...draft, view_spec: targetView });
       return {
         logic_digest: executionDigest(
           current.unit,
@@ -692,9 +706,9 @@ export class ViewService {
           title,
           ...(value_unit && { value_unit }),
         })),
-        archived: current.view_spec.metrics
-          .filter((m) => ctx.archivedPersonal.has(m.unit_id))
-          .map((m) => m.unit_id),
+        archived: current.view_spec.metrics.flatMap((m) =>
+          archivedDepsOfRef(ctx.registry, ctx.archivedPersonal, m),
+        ),
       };
     };
     const plannedLogic = captureLogic(runCtx, composed);
@@ -1194,15 +1208,15 @@ export class ViewService {
   }
 
   /**
-   * Resolves each pin of an artifact and composes its view under them, read through each clause of
-   * `narrowing` as well as its own `org_scope`. A view the caller's current governance no longer
+   * Resolves each pin of an artifact and composes its view under them, read through the caller's
+   * extra clauses as well as its own `org_scope`. A view the caller's current governance no longer
    * admits comes back as diagnostics beside the pins it resolved to. Nothing here checks a clause
    * against the organization directory: a replay the viewer's grant does not reach reads no rows.
    */
   async resolveArtifact(
     principal: Principal,
     rawInput: unknown,
-    narrowing: ViewSpec["org_scope"] = [],
+    { org_scope, upgradeLogic }: { org_scope?: ViewSpec["org_scope"]; upgradeLogic?: boolean } = {},
   ) {
     const input = artifactRunInput.parse(unwrapJsonInput(rawInput, "input"));
     let trialClock: ClockSpec | undefined;
@@ -1215,7 +1229,14 @@ export class ViewService {
     }
     const ctx = await this.contexts.live(principal);
     const artifact = this.store.getArtifact(principal, input.artifact_id);
-    return this.resolveArtifactIn(principal, ctx, artifact, input, narrowing, trialClock);
+    return this.resolveArtifactIn(
+      principal,
+      ctx,
+      artifact,
+      { ...input, upgradeLogic },
+      org_scope,
+      trialClock,
+    );
   }
 
   private async resolveArtifactIn(
@@ -1225,15 +1246,17 @@ export class ViewService {
     input: Pick<
       z.output<typeof artifactRunInput>,
       "pin_mode" | "logic_override" | "vintage_override" | "clock_override"
-    >,
+    > & { upgradeLogic?: boolean },
     narrowing: ViewSpec["org_scope"] = [],
     trialClock?: ClockSpec,
   ) {
     const view = narrowing.reduce(narrowViewOrg, artifact.view_spec);
     const { logic_pin: logic, vintage_pin: vintage, clock_pin: clockPin } = artifact;
-    const latestLogic = input.logic_override
-      ? input.logic_override === "latest"
-      : input.pin_mode === "latest" || logic.mode === "follow";
+    const logicMode = input.upgradeLogic
+      ? "upgrade"
+      : (input.logic_override ??
+        (input.pin_mode === "latest" || logic.mode === "follow" ? "latest" : "pinned"));
+    const latestLogic = logicMode !== "pinned";
     const latestVintage = input.vintage_override
       ? input.vintage_override === "latest"
       : input.pin_mode === "latest" || vintage.mode === "latest";
@@ -1261,7 +1284,7 @@ export class ViewService {
       };
     };
     try {
-      const source = composeArtifact(runCtx, artifact, latestLogic);
+      const source = composeArtifact(runCtx, artifact, logicMode);
       if (artifact.owner_id !== principal.userId && source.trust_badge !== "certified")
         runCtx.artifactId = artifact.id;
       runCtx.sourceView = { id: artifact.id, view: source };

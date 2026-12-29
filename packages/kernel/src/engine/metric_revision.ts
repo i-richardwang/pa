@@ -24,6 +24,8 @@ export interface RevisionEnvironment
   extends Pick<DefinitionInput, "catalog" | "policy" | "viewer" | "registry" | "manifest"> {
   prev?: AnalysisUnit;
   parent?: AnalysisUnit;
+  /** Runs on the pinned IR before `checkDefinition` so callers can gate `call` targets first. */
+  admitCallRefs?: (unit: AnalysisUnit) => void;
 }
 
 export interface MetricRevision {
@@ -61,6 +63,7 @@ export function compileMetricRevision(
     }),
     env.registry,
   );
+  env.admitCallRefs?.(written);
   const { catalog, policy, viewer, manifest, registry } = env;
   const context = { catalog, policy, viewer, manifest, registry, require_aggregated: true };
   const check = (unit: AnalysisUnit): DefinedGraph => {

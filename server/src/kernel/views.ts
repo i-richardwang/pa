@@ -15,6 +15,7 @@ import {
   type ComposedView,
   type UnitRegistry,
   type ViewDefinition,
+  type ViewMetricRef,
   type ViewSpec,
 } from "@pa/kernel";
 import {
@@ -25,10 +26,14 @@ import {
   pinnedLogic,
 } from "../protocol/artifacts.ts";
 import type { OfficialViewSummary } from "../protocol/workspace.ts";
-import type { MetricReader } from "./discovery.ts";
+import { type MetricReader, rejectArchivedMetric } from "./discovery.ts";
 import { versionChanges } from "./metric_reading.ts";
 import type { KernelArtifactRecord, QuarantinedUnit } from "./records.ts";
-import type { RequestContext } from "./request_context.ts";
+import {
+  archivedDepsOfRef,
+  assertArchivedReplayAllowed,
+  type RequestContext,
+} from "./request_context.ts";
 import { FIRST_VERSION } from "./unit_repository.ts";
 import { unitVisibleToViewer } from "./viewer_adapter.ts";
 
@@ -118,16 +123,31 @@ function resolveMetric(
   return metric;
 }
 
+/** Already bound slots, without the user-authored substitutions checked by queryView. */
+export function assertReplayableMetrics(
+  ctx: RequestContext,
+  metrics: readonly ViewMetricRef[],
+  onArchived: (id: string) => void = (id) => rejectArchivedMetric(ctx, id),
+) {
+  if (!ctx.archivedPersonal.size) return;
+  assertArchivedReplayAllowed(
+    ctx,
+    metrics.map((ref) => ({ ref, retainedFromSource: true })),
+    onArchived,
+  );
+}
+
 /** Resolve top-level upgrades outside the registry that also holds private dependencies. */
 export function artifactSpec(
-  { ownRegistry }: RequestContext,
+  ctx: RequestContext,
   {
     view_spec,
     visibility,
     logic_pin,
   }: Pick<KernelArtifactRecord, "view_spec" | "visibility" | "logic_pin">,
-  latest: boolean,
+  logic: "pinned" | "latest" | "upgrade",
 ): ViewSpec {
+  const { ownRegistry, archivedPersonal } = ctx;
   return {
     ...view_spec,
     metrics: view_spec.metrics.map((ref, i) => {
@@ -136,13 +156,24 @@ export function artifactSpec(
         throw new KernelError([
           diagnostic("REFERENCE_UNKNOWN", "", "视图的指标与版本锁定记录不一致", "请重新保存视图"),
         ]);
-      // Only a private view can compare the owner's personal revisions on explicit request.
+      // Only a private view can compare the owner's live personal revisions on explicit request.
       const mayUpgrade =
         canFollowLogic(pin.status) || (visibility === "private" && logic_pin.mode === "pinned");
       const candidate =
-        latest && mayUpgrade && !isLocalMetricRef(ref)
+        logic !== "pinned" && mayUpgrade && !isLocalMetricRef(ref)
           ? ownRegistry.resolve(ref.unit_id)
           : undefined;
+      if (candidate && candidate.version !== pin.version) {
+        const [blocked] = archivedDepsOfRef(ownRegistry, archivedPersonal, {
+          unit_id: ref.unit_id,
+          version: candidate.version,
+        });
+        if (blocked) {
+          // A latest read can keep its pin. An explicit upgrade must report a blocked revision.
+          if (logic === "upgrade") rejectArchivedMetric(ctx, blocked);
+          return { ...ref, version: pin.version };
+        }
+      }
       return { ...ref, version: candidate?.version ?? pin.version };
     }),
   };
@@ -236,9 +267,9 @@ export function viewDrift(
     registry,
     pkg: { manifest, catalog },
   } = ctx;
-  const view = artifactSpec(ctx, artifact, false);
+  const view = artifactSpec(ctx, artifact, "pinned");
   const clock = clockPin.mode === "fixed" ? clockPin.spec : { kind: "latest" as const };
-  const latest = prepareView(ctx, artifactSpec(ctx, artifact, true), clock);
+  const latest = prepareView(ctx, artifactSpec(ctx, artifact, "latest"), clock);
   const following = artifact.logic_pin.mode === "follow";
   const sameVersions = view.metrics.every(
     (m, i) => m.version === latest.view_spec.metrics[i]?.version,

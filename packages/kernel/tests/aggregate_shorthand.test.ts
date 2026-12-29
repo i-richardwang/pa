@@ -4,12 +4,13 @@ import {
   compileAggregateShorthand,
   expandAggregateShorthand,
 } from "../src/engine/aggregate_shorthand.ts";
+import { logicDigest, unitIdentity } from "../src/engine/digest.ts";
 import { executeUnit } from "../src/engine/executor.ts";
 import { compileHybridUnit, formatHybridUnit } from "../src/engine/hybrid.ts";
 import { certify, UnitRegistry } from "../src/engine/lifecycle.ts";
 import { extractPolicy } from "../src/engine/policy.ts";
 import { censorScopes, projectRunFacts } from "../src/engine/run_facts.ts";
-import { typeCheckAnalysis } from "../src/engine/type_checker.ts";
+import { checkDefinition, typeCheckAnalysis } from "../src/engine/type_checker.ts";
 import { composeView } from "../src/engine/view.ts";
 import { agentHandoff, agentHandoffPrompt, columnDefinition } from "../src/protocol/card.ts";
 import { AggregateShorthandSchema, HybridUnitSchema } from "../src/protocol/hybrid_shape.ts";
@@ -445,7 +446,7 @@ describe("single-source aggregate shorthand", () => {
     assert.equal(ratioErr.diagnostics[0]?.code, "SYNTAX_ERROR");
   });
 
-  test("enforces governance red line 4: rejects strict_anonymous, entity_survival and org_aggregate with precise suggestions", () => {
+  test("enforces governance red line 4: rejects strict_anonymous and entity_survival, and aligns org_aggregate across YAML aggregate, tool aggregate and manual steps", async () => {
     const registry = baseRegistry();
     const env = { catalog: fx.catalog, registry, viewer: VIEWERS.all, manifest: fx.manifest };
 
@@ -485,23 +486,162 @@ describe("single-source aggregate shorthand", () => {
     assert.equal(survivalErr.diagnostics[0]?.code, "SURVIVAL_REQUIRES_SCOPED_ANCHOR");
     assert.match(survivalErr.diagnostics[0]!.suggestion, /attach_survival/);
 
-    const orgAggErr = catchKernel(() =>
-      compileAggregateShorthand(
-        {
-          id: "local_plan",
-          version: "1",
-          aggregate: {
-            title: "编制数",
-            source: "headcount_plan",
-            time: "at(clock)",
-            measures: { n: { op: "sum", column: "planned_headcount", title: "编制" } },
-          },
+    // org_aggregate single-period sum behaves identically across YAML aggregate, tool aggregate, and manual steps.
+    const planMeasure = {
+      n: {
+        op: "sum" as const,
+        column: "planned_headcount",
+        title: "编制",
+        quantity: "stock" as const,
+      },
+    };
+    const yamlPlan = compileHybridUnit({
+      id: "yaml_plan",
+      title: "编制数",
+      primary_measure: "n",
+      aggregate: { source: "headcount_plan", time: "at(clock)", measures: planMeasure },
+    });
+    const toolPlan = compileAggregateShorthand(
+      {
+        id: "tool_plan",
+        version: "1",
+        aggregate: {
+          title: "编制数",
+          source: "headcount_plan",
+          time: "at(clock)",
+          measures: planMeasure,
         },
-        env,
+      },
+      env,
+    );
+    const manualPlan = compileHybridUnit({
+      id: "manual_plan",
+      title: "编制数",
+      primary_measure: "n",
+      steps: [
+        { id: "base", op: "scan", source: "headcount_plan", time: "at(clock)" },
+        { id: "result", op: "aggregate", from: "base", by: ["group_by"], measures: planMeasure },
+      ],
+    });
+    const yamlChecked = checkDefinition({ ...env, unit: yamlPlan });
+    const manualChecked = checkDefinition({ ...env, unit: manualPlan });
+    assert.ok(yamlChecked.ok && manualChecked.ok);
+    assert.equal(
+      logicDigest(toolPlan.unit, registry, fx.catalog),
+      logicDigest(manualPlan, registry, fx.catalog),
+    );
+    assert.equal(
+      logicDigest(yamlPlan, registry, fx.catalog),
+      logicDigest(manualPlan, registry, fx.catalog),
+    );
+    assert.deepEqual(unitIdentity(yamlChecked.checked), unitIdentity(manualChecked.checked));
+    const [rYaml, rTool, rManual] = await Promise.all(
+      [yamlPlan, toolPlan.unit, manualPlan].map((u) =>
+        executeUnit({ instance: fx.instance, ...env, unit: u, group_by: ["org_name"], clock: NOV }),
       ),
     );
-    assert.equal(orgAggErr.diagnostics[0]?.code, "PARAM_INVALID");
-    assert.match(orgAggErr.diagnostics[0]!.suggestion, /scan/);
+    assert.ok(rYaml.ok && rTool.ok && rManual.ok);
+    assert.deepEqual(plain(rYaml.result.rows), plain(rManual.result.rows));
+    assert.deepEqual(plain(rTool.result.rows), plain(rManual.result.rows));
+    assert.ok(plain(rTool.result.rows).length === 2);
+
+    // Cross-period stock sum on org_aggregate enforces additivity across all three entry points.
+    const ytdYaml = compileHybridUnit({
+      id: "ytd_yaml_plan",
+      title: "跨期编制",
+      primary_measure: "n",
+      aggregate: {
+        source: "headcount_plan",
+        time: "during(start_of_year(clock), clock)",
+        measures: planMeasure,
+      },
+    });
+    const ytdTool = compileAggregateShorthand(
+      {
+        id: "ytd_tool_plan",
+        version: "1",
+        aggregate: {
+          title: "跨期编制",
+          source: "headcount_plan",
+          time: "during(start_of_year(clock), clock)",
+          measures: planMeasure,
+        },
+      },
+      env,
+    );
+    const ytdManual = compileHybridUnit({
+      id: "ytd_manual_plan",
+      title: "跨期编制",
+      primary_measure: "n",
+      steps: [
+        {
+          id: "base",
+          op: "scan",
+          source: "headcount_plan",
+          time: "during(start_of_year(clock), clock)",
+        },
+        { id: "result", op: "aggregate", from: "base", by: ["group_by"], measures: planMeasure },
+      ],
+    });
+    for (const u of [ytdYaml, ytdTool.unit, ytdManual]) {
+      const blocked = typeCheckAnalysis({ ...env, unit: u, clock: NOV, group_by: [] });
+      assert.ok(!blocked.ok && blocked.diagnostics.some((d) => d.code === "ADDITIVITY_VIOLATION"));
+      const okPeriod = typeCheckAnalysis({ ...env, unit: u, clock: NOV, group_by: ["plan_month"] });
+      assert.ok(okPeriod.ok, JSON.stringify(!okPeriod.ok && okPeriod.diagnostics));
+    }
+
+    // Restricted column on org_aggregate fails uniformly with ACCESS_UNAUTHORIZED without leaking column title.
+    const noPlanColViewer = {
+      ...VIEWERS.all,
+      sources: { headcount_plan: ["org_name"] },
+    };
+    const restrictedToolErr = catchKernel(() =>
+      compileAggregateShorthand(
+        {
+          id: "restricted_col_plan",
+          version: "1",
+          aggregate: {
+            title: "受限列编制",
+            source: "headcount_plan",
+            time: "at(clock)",
+            measures: planMeasure,
+          },
+        },
+        { ...env, viewer: noPlanColViewer },
+      ),
+    );
+    assert.equal(restrictedToolErr.diagnostics[0]?.code, "ACCESS_UNAUTHORIZED");
+    assert.doesNotMatch(JSON.stringify(restrictedToolErr.diagnostics), /计划编制/);
+    for (const u of [yamlPlan, manualPlan]) {
+      const res = checkDefinition({ ...env, viewer: noPlanColViewer, unit: u });
+      assert.ok(!res.ok && res.diagnostics[0]?.code === "ACCESS_UNAUTHORIZED");
+      assert.doesNotMatch(JSON.stringify(res.diagnostics), /计划编制/);
+    }
+
+    // Policy-revoked org_aggregate fails uniformly across all three entry points.
+    const basePolicy = extractPolicy(fx.catalog);
+    const { headcount_plan: _removedPlan, ...withoutPlan } = basePolicy.sources;
+    const policyWithoutPlan = { sources: withoutPlan };
+    const revokedErr = catchKernel(() =>
+      compileAggregateShorthand(
+        {
+          id: "revoked_plan",
+          version: "1",
+          aggregate: {
+            title: "撤权编制",
+            source: "headcount_plan",
+            time: "at(clock)",
+            measures: planMeasure,
+          },
+        },
+        { ...env, policy: policyWithoutPlan },
+      ),
+    );
+    assert.equal(revokedErr.diagnostics[0]?.code, "REFERENCE_UNKNOWN");
+    for (const u of [yamlPlan, manualPlan]) {
+      const res = checkDefinition({ ...env, policy: policyWithoutPlan, unit: u });
+      assert.ok(!res.ok && res.diagnostics[0]?.code === "REFERENCE_UNKNOWN");
+    }
   });
 
   test("unauthorized viewers receive ACCESS_UNAUTHORIZED without leaking restricted source metadata", () => {

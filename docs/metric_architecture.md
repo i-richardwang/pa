@@ -22,7 +22,7 @@
 | 视图 View | 指标引用及其参数、观察时钟、分组、过滤、组织范围、业务对照、排序与条数 | 官方视图由语义包声明。已存视图可选择随数据更新或固定不变。仅全部使用官方指标时可保存为 `logic_mode: "follow"`。共享视图指定 `latest` 也只升级直接引用的官方指标。作者可在自己的私有快照中显式对比个人指标的新版本 |
 | 看板 Board | 已存视图引用和 Markdown，可按网格或文档编排 | 两种排版都可定稿，定稿要求三个版本策略全部锁定 |
 
-计算是读，命名是写。`query.metrics` 以一等数组统一承载已登记指标引用（`unit_id`）、完整 Hybrid DAG（`{ inline, as?, params?, measures? }`，定义与本次调用实参分离）与单源聚合简写（`{ aggregate, as?, measures? }`），支持自由混查。每个 `inline` 或 `aggregate` 编译为局部指标，其标识 `local_XXXXXXXX` 由归一化后的内容哈希导出，并在视图引用中以 `local: true` 标记，不写入 `kernel_unit`。保存视图或加入看板直接随视图保留所用局部指标（`local_units`），不自动登记为个人指标。需要复用、修订或发布为官方指标时，通过 `define_metric`（支持 `steps`、`aggregate`、`from_run` 或 `from_view`）或控制台「存为个人指标」显式登记为个人指标；只有已登记的个人指标可以发布为官方指标。
+计算是读，命名是写。`query.metrics` 以一等数组统一承载已登记指标引用（`unit_id`）、完整 Hybrid DAG（`{ inline, as?, params?, measures? }`，定义与本次调用实参分离）与单源聚合简写（`{ aggregate, as?, params?, measures? }`），支持自由混查。每个 `inline` 或 `aggregate` 编译为局部指标，其标识 `local_XXXXXXXX` 由归一化后的内容哈希导出，并在视图引用中以 `local: true` 标记，不写入 `kernel_unit`。保存视图或加入看板直接随视图保留所用局部指标（`local_units`），不自动登记为个人指标。需要复用、修订或发布为官方指标时，通过 `define_metric`（支持 `steps`、`aggregate`、`from_run` 或 `from_view`）或控制台「存为个人指标」显式登记为个人指标；只有已登记的个人指标可以发布为官方指标。语义包指标定义与服务入口共享同一条 Hybrid 归一化路径：`aggregate` 及 `select` 中的计算输出列均在入口机械展开为标准 IR 步骤，与手写 `steps` 在计算语义（逻辑摘要、身份指纹、定义差异、执行结果与治理校验）上完全等价（单源示例省略步骤标签时，参考 SQL 仅少一条步骤注释）。
 
 `run_id` 标识一次受权计算。`view_XXXXXXXX` 与 `local_` 前缀保留给临时视图和局部指标，不能充当正式指标 ID。指标归档保留已有版本，已存视图仍可解析原引用。
 

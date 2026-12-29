@@ -40,7 +40,11 @@ import {
 } from "./inputs.ts";
 import { compileAggregateMetric, compileInlineMetric } from "./metric_definition.ts";
 import { versionChanges } from "./metric_reading.ts";
-import { type RequestContext, withLocalUnits } from "./request_context.ts";
+import {
+  assertArchivedReplayAllowed,
+  type RequestContext,
+  withLocalUnits,
+} from "./request_context.ts";
 import { frozenClock, newViewId, prepareView } from "./views.ts";
 
 type Query = z.infer<typeof queryInput>;
@@ -79,12 +83,14 @@ function parseMetricItem(
       version: unit.version,
       local: true,
       ...(m.as !== undefined && { as: m.as }),
+      ...(m.params !== undefined && { params: m.params }),
       ...(m.measures !== undefined && { measures: m.measures }),
     });
   }
-  const local = m.local === true || ctx.localUnits.has(m.unit_id);
+  const unitId = m.unit_id;
+  const local = m.local === true || ctx.localUnits.has(unitId);
   return ViewMetricRefSchema.parse({
-    unit_id: m.unit_id,
+    unit_id: unitId,
     ...(m.version !== undefined && { version: m.version }),
     ...(local && { local: true }),
     ...(m.as !== undefined && { as: m.as }),
@@ -128,12 +134,15 @@ function metricRefs(ctx: RequestContext, input: Query, source?: ComposedView) {
   let added = false;
   const compiledLocals: AnalysisUnit[] = [];
   const sharedForeign = Boolean(ctx.artifactId);
-  // New inline/aggregate formulas authored while editing another owner's shared view may only
-  // resolve official metrics and the caller's own personal metrics, never the author's private ones.
-  const authorCtx: RequestContext = sharedForeign
-    ? { ...ctx, registry: ctx.ownRegistry, localUnits: new Map() }
-    : ctx;
-  const metrics = input.metrics
+  // Newly authored inline/aggregate formulas always compile against the caller's own registry,
+  // empty local overlay and full archivedPersonal set (preserving publication, policy and scope).
+  const authorCtx: RequestContext = {
+    ...ctx,
+    registry: ctx.ownRegistry,
+    localUnits: new Map(),
+    archivedReplayRefs: undefined,
+  };
+  const entries = input.metrics
     ?.map((item) => {
       const isAuthoredLocal = typeof item === "object" && ("inline" in item || "aggregate" in item);
       const ref = parseMetricItem(isAuthoredLocal ? authorCtx : ctx, item, compiledLocals);
@@ -174,7 +183,7 @@ function metricRefs(ctx: RequestContext, input: Query, source?: ComposedView) {
           }
         }
         added = true;
-        return ref;
+        return { ref, retainedFromSource: false };
       }
       if (sharedForeign && !isAuthoredLocal) {
         const callerOwns =
@@ -196,27 +205,45 @@ function metricRefs(ctx: RequestContext, input: Query, source?: ComposedView) {
               ),
             ]);
           }
-          return {
+          const merged = {
             ...previous,
             ...ref,
             ...(previous.version !== undefined && { version: previous.version }),
             ...(ref.params && { params: { ...previous.params, ...ref.params } }),
           };
+          return {
+            ref: merged,
+            retainedFromSource:
+              merged.unit_id === previous.unit_id &&
+              merged.version === previous.version &&
+              merged.as === previous.as &&
+              Boolean(merged.local) === Boolean(previous.local),
+          };
         }
       }
-      return {
+      const merged = {
         ...previous,
         ...ref,
         ...(ref.params && { params: { ...previous.params, ...ref.params } }),
       };
+      return {
+        ref: merged,
+        retainedFromSource:
+          !isAuthoredLocal &&
+          merged.unit_id === previous.unit_id &&
+          merged.version === previous.version &&
+          merged.as === previous.as &&
+          Boolean(merged.local) === Boolean(previous.local),
+      };
     });
+  const metrics = entries?.map((entry) => entry.ref);
   // A new column must align to the rows already on screen, including intrinsic axes omitted
   // from view_spec.group_by. Each metric binds only the keys it still needs, regardless of order.
   const group_by =
     source && metrics && metrics.length > 1 && retained && added
       ? source.columns.filter((c) => c.role === "dimension").map((c) => c.key)
       : undefined;
-  return { ctx: withLocalUnits(ctx, compiledLocals), metrics, group_by };
+  return { ctx: withLocalUnits(ctx, compiledLocals), entries, metrics, group_by };
 }
 
 /** Submitting the current defaults from a card must not pin them on a view that follows the metric. */
@@ -332,7 +359,10 @@ function queryView(
   const queryCtx = edited.ctx;
   const metrics = edited.metrics;
   const refs = metrics ?? previous?.metrics;
-  for (const ref of refs ?? []) rejectArchivedMetric(queryCtx, ref.unit_id);
+  const checkedRefs =
+    edited.entries ??
+    (previous?.metrics ?? []).map((ref) => ({ ref, retainedFromSource: Boolean(source) }));
+  assertArchivedReplayAllowed(queryCtx, checkedRefs, (id) => rejectArchivedMetric(queryCtx, id));
   const first = refs?.[0];
   const unit = first && queryCtx.registry.resolve(first.unit_id, first.version);
   if (options.certifiedOnly && (refs?.length !== 1 || unit?.status !== "certified"))

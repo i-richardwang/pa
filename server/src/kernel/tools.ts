@@ -644,7 +644,7 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
       name: "define_metric",
       title: "定义个人指标",
       description:
-        "登记或修订个人指标。支持三种互斥来源：Strict-Op Hybrid steps、aggregate 单源简写，或通过 from_run / from_view 从已有卡片/视图显式提取局部指标。based_on 指定官方父指标以生成派生及差异；传已有个人 metric_id 可新增版本。",
+        "登记或修订个人指标。支持互斥来源：Strict-Op Hybrid steps、aggregate 单源简写，或通过 from_run / from_view 从已有卡片/视图显式提取局部指标。based_on 指定官方父指标以生成派生及差异；传已有个人 metric_id 可新增版本。",
       visibility: "model",
       writes: ["mutate"],
       inputSchema: defineInput,
@@ -656,7 +656,7 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
       name: "query",
       title: "查询数据",
       description:
-        "用 metrics 或 from 求值。用户要名单时传 present: {records:true}，多指标用 records 列名数组。metrics 每项可为具名指标 ID / { unit_id, version?, local?, as?, params?, measures? }、单源简写 { aggregate, as?, measures? } 或完整 DAG { inline, params?, as?, measures? }，可自由并排混查。params 只传业务参数，group_by 统一分组，新查询省略时取最小合法粒度（通常为整体）。degenerate_terms 提示同值相除或相减。支持分组、筛选、排序、Top N、对照（from 已有 run_id 时省略 compare_to 继承可重放对照——业务对照、基线和指标切片，一次性 run 与 latest 不自动继承；传 null 取消对照），filters 默认 eq，差值为当前减参照。默认按结果自动推荐展示方式，需要特定图表（折线、柱状、柱线组合、排行/差值条、透视矩阵）时用 presentation.plot 指定，基于已有 run_id 换图传 from: run_id 与 presentation 且只引用 plottable_measures 中的原始列名。结果≤100行且≤24000字符时全量返回，否则至多预览前30行；需本地脚本处理完整CSV时用create_export。",
+        "用 metrics 或 from 求值。用户要名单时传 present: {records:true}，多指标用 records 列名数组。metrics 每项可为具名指标 ID / { unit_id, version?, local?, as?, params?, measures? }、单源简写 { aggregate, params?, as?, measures? } 或完整 DAG { inline, params?, as?, measures? }，可自由并排混查。params 只传业务参数，group_by 统一分组，新查询省略时取最小合法粒度（通常为整体）。degenerate_terms 提示同值相除或相减。支持分组、筛选、排序、Top N、对照（from 已有 run_id 时省略 compare_to 继承可重放对照——业务对照、基线和指标切片，一次性 run 与 latest 不自动继承；传 null 取消对照），filters 默认 eq，差值为当前减参照。默认按结果自动推荐展示方式，需要特定图表（折线、柱状、柱线组合、排行/差值条、透视矩阵）时用 presentation.plot 指定，基于已有 run_id 换图传 from: run_id 与 presentation 且只引用 plottable_measures 中的原始列名。结果≤100行且≤24000字符时全量返回，否则至多预览前30行；需本地脚本处理完整CSV时用create_export。",
       visibility: "model",
       inputSchema: queryInput,
       outputSchema: queryOutput,

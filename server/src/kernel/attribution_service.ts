@@ -27,6 +27,7 @@ import {
   type DimensionName,
   RATIO_PARTS,
   unwrapJsonInput,
+  type ViewMetricRef,
   type ViewSpec,
   withRatioParts,
 } from "@pa/kernel";
@@ -49,9 +50,9 @@ import { explainInput } from "./inputs.ts";
 import { localUnit } from "./metric_definition.ts";
 import type { QueryExecutionService } from "./query_service.ts";
 import type { AttributionMember, KernelRunRecord } from "./records.ts";
-import { type RequestContext, withLocalUnits } from "./request_context.ts";
+import { replaySlots, type RequestContext, withLocalUnits } from "./request_context.ts";
 import type { KernelStore } from "./store.ts";
-import { frozenClock, newViewId, prepareView } from "./views.ts";
+import { assertReplayableMetrics, frozenClock, newViewId, prepareView } from "./views.ts";
 
 type AttributionRequest = Extract<AuditRequest, { kind: "attribution" }>;
 
@@ -115,6 +116,7 @@ function comparisonFacts(
 /** One side of an attribution: the view of the measure alone, and the columns that carry it. */
 interface Side {
   ctx: RequestContext;
+  ref: ViewMetricRef;
   view: ViewSpec;
   columns: MeasuredColumns;
   family: SupportedAttributionPlan;
@@ -127,7 +129,11 @@ function composed({ ctx, view }: Pick<Side, "ctx" | "view">, group_by: string[])
   return prepareView(ctx, { ...view, group_by }, view.clock ?? { kind: "latest" });
 }
 
-function sideOf({ run, ctx: live, targets, key: measure }: MeasuredCard): Side {
+function sideOf(
+  { run, ctx: live, targets, key: measure }: MeasuredCard,
+  principal: Principal,
+  store: KernelStore,
+): Side {
   const { plan: family, disclosed, source, reuse } = targets.get(measure)!;
   // Admission has proved the live grant covers the recorded scope, not that it is identical.
   let ctx: RequestContext = {
@@ -136,6 +142,14 @@ function sideOf({ run, ctx: live, targets, key: measure }: MeasuredCard): Side {
   };
   const { filters, org_scope } = run.view_spec;
   const { ref, unit: metric } = source;
+  // A run's source id alone grants nothing. Reopen the owner's view and match its current pins.
+  const origin = run.governance.source_view_id;
+  if (origin && ctx.archivedPersonal.size && !ctx.artifactId) {
+    const saved = store.findArtifact(principal, origin);
+    if (saved && !saved.archived_at && saved.owner_id === principal.userId)
+      ctx.archivedReplayRefs = replaySlots(saved);
+  }
+  assertReplayableMetrics(ctx, [ref]);
   let unit = metric;
   if (family.kind === "weighted_ratio") {
     const companions: AnalysisUnit[] = [];
@@ -148,6 +162,7 @@ function sideOf({ run, ctx: live, targets, key: measure }: MeasuredCard): Side {
   }
   return {
     ctx,
+    ref,
     family,
     disclosed,
     reuse,
@@ -279,8 +294,11 @@ export class AttributionService {
     const chosen = this.dimensions(base, measure.key, input.dimensions);
     const work = new Attributor(principal, this.queries, this.store, this.gate.budgeted(envelope));
     const sides = measured(base, measure.key);
-    const current = await work.total(sideOf(sides.current));
-    const before = sides.reference && (await work.total(sideOf(sides.reference)));
+    // Check both sides before any total or slice runs. Slice diagnostics can become skipped dimensions.
+    const main = sideOf(sides.current, principal, this.store);
+    const peer = sides.reference && sideOf(sides.reference, principal, this.store);
+    const current = await work.total(main);
+    const before = peer && (await work.total(peer));
     const dimensions: AttributionDimension[] = [];
     for (const dimension of chosen)
       dimensions.push(await work.dimension(dimension, current, before));
@@ -370,7 +388,7 @@ class Attributor {
       side.ctx,
       view,
       this.envelope,
-      { internalAttribution: true },
+      { attributionSource: side.ref },
     );
     if (!value.ok) throw new KernelError(value.diagnostics);
     const { payload: card } = value;

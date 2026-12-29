@@ -23,21 +23,16 @@ steps:
     on:
       - group_by
     org_attribution: left
-  - id: result
-    op: derive
+  - id: clean
+    op: select
     from: aligned
     cols:
-      utilization_rate:
+      - group_by
+      - as: utilization_rate
         value_unit: percent
         expr: safe_div(coalesce(active_headcount, 0), planned_headcount)
         title: 编制使用率
         quantity: rate
-  - id: clean
-    op: select
-    from: result
-    cols:
-      - group_by
-      - utilization_rate
 output: clean
 assertions:
   - id: sales_utilization_2026_11

@@ -52,16 +52,22 @@ const edited = <Op extends GraphNode["op"]>(
   id: string,
   op: Op,
   change: (node: Extract<GraphNode, { op: Op }>) => void,
-): AnalysisUnit => ({
-  ...unit,
-  nodes: unit.nodes.map((node) => {
-    if (node.id !== id) return node;
-    assert.equal(node.op, op);
-    const copy = structuredClone(node) as Extract<GraphNode, { op: Op }>;
-    change(copy);
-    return copy;
-  }),
-});
+): AnalysisUnit => {
+  assert.ok(
+    unit.nodes.some((node) => node.id === id),
+    `${unit.id} has no step "${id}"`,
+  );
+  return {
+    ...unit,
+    nodes: unit.nodes.map((node) => {
+      if (node.id !== id) return node;
+      assert.equal(node.op, op);
+      const copy = structuredClone(node) as Extract<GraphNode, { op: Op }>;
+      change(copy);
+      return copy;
+    }),
+  };
+};
 /** `unit` with node `id` taken out, its readers reading what it read. */
 function without(unit: AnalysisUnit, id: string): AnalysisUnit {
   const gone = unit.nodes.find((n) => n.id === id)!;
@@ -962,7 +968,7 @@ describe("4 · a diff points at what changed and nothing else", () => {
   test("a changed output or row-level column keeps its name just as visibly", () => {
     const output = diff(
       rate,
-      edited(rate, "result", "derive", (n) => {
+      edited(rate, "clean_derive", "derive", (n) => {
         const column = n.columns.voluntary_turnover_rate!;
         column.expr = strippedOf(column.expr)!;
       }),
@@ -1019,7 +1025,7 @@ describe("4 · a diff points at what changed and nothing else", () => {
   });
 
   test("operands trading places or another metric in one's place change the formula itself", () => {
-    const turned = edited(rate, "result", "derive", (n) => {
+    const turned = edited(rate, "clean_derive", "derive", (n) => {
       const { expr } = n.columns.voluntary_turnover_rate!;
       assert.ok(expr.kind === "binary");
       [expr.left, expr.right] = [expr.right, expr.left];
@@ -1033,7 +1039,7 @@ describe("4 · a diff points at what changed and nothing else", () => {
     const other = edited(net, "leavers", "call", (n) => {
       n.unit_id = "ytd_voluntary_leavers";
     });
-    const column = edited(other, "result", "derive", (n) => {
+    const column = edited(other, "clean_derive", "derive", (n) => {
       n.columns = JSON.parse(
         JSON.stringify(n.columns).replaceAll('"leaver_count"', '"voluntary_leavers"'),
       );
