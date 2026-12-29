@@ -282,13 +282,19 @@ export const BasedOnSchema = z.strictObject({
 });
 export type BasedOn = z.infer<typeof BasedOnSchema>;
 
-/** Single-source aggregate shorthand that desugars mechanically into a standard Hybrid unit. */
-export const AggregateShorthandSchema = z.strictObject({
-  title: z.string().trim().min(1),
+const aggregateBodyShape = {
   source: IdentSchema,
   time: z.string().trim().min(1),
   where: z.string().trim().min(1).optional(),
   measures: measures.refine((m) => Object.keys(m).length > 0, "measures 至少需要声明 1 个度量"),
+};
+export const AggregateBodySchema = z.strictObject(aggregateBodyShape);
+export type AggregateBody = z.infer<typeof AggregateBodySchema>;
+
+/** Single-source aggregate shorthand that desugars mechanically into a standard Hybrid unit. */
+export const AggregateShorthandSchema = z.strictObject({
+  title: z.string().trim().min(1).max(200),
+  ...aggregateBodyShape,
   based_on: BasedOnSchema.optional(),
   primary_measure: IdentSchema.optional(),
 });

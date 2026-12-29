@@ -34,6 +34,7 @@ import {
   resultTooLarge,
   typeCheckAnalysis,
   unwrapJsonInput,
+  type ViewMetricRef,
   type ViewPresentation,
   type ViewSpec,
 } from "@pa/kernel";
@@ -117,7 +118,7 @@ import type { KernelArtifactRecord, KernelRunRecord, RunValues } from "./records
 import { localUnitsOf, type RequestContext, type RequestContexts } from "./request_context.ts";
 import { type KernelStore, RUN_FORMAT_VERSION } from "./store.ts";
 import type { ViewService } from "./view_service.ts";
-import { executionDigest, prepareView, visibleView } from "./views.ts";
+import { assertReplayableMetrics, executionDigest, prepareView, visibleView } from "./views.ts";
 
 function withoutPresentation(view: ViewSpec): ViewSpec {
   if (view.presentation === undefined) return view;
@@ -201,6 +202,8 @@ interface ArtifactRunOptions {
   /** Clauses the replay adds to the saved view's own, as a board viewport does. */
   org_scope?: ViewSpec["org_scope"];
   compare_to?: "yoy" | "mom";
+  /** A write preview cannot silently substitute the original pin for a blocked revision. */
+  upgradeLogic?: boolean;
 }
 
 /** A card probe repeats the run's recorded scope, including selections no longer offered. */
@@ -714,10 +717,15 @@ export class QueryExecutionService {
     ctx: RequestContext,
     composed: ComposedView,
     envelope: ExecutionEnvelope,
-    options?: { internalAttribution?: boolean; activeScope?: ViewSpec["org_scope"] },
+    options?: { attributionSource?: ViewMetricRef; activeScope?: ViewSpec["org_scope"] },
   ): Promise<Audited<ExecutedCard>> {
     const { catalog, manifest } = ctx.pkg;
     const { unit, view_spec } = composed;
+    // Attribution may replace a ratio with local companions or remove a column alias.
+    assertReplayableMetrics(
+      ctx,
+      options?.attributionSource ? [options.attributionSource] : view_spec.metrics,
+    );
     const clock = view_spec.clock ?? { kind: "latest" };
     const logic_digest = executionDigest(unit, ctx.registry, catalog, view_spec);
     const request: AuditRequest = {
@@ -763,7 +771,7 @@ export class QueryExecutionService {
         },
       };
     };
-    const internalAttribution = options?.internalAttribution === true;
+    const internalAttribution = options?.attributionSource !== undefined;
     const { compare_to, ...single } = view_spec;
     const underlying = view_spec.sort?.some(ordersComparison) ? view_spec : single;
     const content_key = this.contentKey(
@@ -1139,7 +1147,7 @@ export class QueryExecutionService {
     const { runCtx, resolved_pins, view, composed, diagnostics } = await this.views.resolveArtifact(
       principal,
       rawInput,
-      options.org_scope,
+      options,
     );
     if (!composed) this.audit.probing(envelope, { kind: "view", view: askedRequest(runCtx, view) });
     const card = composed
@@ -1250,10 +1258,9 @@ export class QueryExecutionService {
       principal,
       {
         artifact_id: artifact.id,
-        ...(logic && { logic_override: "latest" }),
         ...(vintage && { vintage_override: "latest" }),
       },
-      {},
+      { upgradeLogic: logic },
       envelope,
     );
     if (!result.ok)

@@ -23,21 +23,16 @@ steps:
     on:
       - group_by
     org_attribution: left
-  - id: result
-    op: derive
+  - id: clean
+    op: select
     from: aligned
     cols:
-      fulfillment_rate:
+      - group_by
+      - as: fulfillment_rate
         value_unit: percent
         expr: active_headcount / planned_headcount
         title: 年末编制达成率
         quantity: rate
-  - id: clean
-    op: select
-    from: result
-    cols:
-      - group_by
-      - fulfillment_rate
 output: clean
 assertions:
   - id: product_tech_2025_11_vs_dec_plan

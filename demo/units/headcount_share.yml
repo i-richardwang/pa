@@ -27,21 +27,16 @@ steps:
     right: denominator
     on: []
     org_attribution: left
-  - id: result
-    op: derive
+  - id: clean
+    op: select
     from: aligned
     cols:
-      headcount_share:
+      - group_by
+      - as: headcount_share
         value_unit: percent
         expr: active_headcount / total_headcount
         title: 在职人数占比
         quantity: rate
-  - id: clean
-    op: select
-    from: result
-    cols:
-      - group_by
-      - headcount_share
 output: clean
 assertions:
   - id: mid_level_share_2026_11

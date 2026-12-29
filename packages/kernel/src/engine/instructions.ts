@@ -15,7 +15,7 @@ const SYNTAX = `${INSTRUCTION_LAYER_HEADINGS[0]}
 
 ### 叶子槽位（单行 SQL）
 1. 布尔条件：\`filter.where\`、\`measure.where\`、\`survey_summarize.where\`。
-2. 行级公式：\`derive.cols.<name>\`、\`survey_summarize.answer_derive.<name>\`。
+2. 行级公式：\`derive.cols.<name>\`、\`select.cols[].expr\`、\`survey_summarize.answer_derive.<name>\`。
 3. 时间：\`scan.time\`、\`survey_summarize.time\`、\`attach_survival.time\` 与 \`call.args\` 中的时间值。
 
 - 运算：\`OR\` < \`AND\` < \`NOT\` < 比较（\`=\` \`!=\` \`<\` \`<=\` \`>\` \`>=\` \`IS [NOT] NULL\` \`[NOT] IN (...)\` \`BETWEEN a AND b\`）< \`+ -\` < \`* /\` < 一元 \`-\`；\`/\` 恒为安全除法（分母为 0 得空值）。
@@ -39,7 +39,7 @@ const SYNTAX = `${INSTRUCTION_LAYER_HEADINGS[0]}
 | \`attach_survival\` | \`{ "from": "<step>", "source": "<survival_source>", "time": "all_history", "entity_col": "<entity_key>", "extra_on"?: ["<checkpoint_col> = <period_col>"], "right_prefix"?: "s_", "horizon_guard"?: { "anchor_col": "<date_col>", "window": "18 month", "policy": "exclude_immature" } }\`：全局存续流唯一的读取方式，按实体键逐个体左关联；单期查当前状态用 \`"at(clock)"\`（不写 \`extra_on\`），按历史检查点月份对齐必须用 \`"all_history"\`（或 \`"during(...)"\`），且 \`extra_on\` 右侧写源表原始列名（不加 \`right_prefix\`） |
 | \`call\` | \`{ "unit_id": "<certified_id>", "version"?: "1", "group_by"?: "group_by", "args"?: { "<param>": 2025 } }\` |
 | \`filter\` | \`{ "from": "<step>", "where": "<bool_col> = 'x' AND <num_col> >= 3" }\` |
-| \`select\` | \`{ "from": "<step>", "cols": ["group_by", "<col>", "<col> as <alias>"] }\` |
+| \`select\` | \`{ "from": "<step>", "cols": ["group_by", "<col>", "<col> as <alias>", { "as": "<new_col>", "expr": "<a> / <b>", "title"?: "...", "quantity"?: "...", "value_unit"?: "percent" }] }\`：含 \`expr\` 的计算输出项会机械展开为 \`derive → select\`（遵循 \`derive\` 不可与上游列重名约束） |
 | \`derive\` | \`{ "from": "<step>", "cols": { "<new_col>": "<a> / <b>", "<new_col_2>": { "expr": "...", "title": "..." } } }\` |
 | \`dedupe\` | \`{ "from": "<step>", "by": ["<key>"], "order": ["<date_col> desc"], "keep": "first" }\` |
 | \`full_join\` | 仅用于两侧已汇总的群体结果，保留单边分组并匹配空键；参数同 left_join，禁止 horizon_guard |
@@ -65,11 +65,11 @@ const METRIC_GUIDE = `### 在 query.metrics 中组合、内联与派生
 切片、分组、排序和趋势直接用 \`query\`，同比或环比用 \`compare_to\`（\`yoy\` / \`mom\`）。
 \`query.metrics\` 数组中的每一项都是同等地位的指标引用，可自由混排：
 - **具名指标**：\`"<unit_id>"\` 或 \`{ "unit_id": "<unit_id>", "version"?, "local"?, "as"?, "params"? }\`。
-- **单源简写（\`aggregate\`）**：\`{ "aggregate": { "title", "source", "time", "where"?, "measures", "based_on"?, "primary_measure"? }, "as"? }\`，机械展开为支持动态分组的 \`scan → [filter] → aggregate\`，支持 \`safe_ratio\`，且必须显式声明 \`time\` 与度量 \`op\`；仅用于普通明细/事件/流程源（强匿名问卷用 \`survey_summarize\`、全局存续流用 \`attach_survival\`、组织汇总表直接 \`scan\`，均须使用 \`inline\`）。
+- **单源简写（\`aggregate\`）**：\`{ "aggregate": { "title", "source", "time", "where"?, "measures", "based_on"?, "primary_measure"? }, "params"?, "as"? }\`，机械展开为支持动态分组的 \`scan → [filter] → aggregate\`，支持 \`safe_ratio\` 与组织汇总表（\`org_aggregate\`），且必须显式声明 \`time\` 与度量 \`op\`；强匿名问卷须用 \`survey_summarize\`、全局存续流须用 \`attach_survival\`（均使用 \`inline\`）。
 - **完整内联（\`inline\`）**：\`{ "inline": { "title", "steps", "output"?, "params"?, "based_on"?, "primary_measure"? }, "params"?, "as"? }\`，用于多源关联、窗口、队列留存、问卷或存续流等完整 DAG。参数定义与调用实参分离：参数定义写在 \`inline.params\`（业务参数可提供 \`default\`），本次查询实参写在同层 \`params\`；\`define_metric\` 中没有 \`default\` 的参数按符号检查，不必提供样例值，运行时再传实际值。
 
 \`call\` 仅用于公式本身依赖另一指标数值的计算；若只是将官方指标与自定义指标并排展示或画组合图，直接并列放入 \`metrics: [...]\` 即可，无需用 \`call\` 包壳。
-需要改变认证指标的计算结构时，先用 \`catalog({ inspect: { metrics: ["<unit_id>"] } })\` 取得作者编写的配方，保留 \`call\` 和未改动步骤的 \`id\`，只修改必要步骤。仅当要改某个被调用指标的内部逻辑时，才加 \`unfold: ["<call 步骤 id>"]\`，只展开这一个 \`call\`。若展开会改变转发分组的含义，返回的配方会保留该引用，可单独查阅被引用指标。临时探索直接在 \`query.metrics\` 中传 \`aggregate\` 或 \`inline\`，需要命名并留存时用 \`define_metric\`，两者都附带 \`based_on: { unit_id, version }\`，由内核比对父版本、给出计算结构与配方步骤的差异（Diff）。未传 params 时沿用父指标定义。登记后的指标用 \`query\` 查询返回的 \`metric_id\`。
+需要改变认证指标的计算结构时，先用 \`catalog({ inspect: { metrics: ["<unit_id>"] } })\` 取得作者编写的配方，保留 \`call\` 和未改动步骤的 \`id\`，只修改必要步骤。仅当要改某个被调用指标的内部逻辑时，才加 \`unfold: ["<call 步骤 id>"]\`，只展开这一个 \`call\`。若展开会改变转发分组的含义，返回的配方会保留该引用，可单独查阅被引用指标。临时探索直接在 \`query.metrics\` 中传 \`aggregate\` 或 \`inline\`，需要命名并留存时用 \`define_metric\`，均支持附带 \`based_on: { unit_id, version }\`，由内核比对父版本、给出计算结构与配方步骤的差异（Diff）。未传 params 时沿用父指标定义。登记后的指标用 \`query\` 查询返回的 \`metric_id\`。
 按实际源替换列名。每个聚合度量（含 safe_ratio 的分子和分母）都写 \`title\` 说明统计的是什么，中英文均可；改了度量条件，就同步更新过时的 \`title\`。`;
 
 const PATTERNS = `### 结构模式 A：队列 → 结局

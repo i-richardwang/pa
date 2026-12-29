@@ -1,10 +1,10 @@
 import {
   AggregateShorthandSchema,
   type AggregateShorthand,
-  type CanonicalHybridStep,
   type CanonicalHybridUnit,
 } from "../protocol/hybrid_shape.ts";
-import { diagnostic, KernelError, own } from "../protocol/types.ts";
+import { diagnostic, KernelError } from "../protocol/types.ts";
+import { expandAggregateSteps } from "./hybrid.ts";
 import type { AnalysisUnit } from "./ir.ts";
 import { syntax, unwrapJsonInput } from "./json_input.ts";
 import {
@@ -13,7 +13,6 @@ import {
   type RevisionEnvironment,
 } from "./metric_revision.ts";
 import { extractPolicy, policyMeet } from "./policy.ts";
-import { governs } from "./source_read.ts";
 
 export interface ExpandAggregateOptions {
   id?: string;
@@ -30,7 +29,7 @@ export interface CompileAggregateInput
   aggregate: unknown;
 }
 
-function parseAggregateShorthand(input: unknown): AggregateShorthand {
+export function parseAggregateShorthand(input: unknown): AggregateShorthand {
   const raw = unwrapJsonInput(input, "aggregate");
   const parsed = AggregateShorthandSchema.safeParse(raw);
   if (!parsed.success) {
@@ -55,19 +54,7 @@ function expandParsedAggregate(
   const measureKeys = Object.keys(measures);
   const resolvedPrimary =
     primary_measure ?? (measureKeys.length === 1 ? measureKeys[0] : undefined);
-  const steps: CanonicalHybridStep[] = [
-    { id: "base", op: "scan", source, time },
-    ...(where !== undefined
-      ? [{ id: "filtered", op: "filter" as const, from: "base", where }]
-      : []),
-    {
-      id: "result",
-      op: "aggregate",
-      from: where !== undefined ? "filtered" : "base",
-      by: ["group_by"],
-      measures,
-    },
-  ];
+  const steps = expandAggregateSteps({ source, time, where, measures });
   return {
     id: options.id ?? "draft_query",
     title,
@@ -79,7 +66,7 @@ function expandParsedAggregate(
     space: options.space ?? "personal",
     params: [],
     steps,
-    output: "result",
+    output: steps.at(-1)!.id,
     ...(options.lineage !== undefined && { lineage: options.lineage }),
   };
 }
@@ -94,8 +81,7 @@ export function expandAggregateShorthand(
 
 /**
  * Desugars a single-source aggregate shorthand and runs it through the standard metric revision
- * compiler and governance pipeline. Rejects specialized sources before compilation without leaking
- * metadata about sources the viewer is not authorized to read.
+ * compiler and governance pipeline.
  */
 export function compileAggregateShorthand(
   input: CompileAggregateInput,
@@ -108,75 +94,8 @@ export function compileAggregateShorthand(
     domain: input.domain,
     description: input.description,
   });
-  const sourceId = parsed.source;
   const inlinePolicy = extractPolicy(env.catalog);
-  const effectivePolicy = env.policy ? policyMeet(inlinePolicy, env.policy) : inlinePolicy;
-  const visibleSourceIds = () =>
-    Object.values(env.catalog.sources)
-      .filter((s) => {
-        const p = own(effectivePolicy.sources, s.id);
-        if (!p || !governs(s, p)) return false;
-        return env.viewer.sources === "all" || own(env.viewer.sources, s.id) !== undefined;
-      })
-      .map((s) => s.id);
-
-  if (env.viewer.sources !== "all" && own(env.viewer.sources, sourceId) === undefined) {
-    const usable = visibleSourceIds();
-    throw new KernelError([
-      diagnostic(
-        "ACCESS_UNAUTHORIZED",
-        "base",
-        `当前查看者无权访问数据源「${sourceId}」`,
-        usable.length
-          ? `当前已授权数据源：${usable.join("、")}；请停止该受限部分查询并提示用户核对权限`
-          : "请停止该受限部分查询并提示用户核对权限",
-      ),
-    ]);
-  }
-  const source = own(env.catalog.sources, sourceId);
-  const sourcePolicy = own(effectivePolicy.sources, sourceId);
-  if (!source || !sourcePolicy || !governs(source, sourcePolicy)) {
-    const usable = visibleSourceIds();
-    throw new KernelError([
-      diagnostic(
-        "REFERENCE_UNKNOWN",
-        "base",
-        source ? `数据源「${sourceId}」在当前治理策略下不可用` : `数据源「${sourceId}」不在目录中`,
-        usable.length ? `可用数据源：${usable.join("、")}` : "当前无可用数据源",
-      ),
-    ]);
-  }
-  if (
-    source.privacy_tier === "strict_anonymous" ||
-    source.role === "anonymous_survey" ||
-    sourcePolicy.privacy_tier === "strict_anonymous"
-  )
-    throw new KernelError([
-      diagnostic(
-        "STRICT_ANONYMOUS_FILTER_FORBIDDEN",
-        "base",
-        `数据源「${source.title}」是强匿名问卷，不能使用 aggregate 简写`,
-        "请改用 inline 并通过 survey_summarize 算子读取强匿名问卷（仅允许在 safe_slice_dimensions 上切片和分组）",
-      ),
-    ]);
-  if (source.role === "entity_survival")
-    throw new KernelError([
-      diagnostic(
-        "SURVIVAL_REQUIRES_SCOPED_ANCHOR",
-        "base",
-        `数据源「${source.title}」是全局存续流，不能使用 aggregate 简写直接聚合`,
-        "请改用 inline，先 scan 已授权的明细队列，再用 attach_survival 按实体键关联全局存续流",
-      ),
-    ]);
-  if (source.role === "org_aggregate")
-    throw new KernelError([
-      diagnostic(
-        "PARAM_INVALID",
-        "base",
-        `数据源「${source.title}」是组织级汇总表（org_aggregate），不能使用 aggregate 简写按明细表方式聚合`,
-        "请改用 inline 并在 steps 中直接 scan 该源（再按业务口径做后续汇总或 derive）",
-      ),
-    ]);
+  const policy = env.policy ? policyMeet(inlinePolicy, env.policy) : inlinePolicy;
   let parent = env.parent;
   if (!parent && parsed.based_on) {
     parent = env.registry.resolve(parsed.based_on.unit_id, parsed.based_on.version);
@@ -195,8 +114,7 @@ export function compileAggregateShorthand(
       primary_measure: expanded.primary_measure,
       steps: expanded.steps,
       output: expanded.output,
-      params: expanded.params,
     },
-    parent !== env.parent ? { ...env, parent } : env,
+    { ...env, policy, ...(parent !== env.parent && { parent }) },
   );
 }

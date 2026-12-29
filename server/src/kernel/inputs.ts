@@ -1,5 +1,6 @@
 import {
   type AnalysisUnit,
+  BasedOnSchema,
   ClockSpecSchema,
   ComparisonShiftSchema,
   type CrystalBoxPayload,
@@ -33,14 +34,13 @@ const clockShorthandSchema = z.union([
   z.record(z.string(), z.unknown()),
 ]);
 const jsonList = z.union([z.array(z.record(z.string(), z.unknown())), z.string()]);
-const basedOnInput = z.strictObject({ unit_id: ident, version: z.string().min(1).optional() });
 /** A metric's full Hybrid DAG definition, separated from call-site arguments. */
 export const inlineMetricInput = z.strictObject({
   title: z.string().trim().min(1).max(200),
   steps: jsonList,
   output: ident.optional(),
   params: jsonList.optional().describe("参数定义，实参写在 inline 外"),
-  based_on: basedOnInput.optional(),
+  based_on: BasedOnSchema.optional(),
   primary_measure: ident.optional(),
 });
 /**
@@ -53,33 +53,35 @@ const aggregateShapeInput = z.strictObject({
   time: z.string().trim().min(1),
   where: z.string().trim().min(1).optional(),
   measures: z.record(ident, z.record(z.string(), z.unknown())),
-  based_on: basedOnInput.optional(),
+  based_on: BasedOnSchema.optional(),
   primary_measure: ident.optional(),
 });
 export const aggregateMetricInput = z.union([aggregateShapeInput, z.string()]);
-/** One metric slot in a query: named metric, local reference, inline DAG, or aggregate shorthand. */
-export const metricItemInput = z.union([
-  ident,
-  z.strictObject({
-    unit_id: ident,
-    version: z.string().min(1).optional(),
-    local: z.literal(true).optional(),
-    as: ident.optional(),
-    params: z.record(ident, z.unknown()).optional().describe("参数值，null 恢复默认"),
-    measures: ViewMetricRefSchema.shape.measures,
-  }),
-  z.strictObject({
-    inline: inlineMetricInput,
-    as: ident.optional(),
-    params: z.record(ident, z.unknown()).optional(),
-    measures: ViewMetricRefSchema.shape.measures,
-  }),
-  z.strictObject({
-    aggregate: aggregateMetricInput,
-    as: ident.optional(),
-    measures: ViewMetricRefSchema.shape.measures,
-  }),
-]);
+const metricCallArgs = {
+  as: ident.optional(),
+  params: z.record(ident, z.unknown()).optional().describe("参数值，null 恢复默认"),
+  measures: ViewMetricRefSchema.shape.measures,
+};
+/** One metric slot in a query: named metric, local reference, inline DAG or aggregate shorthand. */
+export const metricItemInput = z
+  .union([
+    ident,
+    z.strictObject({
+      unit_id: ident,
+      version: z.string().min(1).optional(),
+      local: z.literal(true).optional(),
+      ...metricCallArgs,
+    }),
+    z.strictObject({
+      inline: inlineMetricInput,
+      ...metricCallArgs,
+    }),
+    z.strictObject({
+      aggregate: aggregateMetricInput,
+      ...metricCallArgs,
+    }),
+  ])
+  .meta({ id: "MetricItem" });
 export const queryFilterInput = z.strictObject({
   column: ident,
   op: z

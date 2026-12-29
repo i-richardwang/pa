@@ -930,13 +930,32 @@ test("query schema stays compact, disjoint-dimension comparisons fail safe, labe
     const queryTool = surface.modelToolsFor(admin).find((t) => t.name === "query")!;
     for (const extra of [{ title: "标题" }, { params: {} }, { certifiedOnly: true }])
       assert.equal(queryTool.inputSchema.safeParse({ ...query, ...extra }).success, false);
-    const schemaLen = JSON.stringify(
-      z.toJSONSchema(queryTool.inputSchema, {
-        io: "input",
-        target: "draft-2020-12",
-        unrepresentable: "any",
-      }),
-    ).length;
+    const querySchema = z.toJSONSchema(queryTool.inputSchema, {
+      io: "input",
+      target: "draft-2020-12",
+      unrepresentable: "any",
+    }) as {
+      $defs?: {
+        MetricItem?: {
+          anyOf?: { type?: string; required?: string[]; additionalProperties?: boolean }[];
+        };
+      };
+    };
+    const schemaLen = JSON.stringify(querySchema).length;
+    const metricItemDef = querySchema.$defs?.MetricItem;
+    assert.ok(metricItemDef, "query schema shares $defs.MetricItem across metrics and compare_to");
+    assert.equal(metricItemDef.anyOf?.length, 4);
+    assert.deepEqual(
+      metricItemDef.anyOf?.slice(1).map((branch) => ({
+        required: branch.required,
+        additionalProperties: branch.additionalProperties,
+      })),
+      [
+        { required: ["unit_id"], additionalProperties: false },
+        { required: ["inline"], additionalProperties: false },
+        { required: ["aggregate"], additionalProperties: false },
+      ],
+    );
     const certify = surface.modelToolsFor(admin).find((t) => t.name === "certify_metric")!;
     const length = JSON.stringify(
       z.toJSONSchema(certify.inputSchema, {
@@ -956,7 +975,7 @@ test("query schema stays compact, disjoint-dimension comparisons fail safe, labe
     ]);
     const explainLen = JSON.stringify(z.toJSONSchema(explain.inputSchema, { io: "input" })).length;
     assert.ok(explainLen < 700, `explain schema size ${explainLen}`);
-    // Compact budget accounts for inline DAG + aggregate shorthand inside querySliceInput (used by metrics & compare_to).
+    // Shared $defs/MetricItem keeps strict 3-branch query schema compact (< 10500 chars).
     assert.ok(schemaLen < 10500, `expected compact query schema < 10500 chars, got ${schemaLen}`);
 
     await assert.rejects(

@@ -23,21 +23,16 @@ steps:
     on:
       - group_by
     org_attribution: left
-  - id: result
-    op: derive
+  - id: clean
+    op: select
     from: aligned
     cols:
-      total_turnover_rate:
+      - group_by
+      - as: total_turnover_rate
         value_unit: percent
         expr: coalesce(total_leavers, 0) / avg_headcount
         title: 年初至今综合离职率
         quantity: rate
-  - id: clean
-    op: select
-    from: result
-    cols:
-      - group_by
-      - total_turnover_rate
 output: clean
 assertions:
   - id: customer_solutions_total_rate_2026_11

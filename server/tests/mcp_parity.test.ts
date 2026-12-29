@@ -63,6 +63,12 @@ test("an external MCP host gets the built-in agent's instructions, tools, schema
         const { $schema: __, ...schema } = offered.inputSchema as Record<string, unknown>;
         assert.deepEqual(schema, expected, name);
       }
+      const offeredQuerySchema = listed.get("query")!.inputSchema as Record<string, unknown>;
+      assert.ok(JSON.stringify(offeredQuerySchema).length < 10500);
+      assert.ok(
+        "$defs" in offeredQuerySchema &&
+          "MetricItem" in (offeredQuerySchema.$defs as Record<string, unknown>),
+      );
 
       // Each execution is a run and a ticket of its own; everything else a model reads is the same.
       const read = (text: string) =>

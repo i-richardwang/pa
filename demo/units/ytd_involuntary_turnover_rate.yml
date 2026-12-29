@@ -23,21 +23,16 @@ steps:
     on:
       - group_by
     org_attribution: left
-  - id: result
-    op: derive
+  - id: clean
+    op: select
     from: aligned
     cols:
-      involuntary_turnover_rate:
+      - group_by
+      - as: involuntary_turnover_rate
         value_unit: percent
         expr: coalesce(involuntary_leavers, 0) / avg_headcount
         title: 年初至今被动离职率
         quantity: rate
-  - id: clean
-    op: select
-    from: result
-    cols:
-      - group_by
-      - involuntary_turnover_rate
 output: clean
 assertions:
   - id: involuntary_turnover_rate_2026_11

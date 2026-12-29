@@ -24,6 +24,7 @@ import {
   filteredHeadcount,
   HEADCOUNT_UNIT,
   heldTo,
+  PACK_IDS,
   PRINCIPALS,
   singleCall,
   VINTAGE_1,
@@ -179,7 +180,7 @@ test("inline, aggregate shorthand and certified metrics compose freely in one qu
     assert.equal(mixedRun.local_units?.length, 2);
     assert.equal(mixed.view_spec.metrics.filter((m) => isLocalMetricRef(m)).length, 2);
 
-    // Aggregate shorthand rejects specialized sources without leaking unauthorized metadata.
+    // Aggregate shorthand allows org_aggregate identically to steps, and rejects strict_anonymous & entity_survival.
     await refusedWith(
       service.queries.runAlgebraicQuery(admin, {
         clock,
@@ -212,22 +213,56 @@ test("inline, aggregate shorthand and certified metrics compose freely in one qu
       }),
       "SURVIVAL_REQUIRES_SCOPED_ANCHOR",
     );
-    await refusedWith(
-      service.queries.runAlgebraicQuery(admin, {
-        clock,
+    const planMeasure = {
+      n: {
+        op: "sum" as const,
+        column: "planned_headcount",
+        title: "编制",
+        quantity: "stock" as const,
+      },
+    };
+    const planViaAgg = card(
+      await service.queries.runAlgebraicQuery(admin, {
+        clock: "2026-12",
+        group_by: ["org_name"],
         metrics: [
           {
             aggregate: {
               title: "汇总表简写",
               source: "hc_plan",
               time: "at(clock)",
-              measures: { n: { op: "sum", column: "planned_headcount", title: "编制" } },
+              measures: planMeasure,
             },
           },
         ],
       }),
-      "PARAM_INVALID",
     );
+    const planViaSteps = card(
+      await service.queries.runAlgebraicQuery(admin, {
+        clock: "2026-12",
+        group_by: ["org_name"],
+        metrics: [
+          {
+            inline: {
+              title: "汇总表简写",
+              steps: [
+                { id: "base", op: "scan", source: "hc_plan", time: "at(clock)" },
+                {
+                  id: "result",
+                  op: "aggregate",
+                  from: "base",
+                  by: ["group_by"],
+                  measures: planMeasure,
+                },
+              ],
+            },
+          },
+        ],
+      }),
+    );
+    assert.deepEqual(headcounts(planViaAgg, "n"), { "Org A": 8, "Org B": 5 });
+    assert.deepEqual(headcounts(planViaAgg, "n"), headcounts(planViaSteps, "n"));
+    assert.equal(singleCall(planViaAgg).unit_id, singleCall(planViaSteps).unit_id);
 
     // Inline calls pin callee versions and forbid calling local_ units.
     const calling = {
@@ -1669,4 +1704,1156 @@ test("a peer with its own local formula replays on edit without adding that form
     const saved = await service.views.saveViewByIntent(admin, { run_id: original.run_id });
     assert.equal(saved.view_spec.compare_to, undefined);
     assert.deepEqual(units(db), []);
+  }));
+
+test("P1-2: unified call admission gates unauthorized/indirect/dead/archived/local callees before linking without leaking metadata", () =>
+  withKernel(async ({ service }) => {
+    const surface = createKernelToolSurface({ kernel: service });
+    const defineTool = surface.modelToolsFor(admin).find((t) => t.name === "define_metric")!;
+
+    // 1. Official metric reading restricted column `perf_rating` (analystA lacks PACK_IDS.perf),
+    //    with a secret title, parameter, and fixed grouping.
+    const perfDraft = await service.metrics.defineMetric(admin, {
+      title: "机密绩效基数",
+      params: [{ name: "secret_tier", type: "string", title: "机密档位", default: "B" }],
+      steps: [
+        HEADCOUNT_UNIT.steps[0],
+        { id: "f", op: "filter", from: "base", where: "perf_rating = param(secret_tier)" },
+        {
+          id: "agg",
+          op: "aggregate",
+          from: "f",
+          by: ["org_name"],
+          measures: {
+            secret_cnt: { op: "count_distinct", column: "employee_id", title: "机密人数" },
+          },
+        },
+      ],
+    });
+    assert.ok(perfDraft.ok, JSON.stringify(perfDraft));
+    const perfOfficial = await service.metrics.certifyMetric(admin, {
+      metric_id: perfDraft.metric_id,
+      id: "official_perf_secret",
+      version: "1",
+      title: "机密绩效基数",
+      checks: [
+        {
+          clock,
+          params: { secret_tier: "B" },
+          row_where: { org_name: "Org A" },
+          column: "secret_cnt",
+          expect: 4,
+          decimals: 0,
+        },
+      ],
+    });
+    assert.ok(perfOfficial.ok, JSON.stringify(perfOfficial));
+
+    // Official wrapper calling official_perf_secret (indirect unauthorized dependency).
+    const wrapperDraft = await service.metrics.defineMetric(admin, {
+      title: "间接机密包装指标",
+      steps: [
+        { id: "inner", op: "call", unit_id: "official_perf_secret", version: "1" },
+        {
+          id: "out",
+          op: "derive",
+          from: "inner",
+          cols: { wrapped_secret: { expr: "secret_cnt + 1", title: "包装值" } },
+        },
+      ],
+    });
+    assert.ok(wrapperDraft.ok, JSON.stringify(wrapperDraft));
+    const wrapperOfficial = await service.metrics.certifyMetric(admin, {
+      metric_id: wrapperDraft.metric_id,
+      id: "official_perf_wrapper",
+      version: "1",
+      title: "间接机密包装指标",
+      checks: [
+        {
+          clock,
+          row_where: { org_name: "Org A" },
+          column: "wrapped_secret",
+          expect: 5,
+          decimals: 0,
+        },
+      ],
+    });
+    assert.ok(wrapperOfficial.ok, JSON.stringify(wrapperOfficial));
+
+    const assertNoLeak = (result: { ok: boolean; diagnostics?: unknown }) => {
+      assert.equal(result.ok, false);
+      const serialized = JSON.stringify(result);
+      const diags = (result as { diagnostics: { code: string; disposition?: string }[] })
+        .diagnostics;
+      assert.equal(diags[0]?.code, "ACCESS_UNAUTHORIZED", serialized);
+      assert.equal(diags[0]?.disposition, "stop_and_explain", serialized);
+      assert.doesNotMatch(
+        serialized,
+        /机密绩效基数|间接机密包装指标|perf_rating|绩效等级|secret_tier|机密档位|不支持动态分组|group_by|staff|员工月末快照/,
+      );
+    };
+
+    // Unauthorized direct call + wrong group_by + wrong args -> caught BEFORE linkCalls with zero leakage.
+    assertNoLeak(
+      await service.queries.runAlgebraicQuery(analystA, {
+        clock,
+        metrics: [
+          {
+            inline: {
+              title: "探查直调",
+              steps: [
+                {
+                  id: "probe_direct",
+                  op: "call",
+                  unit_id: "official_perf_secret",
+                  group_by: ["job_level"],
+                  args: { bogus_param: 1 },
+                },
+              ],
+            },
+          },
+        ],
+      }),
+    );
+
+    // Unauthorized direct call via explicit version and via define_metric.
+    assertNoLeak(
+      await service.metrics.defineMetric(analystA, {
+        title: "探查定义直调",
+        steps: [
+          {
+            id: "probe_ver",
+            op: "call",
+            unit_id: "official_perf_secret",
+            version: "1",
+            group_by: "group_by",
+          },
+        ],
+      }),
+    );
+
+    // Unauthorized indirect dependency (wrapper -> secret).
+    assertNoLeak(
+      await service.queries.runAlgebraicQuery(analystA, {
+        clock,
+        metrics: [
+          {
+            inline: {
+              title: "探查间调",
+              steps: [
+                {
+                  id: "probe_indirect",
+                  op: "call",
+                  unit_id: "official_perf_wrapper",
+                  group_by: ["job_level"],
+                },
+              ],
+            },
+          },
+        ],
+      }),
+    );
+
+    // Dead (unreachable from output) call step to unauthorized metric MUST still be blocked with zero leakage.
+    assertNoLeak(
+      await service.queries.runAlgebraicQuery(analystA, {
+        clock,
+        metrics: [
+          {
+            inline: {
+              title: "死步骤探查",
+              steps: [
+                { id: "dead_probe", op: "call", unit_id: "official_perf_secret" },
+                { id: "ok_call", op: "call", unit_id: HEADCOUNT_UNIT.id },
+              ],
+              output: "ok_call",
+            },
+          },
+        ],
+      }),
+    );
+
+    // Readable metric with wrong group_by / args keeps normal actionable linker diagnostics.
+    await refusedWith(
+      service.queries.runAlgebraicQuery(analystA, {
+        clock,
+        metrics: [
+          {
+            inline: {
+              title: "可读指标错误分组",
+              steps: [
+                {
+                  id: "bad_grp",
+                  op: "call",
+                  unit_id: HEADCOUNT_UNIT.id,
+                  group_by: ["job_level"],
+                },
+              ],
+            },
+          },
+        ],
+      }),
+      "GRAPH_INVALID",
+      /不支持动态分组/,
+    );
+    await refusedWith(
+      service.queries.runAlgebraicQuery(analystA, {
+        clock,
+        metrics: [
+          {
+            inline: {
+              title: "可读指标错误参数",
+              steps: [
+                {
+                  id: "bad_arg",
+                  op: "call",
+                  unit_id: HEADCOUNT_UNIT.id,
+                  args: { nonexistent_param: 1 },
+                },
+              ],
+            },
+          },
+        ],
+      }),
+      "REFERENCE_UNKNOWN",
+      /nonexistent_param/,
+    );
+
+    // Another user's personal metric -> generic REFERENCE_UNKNOWN.
+    const adminPrivate = await service.metrics.defineMetric(admin, standalone);
+    assert.ok(adminPrivate.ok);
+    await refusedWith(
+      service.queries.runAlgebraicQuery(analystA, {
+        clock,
+        metrics: [
+          {
+            inline: {
+              title: "调用他人私人指标",
+              steps: [{ id: "foreign", op: "call", unit_id: adminPrivate.metric_id }],
+            },
+          },
+        ],
+      }),
+      "REFERENCE_UNKNOWN",
+    );
+
+    // Transitive archived dependency: direct/indirect calls reject archived, and builtOn catches
+    // archiving an indirect dependency between propose and commit with 409 CONFLICT.
+    const leaf = await service.metrics.defineMetric(admin, {
+      ...standalone,
+      title: "底层个人指标",
+    });
+    assert.ok(leaf.ok);
+    const mid = await service.metrics.defineMetric(admin, {
+      title: "中层个人指标",
+      steps: [{ id: "c_leaf", op: "call", unit_id: leaf.metric_id }],
+    });
+    assert.ok(mid.ok);
+
+    // Propose top -> mid -> leaf before archiving leaf.
+    const proposal = await defineTool.propose!(admin, {
+      title: "顶层个人指标",
+      steps: [{ id: "c_mid", op: "call", unit_id: mid.metric_id }],
+    });
+    assert.ok(proposal.ok, JSON.stringify(!proposal.ok && proposal.error));
+
+    // Archive indirect dependency `leaf` before commit -> commit MUST fail with 409 CONFLICT.
+    await service.metrics.archivePersonalMetric(admin, leaf.metric_id);
+    const committed = await proposal.commit();
+    assert.equal(committed.ok, false);
+    if (!committed.ok) assert.equal(committed.error.code, "CONFLICT");
+
+    // New authoring calling `mid` (whose transitive dep `leaf` is archived) is also rejected immediately.
+    const directReject = await service.metrics.defineMetric(admin, {
+      title: "依赖已归档底层",
+      steps: [{ id: "c_mid", op: "call", unit_id: mid.metric_id }],
+    });
+    assert.equal(directReject.ok, false);
+    if (!directReject.ok) assert.match(directReject.diagnostics[0]!.message, /已归档/);
+  }));
+
+test("P1-3: archived replay uses positive saved-view exception only, blocks version switch, aliasing, new formulas, from_run/from_view and latest upgrades", () =>
+  withKernel(async ({ service }) => {
+    const v1 = await service.metrics.defineMetric(admin, {
+      title: "归档测试指标",
+      steps: [
+        HEADCOUNT_UNIT.steps[0],
+        { id: "f1", op: "filter", from: "base", where: "job_level = 'P5'" },
+        { ...HEADCOUNT_UNIT.steps[1], from: "f1" },
+      ],
+    });
+    assert.ok(v1.ok);
+    const v2 = await service.metrics.defineMetric(admin, {
+      metric_id: v1.metric_id,
+      title: "归档测试指标 v2",
+      steps: [
+        HEADCOUNT_UNIT.steps[0],
+        { id: "f2", op: "filter", from: "base", where: "job_level = 'P6'" },
+        { ...HEADCOUNT_UNIT.steps[1], from: "f2" },
+      ],
+    });
+    assert.ok(v2.ok && v2.version === "2");
+
+    // Save a private pinned view showing A@1, a shared view showing A@1, and a view with a local metric calling A@1.
+    const runV1 = card(
+      await service.queries.runAlgebraicQuery(admin, {
+        clock,
+        metrics: [{ unit_id: v1.metric_id, version: "1" }],
+      }),
+    );
+    const privateView = await service.views.saveArtifact(admin, {
+      run_id: runV1.run_id,
+      title: "私有视图 A@1",
+      visibility: "private",
+      logic_mode: "pinned",
+      vintage_mode: "pinned",
+      clock_mode: "fixed",
+    });
+    const sharedView = await service.views.saveArtifact(admin, {
+      run_id: runV1.run_id,
+      title: "共享视图 A@1",
+      visibility: "shared",
+      logic_mode: "pinned",
+      vintage_mode: "pinned",
+      clock_mode: "fixed",
+    });
+    const localCallingRun = card(
+      await askInline(service, {
+        title: "局部调用 A@1",
+        steps: [{ id: "c", op: "call", unit_id: v1.metric_id, version: "1" }],
+      }),
+    );
+    const localCallingView = await service.views.saveArtifact(admin, {
+      run_id: localCallingRun.run_id,
+      title: "局部视图调 A@1",
+      visibility: "private",
+    });
+
+    // Archive A (all versions v1 and v2 archived).
+    await service.metrics.archivePersonalMetric(admin, v1.metric_id);
+
+    // 1. Original saved view replay & clock change succeed cleanly at A@1.
+    for (const c of [undefined, "2026-11"]) {
+      const replayed = card(
+        await service.queries.runArtifactCard(admin, { artifact_id: privateView.id, clock: c }),
+      );
+      assert.equal(replayed.view_spec.metrics[0]?.version, "1");
+      const queried = card(
+        await service.queries.runAlgebraicQuery(admin, { from: privateView.id, clock: c }),
+      );
+      assert.equal(queried.view_spec.metrics[0]?.version, "1");
+    }
+
+    // 2. artifactSpec NEVER upgrades archived A@1 to A@2 via latest / drift / compare_to: "latest".
+    const latestRun = card(
+      await service.queries.runArtifactCard(admin, {
+        artifact_id: privateView.id,
+        pin_mode: "latest",
+      }),
+    );
+    assert.equal(latestRun.view_spec.metrics[0]?.version, "1");
+    const overrideRun = card(
+      await service.queries.runArtifactCard(admin, {
+        artifact_id: privateView.id,
+        logic_override: "latest",
+      }),
+    );
+    assert.equal(overrideRun.view_spec.metrics[0]?.version, "1");
+    const comparedLatest = card(
+      await service.queries.runAlgebraicQuery(admin, {
+        from: privateView.id,
+        compare_to: "latest",
+      }),
+    );
+    assert.equal(comparedLatest.view_spec.metrics[0]?.version, "1");
+    const drift = await service.queries.compareArtifactDrift(admin, privateView.id);
+    assert.equal(drift.latest.view_spec.metrics[0]?.version, "1");
+    assert.ok(!("status" in drift.drift) && drift.drift.logic.status === "current");
+
+    // 3. Version switch (A@1 -> A@2) and new alias in main query or compare_to are rejected as archived.
+    const badEdits: object[] = [
+      { from: privateView.id, metrics: [{ unit_id: v1.metric_id, version: "2" }] },
+      { from: privateView.id, metrics: [{ unit_id: v1.metric_id, version: "1", as: "copy_a" }] },
+      {
+        from: privateView.id,
+        metrics: [v1.metric_id, { unit_id: v1.metric_id, version: "1", as: "copy_a" }],
+      },
+      {
+        from: privateView.id,
+        compare_to: { metrics: [{ unit_id: v1.metric_id, version: "2" }] },
+      },
+      {
+        from: privateView.id,
+        compare_to: { metrics: [{ unit_id: v1.metric_id, version: "1", as: "peer_copy" }] },
+      },
+      {
+        from: privateView.id,
+        metrics: [
+          {
+            inline: {
+              title: "主查询新公式调归档",
+              steps: [{ id: "c", op: "call", unit_id: v1.metric_id, version: "1" }],
+            },
+          },
+        ],
+      },
+      {
+        from: privateView.id,
+        compare_to: {
+          metrics: [
+            {
+              inline: {
+                title: "对照侧新公式调归档",
+                steps: [{ id: "c", op: "call", unit_id: v1.metric_id, version: "1" }],
+              },
+            },
+          ],
+        },
+      },
+      {
+        from: privateView.id,
+        metrics: [{ aggregate: { ...p5Aggregate, based_on: { unit_id: v1.metric_id } } }],
+      },
+      {
+        from: privateView.id,
+        compare_to: {
+          metrics: [{ aggregate: { ...p5Aggregate, based_on: { unit_id: v1.metric_id } } }],
+        },
+      },
+    ];
+    for (const req of badEdits) {
+      await refusedWith(
+        service.queries.runAlgebraicQuery(admin, req),
+        "REFERENCE_UNKNOWN",
+        /已归档/,
+      );
+    }
+
+    // 4. from_run re-query (both ad-hoc run and saved-view replay run) and from_run / from_view extraction reject archived dependencies.
+    await refusedWith(
+      service.queries.runAlgebraicQuery(admin, { from: runV1.run_id, clock: "2026-11" }),
+      "REFERENCE_UNKNOWN",
+      /已归档/,
+    );
+    const replayRun = card(
+      await service.queries.runArtifactCard(admin, { artifact_id: privateView.id }),
+    );
+    await refusedWith(
+      service.queries.runAlgebraicQuery(admin, { from: replayRun.run_id, clock: "2026-11" }),
+      "REFERENCE_UNKNOWN",
+      /已归档/,
+    );
+    const extractFromRunArchived = await service.metrics.defineMetric(admin, {
+      from_run: { run_id: localCallingRun.run_id },
+    });
+    assert.equal(extractFromRunArchived.ok, false);
+    if (!extractFromRunArchived.ok)
+      assert.match(extractFromRunArchived.diagnostics[0]!.message, /已归档/);
+    const extractArchived = await service.metrics.defineMetric(admin, {
+      from_view: { view_id: localCallingView.id },
+    });
+    assert.equal(extractArchived.ok, false);
+    if (!extractArchived.ok) assert.match(extractArchived.diagnostics[0]!.message, /已归档/);
+
+    // 5. Shared view remains replayable by colleague, and colleague cannot call owner's private dep in new formulas.
+    const colleagueReplay = card(
+      await service.queries.runArtifactCard(analystA, { artifact_id: sharedView.id }),
+    );
+    assert.deepEqual(headcounts(colleagueReplay), { "Org A": 4 });
+    await refusedWith(
+      service.queries.runAlgebraicQuery(analystA, {
+        from: sharedView.id,
+        metrics: [
+          {
+            inline: {
+              title: "同事主查询偷调",
+              steps: [{ id: "c", op: "call", unit_id: v1.metric_id, version: "1" }],
+            },
+          },
+        ],
+      }),
+      "REFERENCE_UNKNOWN",
+    );
+    await refusedWith(
+      service.queries.runAlgebraicQuery(analystA, {
+        from: sharedView.id,
+        compare_to: {
+          metrics: [
+            {
+              inline: {
+                title: "同事对照偷调",
+                steps: [{ id: "c", op: "call", unit_id: v1.metric_id, version: "1" }],
+              },
+            },
+          ],
+        },
+      }),
+      "REFERENCE_UNKNOWN",
+    );
+  }));
+
+test("P1-4, P2-5, P2-6, P2-7: unified parent lineage, param inheritance, strict 3-branch schema, title cap and aggregate call-site params", () =>
+  withKernel(async ({ service }) => {
+    const surface = createKernelToolSurface({ kernel: service });
+    const queryTool = surface.modelToolsFor(admin).find((t) => t.name === "query")!;
+
+    // Certify a two-version official parameterized metric (v1 and v2).
+    const makeParamSteps = (defaultLevel: string, extraWhere?: string) => ({
+      title: `职级人数(${defaultLevel})`,
+      params: [{ name: "lvl", type: "string", title: "职级", default: defaultLevel }],
+      steps: [
+        HEADCOUNT_UNIT.steps[0],
+        {
+          id: "f",
+          op: "filter",
+          from: "base",
+          where: extraWhere ? `job_level = param(lvl) AND ${extraWhere}` : "job_level = param(lvl)",
+        },
+        {
+          id: "agg",
+          op: "aggregate",
+          from: "f",
+          by: ["group_by"],
+          measures: {
+            cnt: { op: "count_distinct", column: "employee_id", title: "人数" },
+          },
+        },
+      ],
+    });
+    const d1 = await service.metrics.defineMetric(admin, makeParamSteps("P5"));
+    assert.ok(d1.ok);
+    const c1 = await service.metrics.certifyMetric(admin, {
+      metric_id: d1.metric_id,
+      id: "official_lvl_hc",
+      version: "1",
+      checks: [
+        {
+          clock,
+          group_by: ["org_name"],
+          row_where: { org_name: "Org A" },
+          column: "cnt",
+          expect: 4,
+          decimals: 0,
+        },
+      ],
+    });
+    assert.ok(c1.ok, JSON.stringify(c1));
+    const d2 = await service.metrics.defineMetric(admin, makeParamSteps("P6"));
+    assert.ok(d2.ok);
+    const c2 = await service.metrics.certifyMetric(admin, {
+      metric_id: d2.metric_id,
+      id: "official_lvl_hc",
+      version: "2",
+      checks: [{ clock, column: "cnt", expect: 3, decimals: 0 }],
+    });
+    assert.ok(c2.ok, JSON.stringify(c2));
+
+    const aggBody = {
+      title: "达标职级人数",
+      source: "staff",
+      time: "at(clock)",
+      where: "job_level = param(lvl) AND perf_rating != 'C'",
+      measures: { cnt: { op: "count_distinct", column: "employee_id", title: "达标人数" } },
+    };
+
+    // 1. P1-4: all top/inner based_on version combinations on a two-version parent.
+    for (const [top, inner] of [
+      [{ unit_id: "official_lvl_hc" }, { unit_id: "official_lvl_hc", version: "1" }],
+      [{ unit_id: "official_lvl_hc", version: "1" }, { unit_id: "official_lvl_hc" }],
+      [
+        { unit_id: "official_lvl_hc", version: "1" },
+        { unit_id: HEADCOUNT_UNIT.id, version: "1" },
+      ],
+    ] as const) {
+      const mismatch = await service.metrics.defineMetric(admin, {
+        based_on: top,
+        aggregate: { ...aggBody, based_on: inner },
+      });
+      assert.ok(!mismatch.ok && mismatch.diagnostics[0]?.code === "PARAM_INVALID");
+    }
+
+    for (const [top, inner, expectedVersion] of [
+      [{ unit_id: "official_lvl_hc" }, { unit_id: "official_lvl_hc", version: "2" }, "2"],
+      [{ unit_id: "official_lvl_hc" }, { unit_id: "official_lvl_hc" }, "2"],
+      [
+        { unit_id: "official_lvl_hc", version: "1" },
+        { unit_id: "official_lvl_hc", version: "1" },
+        "1",
+      ],
+    ] as const) {
+      const ok = await service.metrics.defineMetric(admin, {
+        based_on: top,
+        aggregate: { ...aggBody, based_on: inner },
+      });
+      assert.ok(ok.ok, JSON.stringify(ok));
+      assert.equal(ok.status, "derived");
+      assert.equal(ok.diff?.base.version, expectedVersion);
+      // P2-5: inherits parent's `lvl` parameter with that version's default!
+      assert.equal(ok.params[0]?.name, "lvl");
+      assert.equal(ok.params[0]?.default, expectedVersion === "1" ? "P5" : "P6");
+    }
+
+    // based_on: null detaches lineage IMMEDIATELY without querying nonexistent or unreadable inner based_on.
+    const detachedMissing = await service.metrics.defineMetric(admin, {
+      based_on: null,
+      aggregate: { ...p5Aggregate, based_on: { unit_id: "does_not_exist" } },
+    });
+    assert.ok(detachedMissing.ok, JSON.stringify(detachedMissing));
+    assert.equal(detachedMissing.status, "draft");
+    assert.equal(detachedMissing.diff, undefined);
+
+    // Unreadable official parent for analystA (certify perf metric): based_on: null still succeeds without error.
+    const secretDraft = await service.metrics.defineMetric(admin, {
+      title: "绩效官方",
+      steps: [
+        HEADCOUNT_UNIT.steps[0],
+        { id: "f", op: "filter", from: "base", where: "perf_rating = 'B'" },
+        { ...HEADCOUNT_UNIT.steps[1], from: "f" },
+      ],
+    });
+    assert.ok(secretDraft.ok);
+    const secretCert = await service.metrics.certifyMetric(admin, {
+      metric_id: secretDraft.metric_id,
+      id: "official_perf_only",
+      version: "1",
+      checks: [
+        { clock, row_where: { org_name: "Org A" }, column: "headcount", expect: 4, decimals: 0 },
+      ],
+    });
+    assert.ok(secretCert.ok);
+    const detachedUnreadable = await service.metrics.defineMetric(analystA, {
+      based_on: null,
+      aggregate: { ...p5Aggregate, based_on: { unit_id: "official_perf_only" } },
+    });
+    assert.ok(detachedUnreadable.ok, JSON.stringify(detachedUnreadable));
+    assert.equal(detachedUnreadable.status, "draft");
+
+    // 2. P2-5: prev.params beats parent.params; explicit params: [] clears; unreadable prev is NOT inherited; zero-diff rejected.
+    const customParent = await service.metrics.defineMetric(admin, {
+      based_on: { unit_id: "official_lvl_hc", version: "1" },
+      title: "自定参数指标",
+      params: [{ name: "custom_lvl", type: "string", title: "自定义职级", default: "P5" }],
+      steps: [
+        HEADCOUNT_UNIT.steps[0],
+        { id: "f", op: "filter", from: "base", where: "job_level = param(custom_lvl)" },
+        {
+          id: "agg",
+          op: "aggregate",
+          from: "f",
+          by: ["group_by"],
+          measures: { cnt: { op: "count_distinct", column: "employee_id", title: "人数" } },
+        },
+      ],
+    });
+    assert.ok(customParent.ok);
+    const revisedByAgg = await service.metrics.defineMetric(admin, {
+      metric_id: customParent.metric_id,
+      aggregate: {
+        title: "前版参数优先",
+        source: "staff",
+        time: "at(clock)",
+        where: "job_level = param(custom_lvl) AND perf_rating = 'B'",
+        measures: { cnt: { op: "count_distinct", column: "employee_id", title: "B绩效人数" } },
+      },
+    });
+    assert.ok(revisedByAgg.ok, JSON.stringify(revisedByAgg));
+    assert.deepEqual(revisedByAgg.params, customParent.params);
+
+    const clearedParams = await service.metrics.defineMetric(admin, {
+      metric_id: customParent.metric_id,
+      title: "清空参数",
+      params: [],
+      steps: filteredHeadcount("clear_f", "job_level = 'P5'", "清空参数").steps,
+    });
+    assert.ok(clearedParams.ok);
+    assert.deepEqual(clearedParams.params, []);
+
+    // Unreadable previous version (after losing perf pack) does NOT inherit its params.
+    const withPerf: Principal = { ...analystA, packIds: [...analystA.packIds, PACK_IDS.perf] };
+    const perfMetric = await service.metrics.defineMetric(withPerf, {
+      title: "带绩效参数指标",
+      params: [{ name: "perf", type: "string", title: "绩效", default: "A" }],
+      steps: [
+        HEADCOUNT_UNIT.steps[0],
+        { id: "f", op: "filter", from: "base", where: "perf_rating = param(perf)" },
+        {
+          id: "agg",
+          op: "aggregate",
+          from: "f",
+          by: ["group_by"],
+          measures: { cnt: { op: "count_distinct", column: "employee_id", title: "人数" } },
+        },
+      ],
+    });
+    assert.ok(perfMetric.ok);
+    const revisedWithoutPerf = await service.metrics.defineMetric(analystA, {
+      metric_id: perfMetric.metric_id,
+      aggregate: p5Aggregate,
+    });
+    assert.ok(revisedWithoutPerf.ok, JSON.stringify(revisedWithoutPerf));
+    assert.deepEqual(revisedWithoutPerf.params, []);
+
+    // Zero-diff derived aggregate is rejected with LIFECYCLE_INVALID.
+    const zeroDiff = await service.metrics.defineMetric(admin, {
+      based_on: { unit_id: "official_lvl_hc", version: "1" },
+      aggregate: {
+        title: "零差异",
+        source: "staff",
+        time: "at(clock)",
+        where: "job_level = param(lvl)",
+        measures: { cnt: { op: "count_distinct", column: "employee_id", title: "人数" } },
+      },
+    });
+    assert.ok(!zeroDiff.ok && zeroDiff.diagnostics[0]?.code === "LIFECYCLE_INVALID");
+
+    // 3. P2-6 & P2-7: strict schema rejects empty/dual-source items; 200/201 title cap matches object & JSON string;
+    //    aggregate supports call-site params in main query & compare_to without altering local unit hash.
+    for (const badItem of [
+      {},
+      { unit_id: HEADCOUNT_UNIT.id, inline: standalone },
+      { unit_id: HEADCOUNT_UNIT.id, aggregate: p5Aggregate },
+      { inline: standalone, aggregate: p5Aggregate },
+      { aggregate: p5Aggregate, version: "1" },
+      { aggregate: p5Aggregate, local: true },
+      { compose: { title: "x", inputs: {}, keep_groups: "a", measures: {} } },
+    ]) {
+      assert.equal(
+        queryTool.inputSchema.safeParse({ clock, metrics: [badItem] }).success,
+        false,
+        JSON.stringify(badItem),
+      );
+    }
+
+    const title200 = "标".repeat(200);
+    const title201 = "标".repeat(201);
+    assert.ok(
+      queryTool.inputSchema.safeParse({
+        clock,
+        metrics: [{ aggregate: { ...p5Aggregate, title: title200 } }],
+      }).success,
+    );
+    assert.equal(
+      queryTool.inputSchema.safeParse({
+        clock,
+        metrics: [{ aggregate: { ...p5Aggregate, title: title201 } }],
+      }).success,
+      false,
+    );
+    const str200 = card(
+      await service.queries.runAlgebraicQuery(admin, {
+        clock,
+        metrics: [{ aggregate: JSON.stringify({ ...p5Aggregate, title: title200 }) }],
+      }),
+    );
+    assert.equal(str200.title, title200);
+    await refusedWith(
+      service.queries.runAlgebraicQuery(admin, {
+        clock,
+        metrics: [{ aggregate: JSON.stringify({ ...p5Aggregate, title: title201 }) }],
+      }),
+      "SYNTAX_ERROR",
+    );
+    await assert.rejects(
+      service.metrics.defineMetric(admin, { aggregate: { ...p5Aggregate, title: title201 } }),
+    );
+    const defStr201 = await service.metrics.defineMetric(admin, {
+      aggregate: JSON.stringify({ ...p5Aggregate, title: title201 }),
+    });
+    assert.ok(!defStr201.ok && defStr201.diagnostics[0]?.code === "SYNTAX_ERROR");
+
+    // Aggregate inheriting parent param `lvl` (default P5 on v1) runs with default, explicit param,
+    // null reset to default, and in compare_to.metrics, while sharing the exact same local_XXXXXXXX id!
+    const derivedAgg = { ...aggBody, based_on: { unit_id: "official_lvl_hc", version: "1" } };
+    const aggDefault = card(
+      await service.queries.runAlgebraicQuery(admin, {
+        clock,
+        metrics: [{ aggregate: derivedAgg }],
+      }),
+    );
+    const aggExplicit = card(
+      await service.queries.runAlgebraicQuery(admin, {
+        clock,
+        metrics: [{ aggregate: derivedAgg, params: { lvl: "P6" } }],
+      }),
+    );
+    const aggReset = card(
+      await service.queries.runAlgebraicQuery(admin, {
+        clock,
+        metrics: [{ aggregate: derivedAgg, params: { lvl: null } }],
+      }),
+    );
+    assert.equal(singleCall(aggDefault).unit_id, singleCall(aggExplicit).unit_id);
+    assert.equal(singleCall(aggDefault).unit_id, singleCall(aggReset).unit_id);
+    assert.equal(singleCall(aggDefault).bound_args.lvl?.value, "P5");
+    assert.equal(singleCall(aggExplicit).bound_args.lvl?.value, "P6");
+    assert.equal(singleCall(aggReset).bound_args.lvl?.value, "P5");
+    // Overall P5 & perf != 'C' = 6 (E01,E02,E06,E07,E09,E12); P6 & perf != 'C' = 3 (E03,E08,E10).
+    assert.equal(aggDefault.rows[0]?.cnt?.value, 6);
+    assert.equal(aggExplicit.rows[0]?.cnt?.value, 3);
+    assert.equal(aggReset.rows[0]?.cnt?.value, 6);
+
+    // Main query + compare_to.metrics both pass call-site params to aggregate shorthand.
+    const aggCompare = card(
+      await service.queries.runAlgebraicQuery(admin, {
+        clock,
+        metrics: [{ aggregate: derivedAgg, params: { lvl: "P5" }, as: "cnt" }],
+        compare_to: {
+          metrics: [{ aggregate: derivedAgg, params: { lvl: "P6" }, as: "cnt" }],
+        },
+      }),
+    );
+    assert.equal(aggCompare.comparison?.kind, "peer");
+    assert.equal(aggCompare.comparison?.deltas[0]?.diff, 3);
+    const refPayload = await service.cards.getCrystalPayload(
+      admin,
+      aggCompare.comparison!.reference_run_id!,
+    );
+    assert.equal(singleCall(refPayload).unit_id, singleCall(aggCompare).unit_id);
+    assert.equal(singleCall(refPayload).bound_args.lvl?.value, "P6");
+
+    // 4. Strict aggregateShapeInput rejects non-ident source/primary_measure and non-object measure values,
+    //    and defineMetric validates inner aggregate title & JSON depth before applying top-level overrides.
+    for (const badAgg of [
+      { ...p5Aggregate, source: "Bad Source" },
+      { ...p5Aggregate, primary_measure: "Bad Measure" },
+      { ...p5Aggregate, measures: { cnt: 1 } },
+    ]) {
+      assert.equal(
+        queryTool.inputSchema.safeParse({ clock, metrics: [{ aggregate: badAgg }] }).success,
+        false,
+        JSON.stringify(badAgg),
+      );
+    }
+
+    // Valid top-level title still rejects 201-char inner title consistently for object & JSON string.
+    await assert.rejects(
+      service.metrics.defineMetric(admin, {
+        title: "合法顶层标题",
+        aggregate: { ...p5Aggregate, title: title201 },
+      }),
+    );
+    const strInner201WithTop = await service.metrics.defineMetric(admin, {
+      title: "合法顶层标题",
+      aggregate: JSON.stringify({ ...p5Aggregate, title: title201 }),
+    });
+    assert.ok(
+      !strInner201WithTop.ok && strInner201WithTop.diagnostics[0]?.code === "SYNTAX_ERROR",
+      JSON.stringify(strInner201WithTop),
+    );
+
+    // Triple-stringified aggregate exceeds single extra JSON encoding and must not resurrect based_on.
+    const aggWithParent = {
+      ...p5Aggregate,
+      based_on: { unit_id: "official_lvl_hc", version: "1" },
+    };
+    const tripleNull = await service.metrics.defineMetric(admin, {
+      based_on: null,
+      aggregate: JSON.stringify(JSON.stringify(JSON.stringify(aggWithParent))),
+    });
+    assert.ok(
+      !tripleNull.ok && tripleNull.diagnostics[0]?.code === "SYNTAX_ERROR",
+      JSON.stringify(tripleNull),
+    );
+    const doubleNull = await service.metrics.defineMetric(admin, {
+      based_on: null,
+      aggregate: JSON.stringify(JSON.stringify(aggWithParent)),
+    });
+    assert.ok(doubleNull.ok, JSON.stringify(doubleNull));
+    assert.equal(doubleNull.status, "draft");
+    assert.equal(doubleNull.diff, undefined);
+    const doubleMismatch = await service.metrics.defineMetric(admin, {
+      based_on: { unit_id: "official_lvl_hc" },
+      aggregate: JSON.stringify(JSON.stringify(aggWithParent)),
+    });
+    assert.ok(
+      !doubleMismatch.ok && doubleMismatch.diagnostics[0]?.code === "PARAM_INVALID",
+      JSON.stringify(doubleMismatch),
+    );
+  }));
+
+test("archived dependency closure blocks local-run replays, new view saves and stale save proposals while preserving existing saved views", () =>
+  withKernel(async ({ service }) => {
+    const personal = await service.metrics.defineMetric(admin, {
+      title: "可归档个人基数",
+      aggregate: {
+        title: "可归档个人基数",
+        source: "staff",
+        time: "at(clock)",
+        where: "job_level = 'P5'",
+        measures: { cnt: { op: "count_distinct", column: "employee_id", title: "人数" } },
+      },
+    });
+    assert.ok(personal.ok, JSON.stringify(personal));
+
+    // Direct run before archiving.
+    const directRun = card(
+      await service.queries.runAlgebraicQuery(admin, {
+        clock,
+        metrics: [personal.metric_id],
+      }),
+    );
+
+    // Inline local metric wrapping `call personal`, run without saving a view AND saved as a view.
+    const inlineWrap = {
+      title: "个人基数加一",
+      steps: [
+        { id: "a", op: "call", unit_id: personal.metric_id, group_by: "group_by" },
+        {
+          id: "out",
+          op: "select",
+          from: "a",
+          cols: ["group_by", { as: "plus_one", expr: "cnt + 1", title: "人数加一" }],
+        },
+      ],
+    };
+    const localRun = card(
+      await service.queries.runAlgebraicQuery(admin, {
+        clock,
+        metrics: [{ inline: inlineWrap }],
+      }),
+    );
+    const localUnitId = singleCall(localRun).unit_id;
+    const savedLocalView = await service.views.saveArtifact(admin, { run_id: localRun.run_id });
+
+    // Plan a second save proposal while `personal` is still live (TOCTOU guard test).
+    const plannedSave = await service.views
+      .saving(admin, { run_id: localRun.run_id, title: "提案待确认视图" })
+      .plan({});
+
+    await service.metrics.archivePersonalMetric(admin, personal.metric_id);
+
+    // 1. Archiving the transitive dependency invalidates the in-flight save proposal with 409 CONFLICT.
+    await assert.rejects(
+      store(plannedSave, service.work),
+      (err: unknown) => (err as { status?: number }).status === 409,
+    );
+
+    // 2. Saving a brand-new view from either the direct run or the local-metric run is refused.
+    await assert.rejects(
+      service.views.saveArtifact(admin, { run_id: directRun.run_id }),
+      (err: unknown) => /已归档/.test(JSON.stringify(err)),
+    );
+    await assert.rejects(
+      service.views.saveArtifact(admin, { run_id: localRun.run_id }),
+      (err: unknown) => /已归档/.test(JSON.stringify(err)),
+    );
+
+    // 3. Re-querying or rerunning the unsaved local run (or aliasing its local metric in compare_to) fails.
+    for (const refused of [
+      await service.queries.runAlgebraicQuery(admin, {
+        from: localRun.run_id,
+        clock: "2026-11",
+      }),
+      await service.queries.rerunCard(admin, {
+        run_id: localRun.run_id,
+        clock: "2026-11",
+      }),
+      await service.queries.runAlgebraicQuery(admin, {
+        from: localRun.run_id,
+        metrics: [
+          {
+            aggregate: {
+              title: "在职人数",
+              source: "staff",
+              time: "at(clock)",
+              measures: { n: { op: "count_distinct", column: "employee_id", title: "人数" } },
+            },
+          },
+        ],
+        compare_to: {
+          metrics: [{ unit_id: localUnitId, local: true, as: "alt_local" }],
+        },
+      }),
+    ]) {
+      assert.ok(!refused.ok, JSON.stringify(refused));
+      assert.match(refused.diagnostics[0]!.message, /已归档/);
+    }
+
+    // 4. Existing stored cards remain readable, and existing saved views containing the local metric still replay,
+    //    while adding a new alias for that local metric on compare_to is rejected.
+    assert.equal(
+      (await service.cards.getCrystalPayload(admin, directRun.run_id)).run_id,
+      directRun.run_id,
+    );
+    assert.equal(
+      (await service.cards.getCrystalPayload(admin, localRun.run_id)).run_id,
+      localRun.run_id,
+    );
+    for (const replayClock of [undefined, "2026-11"]) {
+      const viaArtifact = await service.queries.runArtifactCard(admin, {
+        artifact_id: savedLocalView.id,
+        clock: replayClock,
+      });
+      assert.ok(viaArtifact.ok, JSON.stringify(viaArtifact));
+      const viaQuery = await service.queries.runAlgebraicQuery(admin, {
+        from: savedLocalView.id,
+        clock: replayClock,
+      });
+      assert.ok(viaQuery.ok, JSON.stringify(viaQuery));
+    }
+    const savedPeerAlias = await service.queries.runAlgebraicQuery(admin, {
+      from: savedLocalView.id,
+      compare_to: {
+        metrics: [{ unit_id: localUnitId, local: true, as: "alt_saved_local" }],
+      },
+    });
+    assert.ok(!savedPeerAlias.ok, JSON.stringify(savedPeerAlias));
+    assert.match(savedPeerAlias.diagnostics[0]!.message, /已归档/);
+  }));
+
+const callPersonal = (unit_id: string) => ({
+  title: "引用个人基数",
+  steps: [{ id: "base", op: "call", unit_id, group_by: "group_by" }],
+});
+
+async function savePrivateMetric(service: KernelService, unit_id: string) {
+  const { run_id } = card(
+    await service.queries.runAlgebraicQuery(admin, { clock, metrics: [unit_id] }),
+  );
+  return service.views.saveArtifact(admin, { run_id });
+}
+
+test("logic upgrades exclude revisions that introduce archived calls, even after preview", () =>
+  withKernel(async ({ service, db }) => {
+    const leaf = await service.metrics.defineMetric(admin, { aggregate: p5Aggregate });
+    assert.ok(leaf.ok);
+    const middle = await service.metrics.defineMetric(admin, callPersonal(leaf.metric_id));
+    assert.ok(middle.ok);
+    const previews = [];
+    for (const dependency of [leaf, middle]) {
+      const first = await service.metrics.defineMetric(admin, { aggregate: p5Aggregate });
+      assert.ok(first.ok);
+      const saved = await savePrivateMetric(service, first.metric_id);
+      const next = await service.metrics.defineMetric(admin, {
+        metric_id: first.metric_id,
+        ...callPersonal(dependency.metric_id),
+      });
+      assert.ok(next.ok && next.version === "2");
+      const artifact = service.views.requireOwnedArtifact(admin, saved.id);
+      const preview = await service.queries.runUpgraded(admin, artifact, "logic", {});
+      assert.equal(singleCall(preview.payload).version, "2");
+      const original = card(
+        await service.queries.runArtifactCard(admin, { artifact_id: saved.id }),
+      );
+      assert.equal(singleCall(original).version, "1");
+      previews.push({ saved, preview, original });
+    }
+
+    await service.metrics.archivePersonalMetric(admin, leaf.metric_id);
+    for (const { saved, preview, original } of previews) {
+      assert.throws(
+        () => service.views.upgradeArtifact(admin, preview),
+        (error) => error instanceof KernelRequestError && error.code === "CONFLICT",
+      );
+      await assert.rejects(
+        service.attributions.explain(admin, {
+          run_id: preview.payload.run_id,
+          dimensions: ["org_name"],
+        }),
+        /已归档/,
+      );
+      const artifact_id = saved.id;
+      for (const options of [{}, { pin_mode: "latest" }, { logic_override: "latest" }]) {
+        const replay = card(
+          await service.queries.runArtifactCard(admin, { artifact_id, ...options }),
+        );
+        assert.equal(singleCall(replay).version, "1");
+        assert.deepEqual(replay.rows, original.rows);
+      }
+      const { drift } = await service.views.getArtifact(admin, artifact_id);
+      assert.ok(!("status" in drift) && drift.logic.status === "current");
+      const before = rowsOf(db, "SELECT id FROM kernel_run ORDER BY id");
+      await assert.rejects(
+        service.queries.upgradeArtifact(admin, artifact_id, "logic"),
+        (error) =>
+          error instanceof KernelRequestError &&
+          /已归档/.test(error.diagnostics?.[0]?.message ?? ""),
+      );
+      assert.deepEqual(rowsOf(db, "SELECT id FROM kernel_run ORDER BY id"), before);
+      assert.deepEqual(service.views.requireOwnedArtifact(admin, artifact_id), preview.artifact);
+    }
+  }));
+
+test("a revision that drops an archived dependency can replace the original pin", () =>
+  withKernel(async ({ service }) => {
+    const leaf = await service.metrics.defineMetric(admin, { aggregate: p5Aggregate });
+    assert.ok(leaf.ok);
+    const first = await service.metrics.defineMetric(admin, callPersonal(leaf.metric_id));
+    assert.ok(first.ok);
+    const saved = await savePrivateMetric(service, first.metric_id);
+    const next = await service.metrics.defineMetric(admin, {
+      metric_id: first.metric_id,
+      aggregate: p5Aggregate,
+    });
+    assert.ok(next.ok && next.version === "2");
+    await service.metrics.archivePersonalMetric(admin, leaf.metric_id);
+    const replay = card(await service.queries.runArtifactCard(admin, { artifact_id: saved.id }));
+    assert.equal(singleCall(replay).version, "1");
+    const { drift } = await service.views.getArtifact(admin, saved.id);
+    assert.ok(!("status" in drift) && drift.logic.status === "drifted");
+    await service.queries.upgradeArtifact(admin, saved.id, "logic");
+    const upgraded = await service.views.getArtifact(admin, saved.id);
+    assert.equal(upgraded.logic_pin.metrics[0]?.version, "2");
+    assert.equal(upgraded.view_spec.metrics[0]?.version, "2");
+  }));
+
+test("attribution checks the original slots before computing groups and preserves historical cards", () =>
+  withKernel(async ({ service, db }) => {
+    const leaf = await service.metrics.defineMetric(admin, { aggregate: p5Aggregate });
+    assert.ok(leaf.ok);
+    const direct = card(
+      await service.queries.runAlgebraicQuery(admin, {
+        clock,
+        metrics: [leaf.metric_id],
+      }),
+    );
+    const inline = callPersonal(leaf.metric_id);
+    const local = card(await askInline(service, inline));
+    const explain = (run_id: string) =>
+      service.attributions.explain(admin, {
+        run_id,
+        dimensions: ["org_name"],
+      });
+    const prior = await explain(direct.run_id);
+    assert.equal(prior.dimensions[0]?.status, "explained");
+    const aliased = card(
+      await service.queries.runAlgebraicQuery(admin, {
+        clock,
+        metrics: [{ inline, as: "p5_total" }],
+      }),
+    );
+    const saved = await service.views.saveArtifact(admin, { run_id: aliased.run_id });
+    const comparison = card(
+      await service.queries.runAlgebraicQuery(admin, {
+        from: saved.id,
+        clock: "2026-11",
+        compare_to: local.run_id,
+      }),
+    );
+    assert.ok(comparison.comparison?.comparable, comparison.comparison?.note);
+    const boards = new KernelBoardService({ kernel: service, db });
+    const board = await manageBoard(service, admin, boards, {
+      action: "create",
+      title: "个人基数看板",
+      tiles: [{ view_id: saved.id }],
+    });
+
+    await service.metrics.archivePersonalMetric(admin, leaf.metric_id);
+    const runs = () => rowsOf(db, "SELECT id FROM kernel_run ORDER BY id");
+    const before = runs();
+    for (const { run_id } of [direct, local, comparison]) {
+      await assert.rejects(explain(run_id), /已归档/);
+      assert.equal((await service.cards.getCrystalPayload(admin, run_id)).run_id, run_id);
+    }
+    await assert.rejects(explain(prior.run_id), /已归档/);
+    assert.deepEqual(
+      (await service.attributions.explain(admin, { run_id: prior.run_id })).dimensions,
+      prior.dimensions,
+    );
+    assert.deepEqual(runs(), before);
+
+    const replay = card(await service.queries.runArtifactCard(admin, { artifact_id: saved.id }));
+    const tile = await boards.runTile(admin, { board_id: board.id, tile_id: board.tiles[0]!.id });
+    assert.deepEqual(tile.payload?.rows, aliased.rows);
+    assert.equal((await explain(replay.run_id)).dimensions[0]?.status, "explained");
   }));

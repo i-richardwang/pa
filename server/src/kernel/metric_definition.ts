@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import {
   type AnalysisUnit,
-  BasedOnSchema,
+  type BasedOnSchema,
   checkDefinition,
   compileAggregateShorthand,
   compileMetricRevision,
@@ -14,6 +14,7 @@ import {
   KernelError,
   LOCAL_UNIT_ID_PREFIX,
   logicDigest,
+  parseAggregateShorthand,
   pinUnitCalls,
   type RevisionEnvironment,
   unwrapJsonInput,
@@ -29,9 +30,9 @@ import {
 } from "./discovery.ts";
 import { aggregateMetricInput, inlineMetricInput } from "./inputs.ts";
 import { parentOf } from "./metric_reading.ts";
-import type { RequestContext } from "./request_context.ts";
+import { type RequestContext, transitiveCallRefs } from "./request_context.ts";
 import { FIRST_VERSION } from "./unit_repository.ts";
-import { WHOLE_GRANT } from "./viewer_adapter.ts";
+import { checkStanding, WHOLE_GRANT } from "./viewer_adapter.ts";
 
 /** Fixed version string for run-local metric definitions. */
 export const LOCAL_VERSION = "local";
@@ -133,21 +134,63 @@ export function parseDefineInput(raw: unknown): DefineInput {
   return defineInput.parse(unwrapJsonInput(raw, "input"));
 }
 
-function revisionEnv(
-  ctx: RequestContext,
-  lineage: { prev?: ReadableUnit; parent?: ReadableUnit },
-): RevisionEnvironment {
-  return {
-    ...lineage,
-    registry: ctx.registry,
-    catalog: ctx.pkg.catalog,
-    policy: ctx.policy,
-    viewer: ctx.analysisFor(WHOLE_GRANT),
-    manifest: ctx.pkg.manifest,
-  };
+type BasedOnRef = z.output<typeof BasedOnSchema>;
+
+function resolveOfficialParent(ctx: RequestContext, ref: BasedOnRef): ReadableUnit {
+  const parent = requireMetric(ctx, ref.unit_id, ref.version);
+  if (parent.status !== "certified")
+    throw new KernelError([
+      diagnostic("REFERENCE_UNKNOWN", "", "未找到可用的官方指标", "用 catalog 查看官方指标"),
+    ]);
+  return parent;
 }
 
-function validateCalls(ctx: RequestContext, unit: AnalysisUnit) {
+/** Single parent-lineage resolver shared by steps, inline, aggregate and extraction authoring. */
+function resolveParent(
+  ctx: RequestContext,
+  {
+    top,
+    inner,
+    extracted,
+    prev,
+  }: {
+    top?: BasedOnRef | null;
+    inner?: BasedOnRef;
+    extracted?: AnalysisUnit;
+    prev?: ReadableUnit;
+  },
+): ReadableUnit | undefined {
+  if (top === null) return undefined;
+  const outerParent = top && resolveOfficialParent(ctx, top);
+  const innerParent = inner && resolveOfficialParent(ctx, inner);
+  if (outerParent && innerParent) {
+    if (outerParent.id !== innerParent.id || outerParent.version !== innerParent.version) {
+      throw new KernelError([
+        diagnostic(
+          "PARAM_INVALID",
+          "",
+          "顶层 based_on 与 aggregate.based_on 不一致",
+          "请只在一处声明 based_on，或确保两者指向同一官方指标的同一版本",
+        ),
+      ]);
+    }
+    return outerParent;
+  }
+  if (outerParent ?? innerParent) return outerParent ?? innerParent;
+  return (
+    (extracted && parentOf(ctx, extracted)) ??
+    (prev?.status === "derived" ? parentOf(ctx, prev) : undefined)
+  );
+}
+
+/**
+ * Gates every `call` node on the pinned IR before `checkDefinition` / `linkCalls` runs, so
+ * unauthorized callees fail closed with neutral diagnostics without leaking callee metadata.
+ */
+function admitCallRefs(ctx: RequestContext, unit: AnalysisUnit) {
+  const viewer = ctx.analysisFor(WHOLE_GRANT);
+  const checkedDirect = new Set<string>();
+  const checkedTransitive = new Set<string>();
   for (const node of unit.nodes) {
     if (node.op !== "call") continue;
     if (isLocalUnitId(node.unit_id))
@@ -160,7 +203,82 @@ function validateCalls(ctx: RequestContext, unit: AnalysisUnit) {
         ),
       ]);
     rejectArchivedMetric(ctx, node.unit_id);
+    const directKey = `${node.unit_id}@${node.version ?? ""}`;
+    if (checkedDirect.has(directKey)) continue;
+    checkedDirect.add(directKey);
+    const callee = ctx.registry.resolve(node.unit_id, node.version);
+    if (!callee) {
+      const version = node.version ? ` v${node.version}` : "";
+      throw new KernelError([
+        diagnostic(
+          "REFERENCE_UNKNOWN",
+          node.id,
+          `找不到被调用指标「${node.unit_id}${version}」`,
+          "请用 catalog 核对可见指标与版本",
+        ),
+      ]);
+    }
+    const standing = checkStanding(
+      callee,
+      ctx.registry,
+      ctx.pkg.catalog,
+      ctx.policy,
+      ctx.pkg.manifest,
+      viewer,
+    );
+    if (!standing.ok) {
+      const unauthorized = standing.diagnostics.some(
+        (d) => d.code === "ACCESS_UNAUTHORIZED" || d.code === "PII_UNAUTHORIZED",
+      );
+      throw new KernelError([
+        unauthorized
+          ? diagnostic(
+              "ACCESS_UNAUTHORIZED",
+              node.id,
+              `当前查看者无权调用指标「${node.unit_id}」`,
+              "请停止该受限部分查询并提示用户核对权限",
+              "stop_and_explain",
+            )
+          : diagnostic(
+              "REFERENCE_UNKNOWN",
+              node.id,
+              `找不到被调用指标「${node.unit_id}」`,
+              "请用 catalog 核对可见指标与版本",
+            ),
+      ]);
+    }
+    // Transitive call dependencies must also remain live (no archived or local_ targets).
+    for (const dep of transitiveCallRefs(ctx.registry, callee)) {
+      const key = `${dep.unit_id}@${dep.version ?? ""}`;
+      if (checkedTransitive.has(key)) continue;
+      checkedTransitive.add(key);
+      if (isLocalUnitId(dep.unit_id))
+        throw new KernelError([
+          diagnostic(
+            "LIFECYCLE_INVALID",
+            node.id,
+            `被调用指标「${node.unit_id}」依赖了临时局部指标「${dep.unit_id}」`,
+            "请先登记相关指标或改用已发布的官方指标",
+          ),
+        ]);
+      rejectArchivedMetric(ctx, dep.unit_id);
+    }
   }
+}
+
+function revisionEnv(
+  ctx: RequestContext,
+  lineage: { prev?: ReadableUnit; parent?: ReadableUnit },
+): RevisionEnvironment {
+  return {
+    ...lineage,
+    registry: ctx.registry,
+    catalog: ctx.pkg.catalog,
+    policy: ctx.policy,
+    viewer: ctx.analysisFor(WHOLE_GRANT),
+    manifest: ctx.pkg.manifest,
+    admitCallRefs: (unit) => admitCallRefs(ctx, unit),
+  };
 }
 
 /**
@@ -173,7 +291,6 @@ function compileFor(
   lineage: { prev?: ReadableUnit; parent?: ReadableUnit },
 ) {
   const compiled = compileMetricRevision(input, revisionEnv(ctx, lineage));
-  validateCalls(ctx, compiled.unit);
   return { ...admitMetric(ctx, compiled.unit), columns: compiled.columns };
 }
 
@@ -192,29 +309,19 @@ export function compileInlineMetric(
   ctx: RequestContext,
   { based_on, ...inline }: z.output<typeof inlineMetricInput>,
 ): AnalysisUnit {
-  const parent = based_on && requireMetric(ctx, based_on.unit_id, based_on.version);
+  const parent = resolveParent(ctx, { top: based_on });
   const { unit } = compileFor(ctx, { ...inline, id: UNNAMED, version: LOCAL_VERSION }, { parent });
   return localUnit(unit);
 }
 
-/** Extracts an authorized `parent` from a raw aggregate shorthand's `based_on` if present. */
-function aggregateParent(ctx: RequestContext, raw: unknown): ReadableUnit | undefined {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw) || !("based_on" in raw)) return;
-  const based = (raw as { based_on?: unknown }).based_on;
-  if (based === undefined) return;
-  const parsed = BasedOnSchema.safeParse(based);
-  return parsed.success ? requireMetric(ctx, parsed.data.unit_id, parsed.data.version) : undefined;
-}
-
 /** Compiles a single-source aggregate shorthand into a run-local `AnalysisUnit`. */
 export function compileAggregateMetric(ctx: RequestContext, aggregate: unknown): AnalysisUnit {
-  const raw = unwrapJsonInput(aggregate, "aggregate");
-  const parent = aggregateParent(ctx, raw);
+  const { based_on: inner, ...body } = parseAggregateShorthand(aggregate);
+  const parent = resolveParent(ctx, { inner });
   const compiled = compileAggregateShorthand(
-    { id: UNNAMED, version: LOCAL_VERSION, aggregate: raw },
+    { id: UNNAMED, version: LOCAL_VERSION, aggregate: body },
     revisionEnv(ctx, { parent }),
   );
-  validateCalls(ctx, compiled.unit);
   return localUnit(admitMetric(ctx, compiled.unit).unit);
 }
 
@@ -256,7 +363,7 @@ function compileExtracted(
     },
     ctx.registry,
   );
-  validateCalls(ctx, written);
+  admitCallRefs(ctx, written);
   const context = {
     catalog: ctx.pkg.catalog,
     policy: ctx.policy,
@@ -312,59 +419,33 @@ export function compileMetric(
           "请提供有效的 run_id 或 view_id",
         ),
       ]);
-    let parent: ReadableUnit | undefined;
-    if (based_on) parent = requireMetric(ctx, based_on.unit_id, based_on.version);
-    else if (based_on === undefined)
-      parent =
-        parentOf(ctx, extracted) ?? (prev?.status === "derived" ? parentOf(ctx, prev) : undefined);
+    const parent = resolveParent(ctx, { top: based_on, extracted, prev });
     const compiled = compileExtracted(ctx, extracted, { ...meta, id, version }, { prev, parent });
     return { ...compiled, metric_id, revised: !!revision, prev, parent };
   }
 
   if (aggregate !== undefined) {
-    const rawAgg = unwrapJsonInput(aggregate, "aggregate");
-    const aggParent = aggregateParent(ctx, rawAgg);
-    let parent: ReadableUnit | undefined;
-    if (based_on) {
-      if (
-        aggParent &&
-        (aggParent.id !== based_on.unit_id ||
-          (based_on.version !== undefined && aggParent.version !== based_on.version))
-      ) {
-        throw new KernelError([
-          diagnostic(
-            "PARAM_INVALID",
-            "",
-            "顶层 based_on 与 aggregate.based_on 不一致",
-            "请只在一处声明 based_on",
-          ),
-        ]);
-      }
-      parent = requireMetric(ctx, based_on.unit_id, based_on.version);
-    } else if (based_on === undefined) {
-      parent = aggParent ?? (prev?.status === "derived" ? parentOf(ctx, prev) : undefined);
-    }
-    const overridden =
-      rawAgg && typeof rawAgg === "object" && !Array.isArray(rawAgg)
-        ? {
-            ...(rawAgg as Record<string, unknown>),
-            ...(meta.title !== undefined && { title: meta.title }),
-            ...(meta.primary_measure !== undefined && { primary_measure: meta.primary_measure }),
-            ...(based_on === null && { based_on: undefined }),
-          }
-        : rawAgg;
+    const { based_on: inner, ...body } = parseAggregateShorthand(aggregate);
+    const parent = resolveParent(ctx, { top: based_on, inner, prev });
     const compiled = compileAggregateShorthand(
-      { id, version, domain: meta.domain, description: meta.description, aggregate: overridden },
+      {
+        id,
+        version,
+        domain: meta.domain,
+        description: meta.description,
+        aggregate: {
+          ...body,
+          ...(meta.title !== undefined && { title: meta.title }),
+          ...(meta.primary_measure !== undefined && { primary_measure: meta.primary_measure }),
+        },
+      },
       revisionEnv(ctx, { prev, parent }),
     );
-    validateCalls(ctx, compiled.unit);
     const admitted = admitMetric(ctx, compiled.unit);
     return { ...admitted, columns: compiled.columns, metric_id, revised: !!revision, prev, parent };
   }
 
-  let parent: ReadableUnit | undefined;
-  if (based_on) parent = requireMetric(ctx, based_on.unit_id, based_on.version);
-  else if (based_on === undefined && prev?.status === "derived") parent = parentOf(ctx, prev);
+  const parent = resolveParent(ctx, { top: based_on, prev });
   const compiled = compileFor(
     ctx,
     {

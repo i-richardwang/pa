@@ -51,6 +51,18 @@ export interface LinkedNode {
   callee?: CalledUnit;
 }
 
+/** Picks `${base}__` when free, or bumps `${base}_2__`, ... so call expansion never collides. */
+function pickCallPrefix(
+  base: string,
+  nodes: readonly GraphNode[],
+  used: ReadonlySet<string>,
+): string {
+  for (let i = 1; ; i++) {
+    const prefix = i === 1 ? `${base}__` : `${base}_${i}__`;
+    if (nodes.every((n) => !used.has(`${prefix}${n.id}`))) return prefix;
+  }
+}
+
 /** Inlines every `call` in dependency order, or with `opened` only those of these linked ids. */
 export function linkCalls(
   unit: AnalysisUnit,
@@ -63,6 +75,7 @@ export function linkCalls(
   } = {},
 ): LinkedNode[] | undefined {
   const { editable, opened, fixedOf = groupingOf(registry) } = options;
+  const used = new Set(unit.nodes.map((n) => n.id));
   return link(unit, [unit.id], new Map());
 
   function link(
@@ -120,8 +133,10 @@ export function linkCalls(
         continue;
       }
       const bound = { ...node, group_by: groups };
-      const outputId = `${node.id}__${callee.output}`;
-      const inst = instantiateCall(bound, callee, outputId);
+      const prefix = pickCallPrefix(node.id, callee.nodes, used);
+      for (const n of callee.nodes) used.add(`${prefix}${n.id}`);
+      const outputId = `${prefix}${callee.output}`;
+      const inst = instantiateCall(bound, callee, outputId, prefix);
       diags.push(...inst.diagnostics);
       if (inst.diagnostics.length) return undefined;
       const { id: unit_id, version, title, description, status, params } = callee;

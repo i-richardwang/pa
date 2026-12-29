@@ -23,20 +23,15 @@ steps:
     on:
       - group_by
     org_attribution: left
-  - id: result
-    op: derive
+  - id: clean
+    op: select
     from: aligned
     cols:
-      net_change:
+      - group_by
+      - as: net_change
         expr: coalesce(hire_count, 0) - coalesce(leaver_count, 0)
         title: 当月净增人数
         quantity: flow
-  - id: clean
-    op: select
-    from: result
-    cols:
-      - group_by
-      - net_change
 output: clean
 assertions:
   - id: product_tech_net_change_2026_11
