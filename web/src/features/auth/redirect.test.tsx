@@ -90,13 +90,22 @@ test("SSR 安全：无 window 环境下渲染 LoginPage 与 ConsentPage 不抛�
 
   const loginHtml = renderToStaticMarkup(
     <QueryClientProvider client={queryClient}>
-      <LoginPage redirect="/explore?unit=active_headcount" />
+      <LoginPage authMode="password" redirect="/explore?unit=active_headcount" />
     </QueryClientProvider>,
   );
   expect(loginHtml).toContain("人员分析");
   expect(loginHtml).toContain("邮箱");
   expect(loginHtml).toContain("密码");
   expect(loginHtml).toContain("登录");
+
+  const otpHtml = renderToStaticMarkup(
+    <QueryClientProvider client={queryClient}>
+      <LoginPage authMode="email_otp" />
+    </QueryClientProvider>,
+  );
+  expect(otpHtml).toContain("工作邮箱");
+  expect(otpHtml).toContain("发送验证码");
+  expect(otpHtml).not.toContain("密码");
 
   const consentHtml = renderToStaticMarkup(
     <QueryClientProvider client={queryClient}>

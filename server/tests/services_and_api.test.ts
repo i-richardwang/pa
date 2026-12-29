@@ -65,6 +65,10 @@ test("user administration validates grants and packIds against live kernel gover
     const accounts = await openAuth(config);
     try {
       const { users } = createPlatformServices(db, service.catalog.governance(), accounts);
+      await assert.rejects(
+        users.create(localAdmin, { name: "No password", email: "first@example.com" }),
+        /初始密码/,
+      );
       const password = randomBytes(18).toString("base64url");
       const created = await users.create(localAdmin, {
         name: "Analyst",
@@ -249,6 +253,129 @@ test("user administration validates grants and packIds against live kernel gover
     }
   }));
 
+test("email members use no password; correcting an address keeps grants, never credentials or a new owner", () =>
+  withKernel(async ({ db, service, dir }) => {
+    const accounts = await openAuth(
+      readConfig({
+        PA_AUTH_MODE: "email_otp",
+        PA_AUTH_EMAIL_ALLOWED_DOMAINS: "example.com",
+        PA_SMTP_HOST: "smtp.example.com",
+        PA_SMTP_FROM: "pa@example.com",
+        PA_AUTH_SECRET: randomBytes(32).toString("hex"),
+        PA_SERVER_DATA_DIR: dir,
+      }),
+    );
+    try {
+      const authDb = accounts.db;
+      const revoked: string[] = [];
+      const { users, keys } = createPlatformServices(
+        db,
+        service.catalog.governance(),
+        accounts,
+        service.audit,
+        {
+          revokeUser: (id) => revoked.push(id),
+        },
+      );
+      const input = {
+        name: "Analyst",
+        email: " Analyst@example.com ",
+        packIds: [PACK_IDS.standard],
+      };
+      const password = randomBytes(18).toString("base64url");
+      await assert.rejects(users.create(localAdmin, { ...input, password }), /无需设置密码/);
+      await assert.rejects(
+        users.create(localAdmin, { ...input, email: "user@sub.example.com" }),
+        PlatformError,
+      );
+      const original = await users.create(localAdmin, input);
+      const { id, email } = original;
+      assert.equal(email, "analyst@example.com");
+      await assert.rejects(users.resetPassword(localAdmin, id, password), /不支持重置密码/);
+      assert.equal(authDb.prepare("SELECT id FROM account WHERE userId=?").all(id).length, 0);
+
+      const { internalAdapter } = await accounts.auth.$context;
+      const principal = { ...analystA, userId: id, email };
+      const issue = async () => {
+        await internalAdapter.createSession(id);
+        await keys.create(principal, { name: "Sample" });
+        authDb
+          .prepare(
+            "INSERT INTO oauthConsent (id, clientId, userId, scopes, createdAt, updatedAt) VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
+          )
+          .run("consent", "app", id, "[]");
+      };
+      const assertRevoked = async () => {
+        assert.equal((await keys.list(principal)).length, 0);
+        assert.equal(authDb.prepare("SELECT id FROM session WHERE userId=?").all(id).length, 0);
+        assert.equal(
+          authDb.prepare("SELECT id FROM oauthConsent WHERE userId=?").all(id).length,
+          0,
+        );
+      };
+      authDb
+        .prepare("INSERT INTO oauthClient (id, clientId, redirectUris) VALUES (?, ?, ?)")
+        .run("app", "app", "[]");
+      await issue();
+      await assert.rejects(users.revokeCredentials(analystA, id), ForbiddenError);
+      await users.revokeCredentials(localAdmin, id);
+      await assertRevoked();
+      assert.deepEqual((await users.list(localAdmin)).users, [original]);
+
+      await internalAdapter.updateUser(id, { emailVerified: true });
+      await issue();
+      const next = "renamed@example.com";
+      await assert.rejects(users.correctEmail(analystA, id, email, next), ForbiddenError);
+      await assert.rejects(
+        users.correctEmail(localAdmin, id, "unknown@example.com", next),
+        ConflictError,
+      );
+      await assert.rejects(
+        users.correctEmail(localAdmin, id, email, "new@external.test"),
+        PlatformError,
+      );
+      assert.equal((await keys.list(principal)).length, 1);
+      authDb.exec(
+        "CREATE TEMP TRIGGER stop_correction BEFORE UPDATE OF email ON user BEGIN SELECT RAISE(ABORT,'interrupted'); END",
+      );
+      await assert.rejects(users.correctEmail(localAdmin, id, email, next), /interrupted/);
+      authDb.exec("DROP TRIGGER stop_correction");
+      assert.equal((await keys.list(principal)).length, 1);
+      assert.deepEqual((await users.list(localAdmin)).users, [original]);
+      assert.deepEqual(revoked, [id]);
+      await users.correctEmail(localAdmin, id, email, next);
+      await assertRevoked();
+      assert.equal((await internalAdapter.findUserById(id))?.emailVerified, false);
+      assert.equal(await internalAdapter.findUserByEmail(email), null);
+      assert.deepEqual((await users.list(localAdmin)).users, [{ ...original, email: next }]);
+      assert.deepEqual(revoked, [id, id]);
+
+      const other = await users.create(localAdmin, input);
+      assert.notEqual(other.id, id);
+      await assert.rejects(users.correctEmail(localAdmin, id, next, other.email), ConflictError);
+      await users.setBanned(localAdmin, id, true);
+      const result = await users.correctEmail(localAdmin, id, next, "second@example.com");
+      assert.equal(result.banned, true);
+      assert.ok((await users.list(localAdmin)).users.find((u) => u.id === id)?.banned);
+      const trail = db
+        .prepare("SELECT * FROM kernel_audit_log WHERE target_id=? AND outcome='ok' ORDER BY id")
+        .all(id) as { action: string }[];
+      assert.deepEqual(
+        trail.map((r) => r.action),
+        [
+          "user_create",
+          "user_credentials_revoke",
+          "user_email_correct",
+          "user_ban",
+          "user_email_correct",
+        ],
+      );
+      assert.ok(!JSON.stringify(trail).includes("@example.com"));
+    } finally {
+      accounts.db.close();
+    }
+  }));
+
 test("account and key changes leave audit rows, refused ones included, and never a secret", () =>
   withKernel(async ({ db, service, dir }) => {
     const accounts = await openAuth(
@@ -278,7 +405,12 @@ test("account and key changes leave audit rows, refused ones included, and never
       await users.setBanned(localAdmin, id, true, "Left", web());
       await users.setBanned(localAdmin, id, false, undefined, web());
       const member: Principal = { ...analystA, userId: id };
-      const key = await keys.create(member, { name: "CLI" }, web());
+      const signIn = await accounts.auth.api.signInEmail({
+        body: { email: input.email, password: replacement },
+        returnHeaders: true,
+      });
+      const headers = new Headers({ cookie: signIn.headers.getSetCookie()[0]!.split(";")[0]! });
+      const key = await keys.create(member, { name: "CLI" }, { envelope: web(), headers });
       await keys.revoke(member, key.id, web());
 
       await assert.rejects(users.create(localAdmin, input, web()), ConflictError);

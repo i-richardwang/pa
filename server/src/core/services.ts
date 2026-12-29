@@ -20,7 +20,7 @@ export function createPlatformServices(
   return {
     users: createUserService(db, governance, accounts, audit, tickets),
     accessPacks: createAccessPackService(db, governance, audit),
-    keys: createKeyService(accounts?.auth, audit),
+    keys: createKeyService(accounts, audit),
     terms: createTermsService(db, governance),
   };
 }

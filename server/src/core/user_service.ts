@@ -12,6 +12,7 @@ import {
   CreateUserInputSchema,
   UpdateUserAuthorizationInputSchema,
   type UserAuthorizationResult,
+  UserPasswordSchema,
 } from "../protocol/accounts.ts";
 import { findPacksByIds, packsForUsers } from "../storage/access_packs.ts";
 import { type SqliteDatabase, transaction } from "../storage/sqlite.ts";
@@ -34,10 +35,10 @@ export function createUserService(
 ) {
   function accounts() {
     if (!accountStore) throw new ValidationError("当前未启用账号认证模式，无法管理用户账号");
-    return accountStore.auth;
+    return accountStore;
   }
   async function findUser(id: string) {
-    const u = await (await accounts().$context).internalAdapter.findUserById(id);
+    const u = await (await accounts().auth.$context).internalAdapter.findUserById(id);
     if (!u) throw new NotFoundError("用户不存在，请刷新列表后重试");
     return u;
   }
@@ -111,15 +112,32 @@ export function createUserService(
       return { ...effectiveGrant({ id }, row, a.packIds), revision: Number(row.revision) };
     });
   }
-  async function revoke(id: string) {
-    const ctx = await accounts().$context;
-    const authDb = accountStore!.db;
+  async function withMember<T>(
+    id: string,
+    run: (user: Awaited<ReturnType<typeof findUser>>) => Promise<T>,
+  ): Promise<T> {
+    return accounts().login.withMemberLock(id, async () => run(await findUser(id)));
+  }
+  function revoke({ id, email }: { id: string; email: string }, correctedEmail?: string) {
+    const { db: authDb, login } = accounts();
     transaction(authDb, () => {
+      login.revokeCodes(email);
       authDb.prepare("DELETE FROM oauthAccessToken WHERE userId=?").run(id);
       authDb.prepare("DELETE FROM oauthRefreshToken WHERE userId=?").run(id);
+      authDb.prepare("DELETE FROM oauthConsent WHERE userId=?").run(id);
       authDb.prepare("DELETE FROM apikey WHERE referenceId=?").run(id);
+      authDb.prepare("DELETE FROM session WHERE userId=?").run(id);
+      if (correctedEmail) {
+        // Offline correction: commit the address and revocation together, preserving ban state.
+        login.revokeCodes(correctedEmail);
+        const updated = authDb
+          .prepare(
+            "UPDATE user SET email=?,emailVerified=0,updatedAt=? WHERE id=? AND email=? RETURNING id",
+          )
+          .get(correctedEmail, new Date().toISOString(), id, email);
+        if (!updated) throw new ConflictError("成员邮箱已变更，请核对后重试");
+      }
     });
-    await ctx.internalAdapter.deleteUserSessions(id);
     // Last, once nothing is left to ask for another one with.
     tickets?.revokeUser(id);
   }
@@ -128,7 +146,7 @@ export function createUserService(
       adminOnly(p);
       const filter = AdminUsersListQuerySchema.parse(input ?? {});
       const size = filter.page_size ?? filter.limit ?? 50;
-      const ctx = await accounts().$context;
+      const ctx = await accounts().auth.$context;
       const users: (AdminUser & { created_at: number })[] = [];
       for (let offset = 0; ; offset += 200) {
         const batch = await ctx.internalAdapter.listUsers(200, offset, {
@@ -193,6 +211,11 @@ export function createUserService(
       return audit.audited(p, envelope, { action: "user_create" }, async () => {
         adminOnly(p);
         const u = CreateUserInputSchema.parse(input);
+        const { auth, login } = accounts();
+        const address = login.normalizeEmail(u.email);
+        if (login.mode === "password" && !u.password) throw new ValidationError("请填写初始密码");
+        if (login.mode === "email_otp" && u.password !== undefined)
+          throw new ValidationError("邮箱验证码登录无需设置密码");
         const parsedGrant = AuthorizationGrantSchema.parse({
           role: u.role ?? "user",
           orgScope: u.orgScope ?? { kind: "scoped" },
@@ -201,12 +224,16 @@ export function createUserService(
         const packIds = [...new Set(parsedGrant.packIds)].sort();
         assertPacksExist(packIds);
         await validateGrantOrgScope(parsedGrant.orgScope);
-        const api = accounts(),
-          ctx = await api.$context;
-        if (await ctx.internalAdapter.findUserByEmail(u.email))
+        const ctx = await auth.$context;
+        if (await ctx.internalAdapter.findUserByEmail(address))
           throw new ConflictError("该邮箱已被注册，请改用其他邮箱");
-        const { user } = await api.api.createUser({
-          body: { name: u.name, email: u.email, password: u.password, role: "user" },
+        const { user } = await auth.api.createUser({
+          body: {
+            name: u.name,
+            email: address,
+            ...(u.password && { password: u.password }),
+            role: "user",
+          },
         });
         try {
           const { id, email, name } = user;
@@ -261,14 +288,48 @@ export function createUserService(
       const entry = { action: "user_password_reset", target_id: id };
       return audit.audited(p, envelope, entry, async () => {
         adminOnly(p);
-        await findUser(id);
-        const ctx = await accounts().$context;
-        await ctx.internalAdapter.updatePassword(
-          id,
-          await ctx.password.hash(CreateUserInputSchema.shape.password.parse(password)),
-        );
-        await revoke(id);
-        return { value: { ok: true } };
+        if (accounts().login.mode !== "password")
+          throw new ValidationError("邮箱验证码登录不支持重置密码");
+        return withMember(id, async (user) => {
+          const ctx = await accounts().auth.$context;
+          await ctx.internalAdapter.updatePassword(
+            id,
+            await ctx.password.hash(UserPasswordSchema.parse(password)),
+          );
+          revoke(user);
+          return { value: { ok: true } };
+        });
+      });
+    },
+    async revokeCredentials(p: Principal, id: string, envelope: ActionEnvelope = {}) {
+      const entry = { action: "user_credentials_revoke", target_id: id };
+      return audit.audited(p, envelope, entry, async () => {
+        adminOnly(p);
+        return withMember(id, async (user) => {
+          revoke(user);
+          return { value: { ok: true } };
+        });
+      });
+    },
+    /** Offline operator correction for the same person. A new owner needs a new member ID. */
+    async correctEmail(p: Principal, id: string, expectedEmail: string, newEmail: string) {
+      const entry = { action: "user_email_correct", target_id: id };
+      return audit.audited(p, {}, entry, async () => {
+        adminOnly(p);
+        const { auth, login } = accounts();
+        if (login.mode !== "email_otp") throw new ValidationError("仅邮箱验证码模式支持更正邮箱");
+        const email = login.normalizeEmail(newEmail);
+        return withMember(id, async (user) => {
+          if (user.email !== expectedEmail.trim().toLowerCase())
+            throw new ConflictError("成员 ID 与当前邮箱不匹配，请核对后重试");
+          if (user.email === email) throw new ValidationError("新邮箱与当前邮箱相同");
+          const { internalAdapter } = await auth.$context;
+          if (await internalAdapter.findUserByEmail(email))
+            throw new ConflictError("该邮箱已被注册，请核对成员身份");
+          const banned = Boolean(Reflect.get(user, "banned"));
+          revoke(user, email);
+          return { value: { id, banned } };
+        });
       });
     },
     async setBanned(
@@ -282,15 +343,16 @@ export function createUserService(
       return audit.audited(p, envelope, entry, async () => {
         adminOnly(p);
         if (banned && id === p.userId) throw new ValidationError("不能停用当前登录账号");
-        await findUser(id);
-        const ctx = await accounts().$context;
-        await ctx.internalAdapter.updateUser(id, {
-          banned: z.boolean().parse(banned),
-          banReason: banned ? (reason ?? null) : null,
-          banExpires: null,
+        return withMember(id, async (user) => {
+          const ctx = await accounts().auth.$context;
+          await ctx.internalAdapter.updateUser(id, {
+            banned: z.boolean().parse(banned),
+            banReason: banned ? (reason ?? null) : null,
+            banExpires: null,
+          });
+          if (banned) revoke(user);
+          return { value: { banned } };
         });
-        if (banned) await revoke(id);
-        return { value: { banned } };
       });
     },
   };

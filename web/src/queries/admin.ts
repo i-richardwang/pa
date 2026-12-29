@@ -18,6 +18,7 @@ import {
   listUsersFn,
   resetUserPasswordFn,
   revokeApiKeyFn,
+  revokeUserCredentialsFn,
   setTermArchivedFn,
   setUserBannedFn,
   updateAccessPackFn,
@@ -137,6 +138,17 @@ export function useSetUserBannedMutation() {
     mutationFn: (input: Input<typeof setUserBannedFn>) => setUserBannedFn({ data: input }),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: queryKeys.users.all });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.auditRoot });
+    },
+  });
+}
+
+export function useRevokeUserCredentialsMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input: Input<typeof revokeUserCredentialsFn>) =>
+      revokeUserCredentialsFn({ data: input }),
+    onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: queryKeys.auditRoot });
     },
   });

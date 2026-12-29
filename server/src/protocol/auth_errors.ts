@@ -1,4 +1,9 @@
+const OTP_ERROR = "验证码有误或已过期，请重试";
 const AUTH_ERROR_MESSAGES: Record<string, string> = {
+  MAIL_UNAVAILABLE: "邮件服务暂时不可用，请稍后重试",
+  INVALID_OTP: OTP_ERROR,
+  OTP_EXPIRED: OTP_ERROR,
+  TOO_MANY_ATTEMPTS: OTP_ERROR,
   INVALID_EMAIL_OR_PASSWORD: "邮箱或密码不正确",
   INVALID_PASSWORD: "邮箱或密码不正确",
   USER_NOT_FOUND: "邮箱或密码不正确",

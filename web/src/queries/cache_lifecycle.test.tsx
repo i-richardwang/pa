@@ -177,7 +177,7 @@ describe("4-root query key taxonomy and cache lifecycle", () => {
 
     // 保留在缓存中的非 subject-data 键
     client.setQueryData(queryKeys.oauthClient("c1", "q"), { client_id: "c1" });
-    client.setQueryData(queryKeys.session, { authenticated: true });
+    client.setQueryData(queryKeys.session, { authMode: "email_otp", principal: null });
     client.setQueryData(queryKeys.accessPacks, []);
     client.setQueryData(queryKeys.users.list(), { users: [] });
     client.setQueryData(queryKeys.governance, { publication_version: "v1" });

@@ -1,171 +1,371 @@
+import {
+  EMAIL_OTP_LENGTH,
+  EMAIL_OTP_RESEND_SECONDS,
+  EMAIL_OTP_TTL_SECONDS,
+  type SessionInfo,
+} from "@pa/server/console-protocol";
 import { useQueryClient } from "@tanstack/react-query";
-import { type FormEvent, type ReactElement, useEffect, useId, useRef, useState } from "react";
+import { type ReactElement, useEffect, useId, useRef, useState } from "react";
 import { parseAppErrorPayload } from "#/lib/errors";
-import { queryKeys, queryRoots } from "#/queries";
+import { queryRoots } from "#/queries";
 import { Input, PasswordInput, Button, Field } from "#/ui/index";
 import { AuthFrame } from "./AuthFrame";
+import { type OAuthRequest, VerifiedOAuthRequest } from "./VerifiedOAuthRequest";
 import { resolveAuthErrorMessage } from "./auth_format";
 import { sanitizeRedirect } from "./redirect";
 
-type LoginPageProps = {
+type LoginProps = {
+  authMode: NonNullable<SessionInfo["authMode"]>;
   redirect?: string;
-  searchStr?: string;
   onNavigate?: (target: string) => void;
 };
 
-type SignInResponse = {
-  redirect?: boolean;
-  url?: string;
+type LoginError = { message: string; field?: "email" | "password" | "otp" };
+type Action = "send" | "password" | "otp";
+
+const paths = {
+  send: "/api/auth/email-otp/send-verification-otp",
+  password: "/api/auth/sign-in/email",
+  otp: "/api/auth/sign-in/email-otp",
+};
+const fallback = {
+  send: "暂时无法发送验证码，请稍后重试",
+  password: "登录失败，请检查邮箱与密码",
+  otp: "登录失败，请检查验证码",
 };
 
-type LoginError = { message: string; field?: "email" | "password" };
-
-/** What is missing before asking the server; the browser's own bubbles do not follow the theme. */
-function missingCredential(email: string, password: string): LoginError | null {
-  if (!email.trim()) return { field: "email", message: "请填写邮箱" };
-  if (!email.includes("@")) return { field: "email", message: "请填写有效的邮箱地址" };
-  if (!password) return { field: "password", message: "请填写密码" };
-  return null;
+// A copied email also contains the issuance time and TTL. Never guess between two codes.
+function readCode(text: string) {
+  const compact = text.trim().replace(/(\d)[^\S\r\n]+(?=\d)/g, "$1");
+  if (/^\d*$/.test(compact) && compact.length <= EMAIL_OTP_LENGTH) return compact;
+  const codes = compact.match(/\d+/g)?.filter((part) => part.length === EMAIL_OTP_LENGTH);
+  return codes?.length === 1 ? codes[0]! : null;
 }
 
-export function LoginPage({ redirect, searchStr, onNavigate }: LoginPageProps): ReactElement {
+function isRedirect(body: unknown): body is { redirect: true; url: string } {
+  return (
+    typeof body === "object" &&
+    body !== null &&
+    "redirect" in body &&
+    body.redirect === true &&
+    "url" in body &&
+    typeof body.url === "string" &&
+    !!body.url
+  );
+}
+
+export function LoginPage({
+  oauth,
+  searchStr,
+  onRedirect,
+  ...props
+}: LoginProps & {
+  oauth?: boolean;
+  searchStr?: string;
+  onRedirect?: (url: string) => void;
+}): ReactElement {
+  if (!oauth) return <LoginForm {...props} />;
+  return (
+    <VerifiedOAuthRequest searchStr={searchStr} onRedirect={onRedirect}>
+      {(request) => <LoginForm key={request.oauthQuery} {...props} request={request} />}
+    </VerifiedOAuthRequest>
+  );
+}
+
+function LoginForm({
+  authMode,
+  redirect,
+  onNavigate,
+  request,
+}: LoginProps & { request?: OAuthRequest }): ReactElement {
   const queryClient = useQueryClient();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [code, setCode] = useState("");
+  const [resendAt, setResendAt] = useState<number>();
   const [error, setError] = useState<LoginError | null>(null);
-  const [pending, setPending] = useState(false);
+  const [pending, setPending] = useState<Action>();
+  const submitting = useRef<AbortController | null>(null);
   const emailRef = useRef<HTMLInputElement>(null);
   const passwordRef = useRef<HTMLInputElement>(null);
+  const codeRef = useRef<HTMLInputElement>(null);
   const errorId = useId();
+  const instructionsId = useId();
+  const action = authMode === "password" ? "password" : resendAt ? "otp" : "send";
 
+  useEffect(() => () => submitting.current?.abort(), []);
   useEffect(() => {
-    emailRef.current?.focus();
-  }, []);
+    (resendAt ? codeRef : emailRef).current?.focus();
+  }, [resendAt]);
 
-  async function handleSubmit(event: FormEvent<HTMLFormElement>): Promise<void> {
-    event.preventDefault();
-    if (pending) return;
-    const missing = missingCredential(email, password);
-    if (missing) {
-      setError(missing);
-      (missing.field === "email" ? emailRef : passwordRef).current?.focus();
+  function editEmail(value: string) {
+    submitting.current?.abort();
+    submitting.current = null;
+    setPending(undefined);
+    setResendAt(undefined);
+    setCode("");
+    setEmail(value);
+    setError(null);
+  }
+
+  async function submit(step: Action, otp = code) {
+    if (submitting.current) return;
+    const address = email.trim();
+    if (!address.includes("@")) {
+      setError({ field: "email", message: address ? "请填写有效的邮箱地址" : "请填写邮箱" });
+      emailRef.current?.focus();
       return;
     }
-    setPending(true);
+    if (step === "password" && !password) {
+      setError({ field: "password", message: "请填写密码" });
+      passwordRef.current?.focus();
+      return;
+    }
+    if (step === "otp" && otp.length !== EMAIL_OTP_LENGTH) {
+      setError({ field: "otp", message: `请输入 ${EMAIL_OTP_LENGTH} 位验证码` });
+      codeRef.current?.focus();
+      return;
+    }
+    const controller = new AbortController();
+    submitting.current = controller;
+    setPending(step);
     setError(null);
 
+    let navigating = false;
     try {
-      const rawSearch = searchStr ?? (typeof window !== "undefined" ? window.location.search : "");
-      const query = rawSearch.startsWith("?") ? rawSearch.slice(1) : rawSearch;
-      const params = new URLSearchParams(query);
-      const isOAuthFlow = params.has("sig") && params.has("client_id");
-
-      const response = await fetch("/api/auth/sign-in/email", {
+      const response = await fetch(paths[step], {
         method: "POST",
+        signal: controller.signal,
         credentials: "include",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          email: email.trim(),
-          password,
-          ...(isOAuthFlow && query ? { oauth_query: query } : {}),
+          email: address,
+          ...(step === "send" ? { type: "sign-in" } : step === "otp" ? { otp } : { password }),
+          ...(step !== "send" && request ? { oauth_query: request.oauthQuery } : {}),
         }),
       });
-
       const body: unknown = await response.json().catch(() => null);
+      if (controller.signal.aborted) return;
       if (!response.ok) {
-        setError({
-          message: resolveAuthErrorMessage(body, "登录失败，请检查邮箱与密码", response.status),
-        });
-        setPending(false);
+        if (step === "otp" && response.status === 400) setCode("");
+        setError({ message: resolveAuthErrorMessage(body, fallback[step], response.status) });
         return;
       }
-
-      const payload = (body ?? {}) as SignInResponse;
-      if (isOAuthFlow && payload.redirect && typeof payload.url === "string" && payload.url) {
-        if (typeof window !== "undefined") {
-          window.location.assign(payload.url);
+      if (step === "send") {
+        setEmail(address);
+        setCode("");
+        setResendAt(Date.now() + EMAIL_OTP_RESEND_SECONDS * 1000);
+        return;
+      }
+      // Clear every account-scoped cache before the next route reads a session.
+      for (const queryKey of [queryRoots.subjectData, queryRoots.admin, queryRoots.session])
+        queryClient.removeQueries({ queryKey });
+      if (request) {
+        if (!isRedirect(body)) {
+          setCode("");
+          setError({ message: "未收到有效的授权地址，请从客户端重新连接" });
+          return;
         }
-        return;
+        request.redirect(body.url, true);
+      } else {
+        const target = sanitizeRedirect(redirect);
+        if (onNavigate) await onNavigate(target);
+        else window.location.assign(target);
       }
-
-      // 清除此前账号或未登录态的缓存，避免 _app beforeLoad 读到过期会话或残留数据。
-      queryClient.removeQueries({ queryKey: queryRoots.subjectData });
-      queryClient.removeQueries({ queryKey: queryRoots.admin });
-      queryClient.removeQueries({ queryKey: queryRoots.session });
-      await queryClient.invalidateQueries({ queryKey: queryKeys.session });
-
-      const target = sanitizeRedirect(redirect ?? params.get("redirect"));
-      if (onNavigate) {
-        onNavigate(target);
-      } else if (typeof window !== "undefined") {
-        window.location.assign(target);
-      }
+      navigating = true;
     } catch (caught) {
-      setError({
-        message: parseAppErrorPayload(caught)?.message ?? "登录失败，请检查网络连接后重试",
-      });
-      setPending(false);
+      if (!controller.signal.aborted)
+        setError({
+          message:
+            parseAppErrorPayload(caught)?.message ??
+            (step === "send" ? "发送失败，请检查网络连接后重试" : "登录失败，请检查网络连接后重试"),
+        });
+    } finally {
+      if (!controller.signal.aborted && !navigating) {
+        submitting.current = null;
+        setPending(undefined);
+        if (step === "otp") codeRef.current?.focus();
+      }
     }
   }
 
+  function enterCode(value: string) {
+    if (submitting.current) return;
+    const digits = readCode(value);
+    if (digits === null) {
+      setCode("");
+      setError({ field: "otp", message: `请只粘贴一组 ${EMAIL_OTP_LENGTH} 位验证码` });
+      return;
+    }
+    setCode(digits);
+    setError(null);
+    if (digits.length === EMAIL_OTP_LENGTH) void submit("otp", digits);
+  }
+
+  const description = error && !error.field ? errorId : undefined;
   return (
-    <AuthFrame title="登录">
-      <form className="mt-6 flex flex-col" noValidate onSubmit={handleSubmit}>
-        <Field
-          className="pa-login-field"
-          label="邮箱"
-          validationMode="onSubmit"
-          error={error?.field === "email" ? <span role="alert">{error.message}</span> : undefined}
-        >
-          <Input
-            aria-describedby={error && !error.field ? errorId : undefined}
-            autoCapitalize="none"
-            autoComplete="username"
-            onChange={(event) => {
-              setEmail(event.target.value);
-              setError(null);
-            }}
-            ref={emailRef}
-            type="email"
-            value={email}
-          />
-        </Field>
-        <Field
-          className="pa-login-field mt-4"
-          label="密码"
-          validationMode="onSubmit"
-          error={
-            error?.field === "password" ? <span role="alert">{error.message}</span> : undefined
-          }
-        >
-          <PasswordInput
-            aria-describedby={error && !error.field ? errorId : undefined}
-            autoComplete="current-password"
-            onChange={(event) => {
-              setPassword(event.target.value);
-              setError(null);
-            }}
-            ref={passwordRef}
-            value={password}
-          />
-        </Field>
+    <AuthFrame
+      title={action === "otp" ? "输入验证码" : "登录"}
+      description={request ? `登录后继续授权给「${request.clientName}」` : undefined}
+    >
+      <form
+        className="mt-6 flex flex-col"
+        noValidate
+        onSubmit={(event) => {
+          event.preventDefault();
+          void submit(action);
+        }}
+      >
+        {resendAt ? (
+          <>
+            <div className="flex items-center justify-between gap-3 text-sm">
+              <span className="min-w-0 [overflow-wrap:anywhere]">{email}</span>
+              <Button
+                className="-mr-2 shrink-0"
+                size="xs"
+                variant="tertiary"
+                disabled={pending === "otp"}
+                onClick={() => editEmail(email)}
+              >
+                修改
+              </Button>
+            </div>
+            <p className="mt-1 text-secondary text-xs leading-5" id={instructionsId}>
+              已开通的邮箱会收到 {EMAIL_OTP_LENGTH} 位验证码，{EMAIL_OTP_TTL_SECONDS / 60}{" "}
+              分钟内有效。输入完整后自动登录。
+            </p>
+            <Field
+              className="pa-login-field mt-5"
+              label="验证码"
+              validationMode="onSubmit"
+              error={error?.field === "otp" ? <span role="alert">{error.message}</span> : undefined}
+            >
+              <Input
+                aria-describedby={description ?? instructionsId}
+                autoComplete="one-time-code"
+                className="tabular-nums [&_input]:text-center [&_input]:text-lg [&_input]:tracking-[0.45em]"
+                inputMode="numeric"
+                onChange={(event) => enterCode(event.target.value)}
+                onPaste={(event) => {
+                  event.preventDefault();
+                  enterCode(event.clipboardData.getData("text"));
+                }}
+                readOnly={!!pending}
+                ref={codeRef}
+                value={code}
+              />
+            </Field>
+          </>
+        ) : (
+          <Field
+            className="pa-login-field"
+            label={action === "send" ? "工作邮箱" : "邮箱"}
+            validationMode="onSubmit"
+            error={error?.field === "email" ? <span role="alert">{error.message}</span> : undefined}
+          >
+            <Input
+              aria-describedby={description}
+              autoCapitalize="none"
+              autoComplete={action === "send" ? "email" : "username"}
+              onChange={(event) => editEmail(event.target.value)}
+              readOnly={pending === "password"}
+              ref={emailRef}
+              type="email"
+              value={email}
+            />
+          </Field>
+        )}
+        {action === "password" && (
+          <Field
+            className="pa-login-field mt-4"
+            label="密码"
+            validationMode="onSubmit"
+            error={
+              error?.field === "password" ? <span role="alert">{error.message}</span> : undefined
+            }
+          >
+            <PasswordInput
+              aria-describedby={description}
+              autoComplete="current-password"
+              onChange={(event) => {
+                setPassword(event.target.value);
+                setError(null);
+              }}
+              readOnly={pending === "password"}
+              ref={passwordRef}
+              value={password}
+            />
+          </Field>
+        )}
         <div className="flex min-h-7 items-center py-1">
+          {pending === "otp" && (
+            <span role="status" className="text-secondary text-xs">
+              正在登录…
+            </span>
+          )}
           {error && !error.field ? (
             <p className="text-negative text-xs leading-5" id={errorId} role="alert">
               {error.message}
             </p>
           ) : null}
         </div>
-        <Button
-          className="w-full pointer-coarse:min-h-10"
-          size="lg"
-          loading={pending}
-          type="submit"
-          variant="primary"
-        >
-          登录
-        </Button>
+        {resendAt ? (
+          <>
+            {code.length === EMAIL_OTP_LENGTH && !pending && (
+              <Button className="mb-2 w-full" type="submit" variant="primary">
+                重试登录
+              </Button>
+            )}
+            <ResendButton
+              key={resendAt}
+              until={resendAt}
+              pending={pending}
+              onResend={() => void submit("send")}
+            />
+            <p className="mt-4 text-secondary text-xs leading-5">
+              请使用最新发出的验证码。没收到？请检查垃圾邮件，或联系管理员确认已开通。
+            </p>
+          </>
+        ) : (
+          <Button
+            className="w-full pointer-coarse:min-h-10"
+            size="lg"
+            loading={!!pending}
+            type="submit"
+            variant="primary"
+          >
+            {action === "send" ? "发送验证码" : "登录"}
+          </Button>
+        )}
       </form>
     </AuthFrame>
+  );
+}
+
+function ResendButton({
+  until,
+  pending,
+  onResend,
+}: {
+  until: number;
+  pending?: Action;
+  onResend: () => void;
+}) {
+  const [now, setNow] = useState(Date.now);
+  const seconds = Math.ceil((until - now) / 1000);
+  useEffect(() => {
+    if (now >= until) return;
+    const timer = setTimeout(() => setNow(Date.now()), 1000);
+    return () => clearTimeout(timer);
+  }, [now, until]);
+  return (
+    <Button
+      className="w-full tabular-nums"
+      disabled={seconds > 0 || pending === "otp"}
+      loading={pending === "send"}
+      onClick={onResend}
+    >
+      {seconds > 0 ? `${seconds} 秒后可重新发送` : "重新发送"}
+    </Button>
   );
 }

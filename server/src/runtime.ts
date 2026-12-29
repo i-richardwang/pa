@@ -39,7 +39,7 @@ export async function openRuntime(config: Config = readConfig()) {
   }
   try {
     await migrateDatabase(db);
-    accounts = config.authSecret ? await openAuth(config) : undefined;
+    accounts = config.authSecret ? await openAuth(config, undefined, { appDb: db }) : undefined;
     const live = await KernelService.open({
       authDb: accounts?.db,
       db,

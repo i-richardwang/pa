@@ -1,5 +1,7 @@
-import { parseTrustedProxies } from "./trusted_proxies.ts";
 import { z } from "zod";
+import { readLoginMailConfig } from "./core/login_mail.ts";
+import { AuthModeSchema } from "./protocol/accounts.ts";
+import { parseTrustedProxies } from "./trusted_proxies.ts";
 
 const positive = z.coerce.number().int().positive();
 const origin = z
@@ -33,6 +35,26 @@ function readAgentConfig(env: Record<string, string | undefined>) {
     },
   };
 }
+function readLoginConfig(env: Record<string, string | undefined>) {
+  const authMode = AuthModeSchema.parse(env.PA_AUTH_MODE ?? "password");
+  if (authMode === "password") return { authMode };
+  if (!env.PA_AUTH_SECRET) throw new Error("PA_AUTH_SECRET required for email_otp");
+  const domains = (env.PA_AUTH_EMAIL_ALLOWED_DOMAINS ?? "")
+    .toLowerCase()
+    .split(",")
+    .map((value) => value.trim());
+  if (
+    domains.some(
+      (domain) =>
+        !z.hostname().safeParse(domain).success || !z.email().safeParse(`a@${domain}`).success,
+    )
+  )
+    throw new Error(
+      "PA_AUTH_EMAIL_ALLOWED_DOMAINS requires a comma-separated list of email domains",
+    );
+  return { authMode, domains: new Set(domains), mail: readLoginMailConfig(env) };
+}
+
 export function readConfig(env: Record<string, string | undefined> = process.env) {
   const port = positive.max(65535).parse(env.PORT ?? 8788);
   const baseUrl = origin.parse(env.PA_BASE_URL ?? "http://127.0.0.1:8788");
@@ -54,6 +76,7 @@ export function readConfig(env: Record<string, string | undefined> = process.env
           .map((s) => origin.parse(s)),
       ]),
     ],
+    ...readLoginConfig(env),
     authSecret,
     allowOpen,
     oauthCimd:

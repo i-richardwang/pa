@@ -188,16 +188,21 @@ export interface PrincipalView extends AuthorizationGrant {
   fieldGrants?: FieldGrantSummary[];
 }
 
+export const EMAIL_OTP_LENGTH = 6;
+export const EMAIL_OTP_TTL_SECONDS = 300;
+export const EMAIL_OTP_RESEND_SECONDS = 60;
+export const AuthModeSchema = z.enum(["password", "email_otp"]);
+
 export interface SessionInfo {
+  authMode: z.infer<typeof AuthModeSchema> | null;
   principal: PrincipalView | null;
-  authenticated: boolean;
-  authEnabled: boolean;
 }
 
+export const UserPasswordSchema = z.string().min(8).max(128);
 export const CreateUserInputSchema = AuthorizationGrantSchema.partial().extend({
   name: EntityIdSchema,
-  email: z.email(),
-  password: z.string().min(8).max(128),
+  email: z.string().trim().pipe(z.email()),
+  password: UserPasswordSchema.optional(),
 });
 export const AdminUsersListQuerySchema = z.strictObject({
   search: z.string().default(""),

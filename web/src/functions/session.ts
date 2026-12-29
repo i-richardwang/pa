@@ -1,3 +1,4 @@
+import { browserSession } from "./access";
 import { EntityIdSchema } from "@pa/kernel/protocol";
 import type { SessionInfo } from "@pa/server/console-protocol";
 import { NotFoundError, UnauthorizedError } from "@pa/server/errors";
@@ -10,11 +11,13 @@ import { validate } from "./inputs";
 export const getSessionFn = createServerFn({ method: "GET" })
   .validator(validate(z.undefined()))
   .handler(async (): Promise<SessionInfo> => {
-    const { auth, identity, kernel } = await getSharedRuntime();
-    const principal = await identity.session(getRequestHeaders()).catch((error: unknown) => {
-      if (error instanceof UnauthorizedError) return null;
-      throw error;
-    });
+    const { auth, config, identity, kernel } = await getSharedRuntime();
+    const principal = await browserSession(identity, getRequestHeaders()).catch(
+      (error: unknown) => {
+        if (error instanceof UnauthorizedError) return null;
+        throw error;
+      },
+    );
     const ids =
       principal?.orgScope.kind === "scoped" ? principal.orgScope.department_ids : undefined;
     return {
@@ -29,8 +32,7 @@ export const getSessionFn = createServerFn({ method: "GET" })
               ),
             }
           : principal,
-      authenticated: !!auth && !!principal,
-      authEnabled: !!auth,
+      authMode: auth ? config.authMode : null,
     };
   });
 

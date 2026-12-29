@@ -3,6 +3,7 @@ import { EntityIdSchema } from "@pa/kernel/protocol";
 import { z } from "zod";
 import { streamAgentResponse } from "../agent/http.ts";
 import type { Config } from "../config.ts";
+import { isLoginPath } from "../core/login.ts";
 import { describeError } from "../core/contracts.ts";
 import { serveKernelMcp } from "../kernel/mcp.ts";
 import {
@@ -177,7 +178,7 @@ function handler(
   };
 }
 const authPath =
-  /^\/api\/auth\/(sign-in\/email|sign-out|get-session|jwks|oauth2\/(authorize|consent|continue|token|introspect|revoke|userinfo|register|public-client|end-session)|\.well-known\/[a-z0-9.-]+)$/;
+  /^\/api\/auth\/(sign-out|get-session|jwks|oauth2\/(authorize|consent|continue|token|introspect|revoke|userinfo|register|public-client|end-session)|\.well-known\/[a-z0-9.-]+)$/;
 export function createProtocolHandlers(runtime: () => Promise<Dependencies>) {
   return {
     handleHealthz: () => Response.json({ ok: true }),
@@ -284,9 +285,13 @@ export function createProtocolHandlers(runtime: () => Promise<Dependencies>) {
       runtime,
     ),
     handleAuth: handler(
-      async (req, { auth }) => {
+      async (req, { auth, config }) => {
         const path = new URL(req.url).pathname;
-        if (!auth || !authPath.test(path)) throw new NotFoundError("认证接口不可用");
+        if (
+          !auth ||
+          (!authPath.test(path) && !(req.method === "POST" && isLoginPath(config.authMode, path)))
+        )
+          throw new NotFoundError("认证接口不可用");
         if (req.method === "POST" && path === "/api/auth/oauth2/public-client") {
           const input = z
             .strictObject({ client_id: EntityIdSchema, oauth_query: z.string().min(1) })

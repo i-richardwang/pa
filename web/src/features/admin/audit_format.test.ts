@@ -139,6 +139,8 @@ test("账号、权限包、密钥、看板视图与导出动作的中文名称�
     "user_create",
     "user_auth_update",
     "user_password_reset",
+    "user_credentials_revoke",
+    "user_email_correct",
     "user_ban",
     "user_unban",
     "access_pack_create",
