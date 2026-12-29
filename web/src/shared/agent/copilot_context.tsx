@@ -21,7 +21,7 @@ import {
 } from "#/lib/agent_stream";
 import { errorText, normalizeAppError } from "#/lib/errors";
 import { randomUuid } from "#/lib/uuid";
-import { agentSessionQueryOptions, queryKeys } from "#/queries";
+import { agentSessionQueryOptions, boardQueryOptions, queryKeys, refreshBoard } from "#/queries";
 import { applyTurnEvent, beginLiveTurn, type LiveTurn, threadTurns } from "./live_turn";
 
 export interface Mention {
@@ -39,10 +39,13 @@ export const mentionKey = ({ kind, id, version }: Mention): string =>
 
 /** What the page on screen shows, by handle; the server reads it again under the caller's grant. */
 export interface PageContext {
+  /** Only set while the current board has local changes or a write in flight. */
+  saveDraft?: () => Promise<boolean>;
   source?: symbol;
   detail?: string;
   label: string;
   board_id?: string;
+  editRevision?: number;
   unit_id?: string;
   /** The version on screen, where the page is about one of its own. */
   unit_version?: string;
@@ -143,7 +146,7 @@ export interface AgentCopilot {
   /** Asks a question of the conversation again, about the card and objects it was asked about. */
   retryTurn: (() => void) | undefined;
   /** Sends the message being written, or `text` in its place, with all that is attached to it. */
-  sendDraft: (text?: string) => void;
+  sendDraft: (text?: string, edit?: Mention) => void;
   cancelTurn: () => void;
 
   draft: string;
@@ -187,12 +190,43 @@ export function useAgentCopilot(): AgentCopilot {
 /** Names what the page shows to the agent for as long as it is on screen. */
 export function useRegisterPageContext(page: PageContext | undefined): void {
   const register = use(PageRegistry);
-  const { label, board_id, unit_id, unit_version, run_id, source, detail } = page ?? {};
+  const {
+    label,
+    board_id,
+    unit_id,
+    unit_version,
+    run_id,
+    source,
+    detail,
+    editRevision,
+    saveDraft,
+  } = page ?? {};
   useLayoutEffect(() => {
     if (label === undefined) return;
-    register({ label, board_id, unit_id, unit_version, run_id, source, detail });
+    register({
+      label,
+      board_id,
+      unit_id,
+      unit_version,
+      run_id,
+      source,
+      detail,
+      editRevision,
+      saveDraft,
+    });
     return () => register(undefined);
-  }, [register, label, board_id, unit_id, unit_version, run_id, source, detail]);
+  }, [
+    register,
+    label,
+    board_id,
+    unit_id,
+    unit_version,
+    run_id,
+    source,
+    detail,
+    editRevision,
+    saveDraft,
+  ]);
 }
 
 export function AgentCopilotProvider({
@@ -316,12 +350,25 @@ export function AgentCopilotProvider({
       const { signal } = controller;
       const { id } = begun.turn;
       setLive(begun);
+      const refreshed = new Set<string>();
       void followAgentTurn(id, {
         signal,
-        onEvent: (event) =>
+        onEvent: (event) => {
+          const proposals =
+            event.type === "proposal"
+              ? [event.proposal]
+              : event.type === "snapshot"
+                ? event.turn.proposals
+                : undefined;
+          for (const p of proposals ?? []) {
+            if (p.status !== "executed" || !p.result?.board_id || refreshed.has(p.id)) continue;
+            refreshed.add(p.id);
+            void refreshBoard(client, p.result.board_id);
+          }
           setLive((current) =>
             current?.turn.id === id ? applyTurnEvent(current, event) : current,
-          ),
+          );
+        },
       })
         .catch((error: unknown) => {
           if (signal.aborted) return;
@@ -333,7 +380,7 @@ export function AgentCopilotProvider({
           if (!signal.aborted) refresh(begun.sessionId);
         });
     },
-    [refresh, setFailure],
+    [client, refresh, setFailure],
   );
 
   // A conversation opened while its turn still runs picks the turn up from the start.
@@ -365,6 +412,7 @@ export function AgentCopilotProvider({
     prompt: string,
     context?: AgentTurnRequest["context"],
     sent?: Draft,
+    edit?: Mention,
   ): Promise<void> {
     const message = prompt.trim();
     if (!message || isRunning || blocked || !enabled) return;
@@ -376,7 +424,29 @@ export function AgentCopilotProvider({
     setAsking({ token, question: message, key: startKey, seq: startSlot.seq });
     const request = { message, ...(context && { context }) };
     try {
+      if (
+        page?.saveDraft &&
+        context?.mentions?.some((m) => m.kind === "board" && m.id === page.board_id) &&
+        !(await page.saveDraft())
+      )
+        throw new Error("当前页的修改尚未保存，问题未发送。请先处理草稿。");
+      if (!alive.current || (startKey === NEW_KEY && newSeq.current !== startSlot.seq)) return;
+      // A retry, suggestion or history replay never inherits permission from a previous send.
+      let direct_edit: AgentTurnRequest["direct_edit"];
+      if (
+        edit &&
+        sent?.mentions.includes(edit) &&
+        edit.kind === "board" &&
+        edit.id === page?.board_id &&
+        page.editRevision !== undefined
+      ) {
+        const revision = page.saveDraft
+          ? client.getQueryData(boardQueryOptions(edit.id).queryKey)?.revision
+          : page.editRevision;
+        if (revision !== undefined) direct_edit = { board_id: edit.id, revision };
+      }
       const receipt = await startAgentTurn({
+        ...(direct_edit && { direct_edit }),
         ...(startSlot.sessionId && { session_id: startSlot.sessionId }),
         ...request,
         idempotency_key: randomUuid(),
@@ -399,7 +469,7 @@ export function AgentCopilotProvider({
           ...current,
           submitted: { ...request, turnId: receipt.turn_id },
           mentions: sent
-            ? current.mentions.filter((m) => !sent.mentions.includes(m))
+            ? current.mentions.filter((m) => m === edit || !sent.mentions.includes(m))
             : current.mentions,
         });
         return next;
@@ -431,11 +501,16 @@ export function AgentCopilotProvider({
     }
   }
 
-  function sendDraft(suggestion?: string) {
+  function sendDraft(suggestion?: string, edit?: Mention) {
     const written = suggestion ?? draft.text;
     if (!written.trim() || isRunning || blocked || !enabled) return;
     if (suggestion === undefined) update(key, (d) => ({ ...d, text: "" }));
-    void start(written, snapshot(draft.mentions), draft);
+    void start(
+      written,
+      snapshot(draft.mentions),
+      draft,
+      suggestion === undefined ? edit : undefined,
+    );
   }
   const selectSession = useCallback((id: string | undefined) => {
     const active = selected.current;

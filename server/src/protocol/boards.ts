@@ -92,8 +92,13 @@ export interface BoardSummary {
 
 export interface MarkdownTile {
   markdown_text: string;
-  /** The publication the text was written against; absent once a person has written or edited it. */
+  model_authored?: true;
+  /** Rewording never advances the data behind a statement. */
   authored_publication_version?: string;
+}
+
+export function isModelText(tile: MarkdownTile): boolean {
+  return tile.model_authored === true || tile.authored_publication_version !== undefined;
 }
 
 type TileBase = { id: string; layout: TileLayout; position: number };
@@ -171,6 +176,10 @@ export function nextDocumentLayout(
 
 export function readingOrder<T extends Placed>(tiles: readonly T[]): T[] {
   return [...tiles].sort((a, b) => a.layout.y - b.layout.y || a.layout.x - b.layout.x);
+}
+
+export function boardReadingOrder(board: BoardView): BoardTileView[] {
+  return boardLayout(board) === "document" ? board.tiles : readingOrder(board.tiles);
 }
 
 /** A full-width insertion splits the grid between rows, keeping neighbours on either side together. */

@@ -221,7 +221,13 @@ export function shiftTile(
 export type TileInput =
   | { id: string; kind: "retain"; layout: TileLayout }
   | { id?: string; kind: "artifact"; artifact_id: string; layout: TileLayout }
-  | { id?: string; kind: "markdown"; markdown_text: string; layout: TileLayout };
+  | {
+      id?: string;
+      kind: "markdown";
+      markdown_text: string;
+      layout: TileLayout;
+      split_from?: string;
+    };
 
 export function toTileInputs(tiles: readonly BoardTileView[]): TileInput[] {
   return tiles.flatMap((tile): TileInput[] => {

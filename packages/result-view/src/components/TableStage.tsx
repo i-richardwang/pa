@@ -107,8 +107,12 @@ export function TableStage({
   const limit = truncated ? PREVIEW_ROWS : MAX_RENDERED_ROWS;
   const columns = tile ? view.columns.filter(({ code }) => !code) : view.columns;
   const cellClass = `whitespace-nowrap ${tile ? "px-2.5 @max-md:px-1" : "px-3 @max-sm:px-2"} last:pr-1 ${FIRST}`;
+  const fields = view.projection.fields;
+  const compared = fields.size > 0;
   const labelWidth = tile
-    ? "max-w-[min(36cqi,18rem)] @max-md:max-w-[40cqi] @max-[19rem]:max-w-[31cqi]"
+    ? compared
+      ? "max-w-[min(36cqi,18rem)] @max-md:max-w-[29cqi]"
+      : "max-w-[min(36cqi,18rem)] @max-md:max-w-[40cqi] @max-[19rem]:max-w-[31cqi]"
     : "max-w-[min(36cqi,18rem)] @max-sm:max-w-[30cqi]";
   const heading = tile
     ? "max-w-[clamp(7em,18cqi,13em)] @max-[18rem]:max-w-[5em]"
@@ -132,8 +136,6 @@ export function TableStage({
   );
   const lead = columns.find(({ column }) => column.role === "dimension")?.column;
   const overallRow = view.overall;
-  const fields = view.projection.fields;
-  const compared = fields.size > 0;
   // Two months in the same year share that year in the narrow group heading.
   const months = [...fields.values()].filter(
     (f) => f.value === "reference" || f.value === "current",
@@ -229,7 +231,7 @@ export function TableStage({
                     <Arrow
                       aria-hidden="true"
                       data-sort={direction && (chosen ? "chosen" : "default")}
-                      className={`size-3 ${direction && chosen ? "text-primary" : "text-tertiary opacity-0 group-hover/head:opacity-100 group-focus-within/head:opacity-100 pointer-coarse:opacity-100"}`}
+                      className={`size-3 shrink-0 @max-md:size-2.5 ${direction && chosen ? "text-primary" : "text-tertiary opacity-0 group-hover/head:opacity-100 group-focus-within/head:opacity-100 pointer-coarse:opacity-100"}`}
                     />
                   );
                   return (
@@ -253,30 +255,25 @@ export function TableStage({
                       {isNumeric(c) ? (
                         <>
                           <span className="flex items-center justify-end gap-1">
-                            {/* The arrow stands in the space between columns, so that it takes none from the figures. */}
                             <button
                               type="button"
                               aria-label={`按「${field ? `${measureTitle(field.measure)} ${field.label}` : measureTitle(c)}」排序当前结果`}
                               title="排序当前结果"
                               onClick={() => toggle(c.key)}
-                              className={`relative -ml-4 ${tile ? "" : "@max-sm:ml-0"} shrink-0 cursor-pointer rounded-xs before:absolute before:-inset-y-2 before:-inset-x-1 pa-focus in-[th:first-child]:ml-0`}
+                              className={`relative flex shrink-0 cursor-pointer items-center gap-1 rounded-xs text-right hover:text-primary pa-focus before:absolute before:-inset-y-2 before:-inset-x-1 @max-md:gap-0.5 ${tile ? "@md:-ml-4" : "@sm:-ml-4"} in-[th:first-child]:ml-0`}
                             >
                               {arrow}
+                              {field && (
+                                <span className="max-w-[10em] whitespace-normal">
+                                  {tile ? (
+                                    <PeriodHeading label={field.label} year={sharedYear} />
+                                  ) : (
+                                    field.label
+                                  )}
+                                </span>
+                              )}
                             </button>
-                            {field ? (
-                              <button
-                                type="button"
-                                className="max-w-[10em] cursor-pointer whitespace-normal text-right rounded-xs hover:text-primary pa-focus"
-                                title="排序当前结果"
-                                onClick={() => toggle(c.key)}
-                              >
-                                {tile ? (
-                                  <PeriodHeading label={field.label} year={sharedYear} />
-                                ) : (
-                                  field.label
-                                )}
-                              </button>
-                            ) : (
+                            {!field && (
                               <MeasureName
                                 payload={payload}
                                 column={c}

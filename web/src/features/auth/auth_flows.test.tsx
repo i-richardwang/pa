@@ -1,4 +1,14 @@
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, mock, test } from "bun:test";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  mock,
+  setSystemTime,
+  test,
+} from "bun:test";
 import { dirname, resolve } from "node:path";
 import type { ApiKey, CreatedApiKey, PrincipalView } from "@pa/server/console-protocol";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -330,10 +340,11 @@ describe("Auth / Consent / Account / API Keys 交互", () => {
     expect(code.autocomplete).toBe("one-time-code");
     expect(code.inputMode).toBe("numeric");
     expect(view.getByText(email)).toBeTruthy();
-    expect(view.getByText(/已开通的邮箱会收到/)).toBeTruthy();
-    expect(
-      (view.getByRole("button", { name: /秒后可重新发送/ }) as HTMLButtonElement).disabled,
-    ).toBe(true);
+    expect(view.getByRole("heading", { name: "输入 6 位验证码" })).toBeTruthy();
+    expect(view.queryByText(/垃圾邮件|已发送|已发至/)).toBeNull();
+    expect((view.getByRole("button", { name: /秒后可重发/ }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
     rtl.fireEvent.change(code, { target: { value: "01234" } });
     rtl.fireEvent.change(code, { target: { value: "01234a" } });
     expect(code.value).toBe("01234");
@@ -345,6 +356,8 @@ describe("Auth / Consent / Account / API Keys 交互", () => {
     rtl.fireEvent.submit(code.form!);
     expect(calls.slice(1)).toEqual([["/api/auth/sign-in/email-otp", { email, otp: "012345" }]]);
     expect(navigated).toEqual([]);
+    expect(view.getByRole("status").textContent).toBe("正在登录");
+    expect(document.activeElement).toBe(code);
     verified.resolve(Response.json({ user: { id: "new" } }));
     await rtl.waitFor(() => expect(navigated).toEqual([target]));
     expect(code.readOnly).toBe(true);
@@ -356,6 +369,31 @@ describe("Auth / Consent / Account / API Keys 交互", () => {
         .getAll()
         .map((query) => query.queryKey),
     ).toEqual([["public", "old"]]);
+  });
+
+  test("首次收码不展示排查说明，重发后提示，切换邮箱时清除", async () => {
+    const { LoginPage } = authMod;
+    globalThis.fetch = (async () => Response.json({ success: true })) as unknown as typeof fetch;
+    const { container } = renderWithQuery(<LoginPage authMode="email_otp" />);
+    const view = rtl.within(container);
+    rtl.fireEvent.change(view.getByLabelText("工作邮箱"), {
+      target: { value: "member@example.com" },
+    });
+    rtl.fireEvent.click(view.getByRole("button", { name: "发送验证码" }));
+    const input = await view.findByLabelText("验证码");
+    expect(view.queryByText(/垃圾邮件/)).toBeNull();
+    try {
+      setSystemTime(new Date(Date.now() + 120_000));
+      const resend = await view.findByRole("button", { name: "重新发送" }, { timeout: 2500 });
+      expect(view.queryByText(/垃圾邮件/)).toBeNull();
+      rtl.fireEvent.click(resend);
+      await view.findByText(/垃圾邮件/);
+      expect(document.activeElement).toBe(input);
+      rtl.fireEvent.click(view.getByRole("button", { name: "修改" }));
+      expect(view.queryByText(/垃圾邮件/)).toBeNull();
+    } finally {
+      setSystemTime();
+    }
   });
 
   test("整封邮件只采纳唯一的验证码，网络或服务异常时保留它供手动重试", async () => {
@@ -397,6 +435,8 @@ describe("Auth / Consent / Account / API Keys 交互", () => {
     for (const failure of [/请检查网络连接后重试/, /服务暂时不可用/, /请求次数过多/]) {
       await view.findByText(failure);
       expect(code.value).toBe("012345");
+      expect(document.activeElement).toBe(code);
+      expect(view.queryByRole("status")).toBeNull();
       rtl.fireEvent.click(view.getByRole("button", { name: "重试登录" }));
     }
     await rtl.waitFor(() => expect(navigated).toEqual(["/boards"]));

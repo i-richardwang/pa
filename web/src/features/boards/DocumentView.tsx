@@ -144,7 +144,7 @@ export function documentNodes(session: DocumentSession, rejected: (reason: strin
               "table",
               "taskList",
             ],
-            attributes: { origin: { default: null, rendered: false, keepOnSplit: false } },
+            attributes: { origin: { default: null, rendered: false } },
           },
         ];
       },
@@ -197,7 +197,12 @@ export function documentNodes(session: DocumentSession, rejected: (reason: strin
 }
 
 /** Stage the transaction without changing the editor until the server accepts the insertion. */
-export function stageView(editor: import("@tiptap/core").Editor, key: string, after?: number) {
+export function stageView(
+  editor: import("@tiptap/core").Editor,
+  session: DocumentSession,
+  key: string,
+  after?: number,
+) {
   const { tr, schema, selection } = editor.state;
   const view = schema.nodes.viewBlock!.create({ localKey: key });
   if (after !== undefined) tr.insert(after, view);
@@ -216,6 +221,7 @@ export function stageView(editor: import("@tiptap/core").Editor, key: string, af
     if (node.attrs.localKey === key) end = offset + node.nodeSize;
   });
   if (end < 0) throw new Error("无法在此位置插入视图");
+  session.stageSplit(editor, tr, key, end);
   if (!tr.doc.resolve(end).nodeAfter) tr.insert(end, schema.nodes.paragraph!.create());
   return tr.setSelection(Selection.near(tr.doc.resolve(end)));
 }

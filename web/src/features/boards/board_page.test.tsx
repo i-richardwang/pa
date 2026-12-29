@@ -106,7 +106,11 @@ describe("看板编辑", () => {
       archiveBoardFn: async () => {
         if (refusal) throw refusal;
       },
-      runTileFn: runTile,
+      runTileFn: async (request: { data: { tile_id: string } }) => {
+        const tile = stored.tiles.find((t) => t.id === request.data.tile_id);
+        if (tile?.kind !== "artifact" || !tile.available) throw new Error("不可用");
+        return { artifact_id: tile.artifact_id, ...(await runTile(request)) };
+      },
       compareTileDriftFn: async () => {
         if (refusal) throw refusal;
         return {
@@ -361,6 +365,21 @@ describe("看板编辑", () => {
     expect(next.view.getByRole("button", { name: "预览最新数据" })).toBeTruthy();
   });
 
+  test("定稿报告的最新数据预览始终可直接切换，展开筛选不会移动或重复入口", async () => {
+    const change = mock((_next: BoardViewport) => {});
+    const { view, press } = await openBoard(
+      { ...boardOf(1, [viewTile]), layout_mode: "document", preset: "report" },
+      undefined,
+      EMPTY_VIEWPORT,
+      change,
+    );
+    const preview = view.getByRole("button", { name: "预览最新数据", pressed: false });
+    await press("button", "预览最新数据");
+    expect(change).toHaveBeenCalledWith({ ...EMPTY_VIEWPORT, latest: true });
+    await press("button", "筛选与对比");
+    expect(view.getByRole("button", { name: "预览最新数据" })).toBe(preview);
+  });
+
   test("定稿预览只覆盖数据版本，保留口径", async () => {
     const { view } = await openBoard({ ...boardOf(1, [viewTile]), preset: "report" }, undefined, {
       ...EMPTY_VIEWPORT,
@@ -404,6 +423,76 @@ describe("看板编辑", () => {
     );
     expect(card.querySelector('[aria-label="查询控件"],[aria-label="选择指标绘图"]')).toBeNull();
     expect(rerun).not.toHaveBeenCalled();
+  });
+
+  test("多张视图同时读取只播报一次看板进度，各卡独立结束等待", async () => {
+    const board = boardOf(1, [
+      viewTile,
+      { ...viewTile, id: "v2", layout: { x: 6, y: 0, w: 6, h: 8 } },
+    ]);
+    let first!: () => void;
+    let last!: () => void;
+    runTile.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          first = () => resolve({ payload: cardOf("first") });
+        }),
+    );
+    runTile.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          last = () => resolve({ payload: cardOf("last") });
+        }),
+    );
+    const { view } = await openBoard(board);
+    const progress = { name: "正在更新看板视图" };
+    expect(await view.findByRole("status", progress)).toBeTruthy();
+    expect(view.getAllByText("正在加载在职人数")).toHaveLength(2);
+    await rtl.act(async () => first());
+    await rtl.waitFor(() => expect(view.getAllByText("正在加载在职人数")).toHaveLength(1));
+    expect(view.getByRole("status", progress)).toBeTruthy();
+    await rtl.act(async () => last());
+    await rtl.waitFor(() => expect(view.queryByRole("status", progress)).toBeNull());
+    expect(view.queryByText("正在加载在职人数")).toBeNull();
+  });
+
+  test("编辑报告时原位替换同一图块，读取新视图且不显示旧缓存", async () => {
+    if (viewTile.kind !== "artifact" || !viewTile.available) throw new Error();
+    const { queryKeys } = await import("#/queries/keys_factory");
+    const board = { ...boardOf(1, [viewTile, text("t", 1)]), layout_mode: "document" as const };
+    tilePayload = cardOf("run_1");
+    const { view, client, press } = await openBoard(board);
+    await press("button", "编辑");
+    const editor = await view.findByRole("textbox", { name: "内容（支持 Markdown）" });
+    await view.findByRole("button", { name: "在职人数 排版" });
+    expect(runTile).toHaveBeenCalledTimes(1);
+    let finish!: () => void;
+    runTile.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve({ payload: cardOf("run_2") });
+        }),
+    );
+    const replacement = {
+      ...viewTile,
+      artifact_id: "art_2",
+      artifact: { ...viewTile.artifact, id: "art_2", title: "新入职人数" },
+    };
+    stored = { ...board, revision: 2, tiles: [replacement, board.tiles[1]!] };
+    await rtl.act(async () =>
+      client.invalidateQueries({ queryKey: queryKeys.boards.detail(board.id) }),
+    );
+    await rtl.waitFor(() => expect(runTile).toHaveBeenCalledTimes(2));
+    await view.findByText("正在加载新入职人数");
+    expect(runTile).toHaveBeenCalledTimes(2);
+    expect(view.queryByRole("button", { name: "在职人数 排版" })).toBeNull();
+    expect(view.getByRole("textbox", { name: "内容（支持 Markdown）" })).toBe(editor);
+    expect(view.queryByText("版本已变更")).toBeNull();
+    await rtl.act(async () => finish());
+    await rtl.waitFor(() => expect(view.queryByText("正在加载新入职人数")).toBeNull());
+    await press("button", "完成");
+    await view.findByRole("button", { name: "卡片操作：新入职人数" });
+    expect(saves).toHaveLength(0);
   });
 
   test("瓦片仍在加载时禁用「在探索中打开」，加载失败时只显式提供「打开原视图」", async () => {
@@ -836,6 +925,23 @@ describe("看板编辑", () => {
     expect(mixed.view.getByRole("group", { name: "筛选" })).toBeTruthy();
   });
 
+  test("报告默认直接阅读，收起筛选后仍显示当前时点和比较方式", async () => {
+    const { view, press } = await openBoard(
+      { ...boardOf(1, [viewTile]), layout_mode: "document" },
+      undefined,
+      { org: null, month: "2026-10", compare: "yoy", latest: false },
+    );
+    const toggle = view.getByRole("button", { name: "筛选与对比" });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(view.getByText(/观察月 2026年10月 · 同比/)).toBeTruthy();
+    await press("button", "筛选与对比");
+    expect(view.getByRole("button", { name: "同比", pressed: true })).toBeTruthy();
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    await press("button", "筛选与对比");
+    expect(view.queryByRole("button", { name: "同比" })).toBeNull();
+    expect(view.getByText(/观察月 2026年10月 · 同比/)).toBeTruthy();
+  });
+
   test("清空已有说明时保留同一个输入框，可以直接续写", async () => {
     const { view, press } = await openBoard({
       ...boardOf(1, [text("a", 0)]),
@@ -995,6 +1101,44 @@ describe("看板编辑", () => {
       ...(authored && { authored_publication_version: authored }),
     }) as BoardTileView;
   const STALE = "数据已更新，这段文字还是旧的";
+
+  test("模型润色不凭空绑定数据日期，正文外链仍不可点击", async () => {
+    const { view } = await openBoard(
+      boardOf(1, [{ ...narrative(), model_authored: true } as BoardTileView]),
+    );
+    expect(view.getByText(/上海/)).toBeTruthy();
+    expect(view.queryByText(STALE)).toBeNull();
+    expect(view.queryByRole("link", { name: "增长" })).toBeNull();
+  });
+
+  test("打开的报告原地接收已保存的文字修订，下一次提案返回时不覆盖新草稿", async () => {
+    const report = (revision: number, markdown_text: string): BoardView => ({
+      ...boardOf(revision, [{ ...text("a", 0), markdown_text } as BoardTileView]),
+      layout_mode: "document",
+    });
+    const { view, press, client, write } = await openBoard(report(1, "初稿"));
+    await press("button", "编辑");
+    const field = await view.findByRole("textbox", { name: "内容（支持 Markdown）" });
+    const other = document.createElement("button");
+    document.body.append(other);
+    try {
+      other.focus();
+      stored = report(2, "已精简");
+      await rtl.act(() => client.invalidateQueries());
+      await rtl.waitFor(() => expect(field.textContent).toBe("已精简"));
+      expect(document.activeElement).toBe(other);
+      expect(view.queryByText("版本已变更")).toBeNull();
+      expect(view.queryByText("未保存")).toBeNull();
+      await write("继续手改");
+      stored = report(3, "较新的版本");
+      await rtl.act(() => client.invalidateQueries());
+      await view.findByText(/未保存的修改仅保留在本页/);
+      expect(field.textContent).toBe("继续手改");
+      expect(saves).toHaveLength(0);
+    } finally {
+      other.remove();
+    }
+  });
 
   test("动态看板上依据旧数据版本写成的叙述给出提示，人工改写后不再提示", async () => {
     const { view, press, write } = await openBoard(boardOf(1, [narrative("v1"), text("b", 4)]));

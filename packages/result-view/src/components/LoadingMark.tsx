@@ -1,30 +1,25 @@
-import type { CSSProperties } from "react";
+import { Loader } from "lucide-react";
+import { type ComponentType, createContext, useContext } from "react";
 
 export type LoadingMarkSize = "default" | "small";
+type SpinnerProps = { size: "sm" | "lg" };
 
-const BAR: Record<LoadingMarkSize, { width: number; height: number; gap: number; radius: number }> =
-  {
-    default: { width: 3, height: 18, gap: 3, radius: 3 },
-    small: { width: 2, height: 11, gap: 2, radius: 2 },
-  };
-
-const INK = "color-mix(in srgb, var(--primary) 20%, transparent)";
-
-const DELAYS = ["-0.1s", "-0.2s", "-0.3s", "-0.4s"] as const;
+/** The console lends its own spinner. A standalone card needs no console styles or providers. */
+export const CardSpinner = createContext<ComponentType<SpinnerProps>>(function WidgetSpinner({
+  size,
+}) {
+  return (
+    <Loader
+      aria-hidden="true"
+      className={size === "sm" ? "size-3 animate-spin" : "size-5 animate-spin"}
+    />
+  );
+});
 
 type LoadingMarkProps = {
   size?: LoadingMarkSize;
   className?: string;
-} & (
-  | {
-      decorative: true;
-      label?: never;
-    }
-  | {
-      decorative?: false;
-      label?: string;
-    }
-);
+} & ({ decorative: true; label?: never } | { decorative?: false; label?: string });
 
 export function LoadingMark({
   size = "default",
@@ -32,42 +27,35 @@ export function LoadingMark({
   decorative = false,
   className,
 }: LoadingMarkProps) {
-  const bar = BAR[size];
-  const shell = ["flex h-full w-full items-center justify-center", className]
-    .filter(Boolean)
-    .join(" ");
-  const bars = (
-    <div
-      className="flex items-end"
-      style={{ color: decorative ? "currentColor" : INK, gap: bar.gap, height: bar.height }}
-    >
-      {DELAYS.map((delay) => (
-        <span
-          className="pa-loader-bar"
-          key={delay}
-          style={
-            {
-              animationDelay: delay,
-              borderRadius: bar.radius,
-              height: bar.height,
-              width: bar.width,
-            } satisfies CSSProperties
-          }
-        />
-      ))}
-    </div>
-  );
-
-  if (decorative) {
-    return (
-      <div aria-hidden="true" className={shell} data-slot="loading-mark">
-        {bars}
-      </div>
-    );
-  }
+  const Spinner = useContext(CardSpinner);
   return (
-    <div aria-label={label} className={shell} data-slot="loading-mark" role="status">
-      {bars}
-    </div>
+    <span
+      {...(decorative ? { "aria-hidden": true } : { role: "status", "aria-label": label })}
+      className={`pa-progress inline-flex items-center justify-center ${size === "small" ? "shrink-0" : "h-full w-full"} ${className ?? ""}`}
+      data-slot="loading-mark"
+    >
+      <Spinner size={size === "small" ? "sm" : "lg"} />
+    </span>
+  );
+}
+
+/** Keep the status available immediately, even when a fast reply skips the visual cue. */
+export function ProgressNote({
+  children,
+  decorative = false,
+}: {
+  children: string;
+  decorative?: boolean;
+}) {
+  const Spinner = useContext(CardSpinner);
+  return (
+    <span
+      aria-hidden={decorative || undefined}
+      role={decorative ? undefined : "status"}
+      className="pa-progress inline-flex min-w-0 max-w-full items-center gap-1.5 text-secondary"
+    >
+      <Spinner size="sm" />
+      <span className="truncate">{children}</span>
+    </span>
   );
 }

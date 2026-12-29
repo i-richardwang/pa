@@ -7,6 +7,7 @@ import type {
   BoardLayout,
   BoardPreset,
   BoardVisibility,
+  BoardView,
 } from "@pa/server/console-protocol";
 import {
   type FormEvent,
@@ -30,7 +31,6 @@ import {
   Input,
   Textarea,
   TextMarkdown,
-  toastManager,
   Alert,
   Button,
   Dialog,
@@ -39,7 +39,9 @@ import {
   DialogForm,
   Field,
 } from "#/ui/index";
-import { type BriefPiece, briefSections } from "./brief_board";
+import { type BriefPiece, briefSections, completeAnswers } from "./brief_board";
+
+type OpenBrief = (board: BoardView, turnIds: ReadonlySet<number>) => void;
 
 const [LIVE, SNAPSHOT] = UPDATE_OPTIONS;
 /** Independent of layout, a saved conversation may lock its data immediately. */
@@ -171,7 +173,7 @@ export function CrystallizeBriefDialog({
   sessionId: string;
   title: string;
   turns: readonly AgentTurnView[];
-  onOpenBoard: (boardId: string) => void;
+  onOpenBoard: OpenBrief;
 }): ReactElement {
   const crystallize = useCrystallizeBriefMutation();
   const { reset } = crystallize;
@@ -202,15 +204,15 @@ function CrystallizeBriefForm({
   sessionId: string;
   title: string;
   turns: readonly AgentTurnView[];
-  onOpenBoard: (boardId: string) => void;
+  onOpenBoard: OpenBrief;
   onDone: () => void;
   crystallize: ReturnType<typeof useCrystallizeBriefMutation>;
 }): ReactElement {
-  const sections = useMemo(() => briefSections(turns), [turns]);
   const [title, setTitle] = useState(sessionTitle);
   const [description, setDescription] = useState("");
   const [visibility, setVisibility] = useState<BoardVisibility>("private");
   const [layout, setLayout] = useState<BoardLayout>("grid");
+  const sections = useMemo(() => briefSections(turns, layout), [turns, layout]);
   const [preset, setPreset] = useState<BoardPreset>("dashboard");
   const [selected, setSelected] = useState(
     () =>
@@ -243,12 +245,8 @@ function CrystallizeBriefForm({
       },
       {
         onSuccess: (board) => {
-          toastManager.add({
-            type: "success",
-            title: `已存为${layout === "document" ? "报告" : "看板"}「${board.title}」`,
-          });
           onDone();
-          onOpenBoard(board.id);
+          onOpenBoard(board, completeAnswers(turns, items));
         },
       },
     );
@@ -263,7 +261,7 @@ function CrystallizeBriefForm({
             <Input
               maxLength={200}
               pattern=".*\S.*"
-              title="请输入看板名称"
+              title={layout === "document" ? "请输入报告名称" : "请输入看板名称"}
               onChange={(event) => setTitle(event.target.value)}
               required
               value={title}
@@ -299,7 +297,9 @@ function CrystallizeBriefForm({
             />
           ) : null}
           <div className="flex flex-col gap-2">
-            <h3 className="text-secondary text-xs">放入看板的内容</h3>
+            <h3 className="text-secondary text-xs">
+              {layout === "document" ? "放入报告的内容" : "放入看板的内容"}
+            </h3>
             {items.length === 0 && (
               <p className="text-xs text-secondary" role="status">
                 {sections.some((section) => section.pieces.some((piece) => piece.item))

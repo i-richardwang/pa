@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import type { BoardTileView, BoardView } from "@pa/server/console-protocol";
 import { Editor } from "@tiptap/core";
+import { history } from "@tiptap/pm/history";
 import { TextSelection } from "@tiptap/pm/state";
 import { DocumentSession } from "./document_session";
 import { documentNodes, stageView } from "./DocumentView";
@@ -79,13 +80,86 @@ test("在段中插图，拆分前后文字并给新行分配独立身份；取�
   const { editor, session } = documentWith([body]);
   const original = editor.state.doc;
   editor.view.dispatch(editor.state.tr.setSelection(TextSelection.create(original, 2)));
-  const staged = stageView(editor, "local");
+  const staged = stageView(editor, session, "local");
   const shot = session.snapshot(editor, staged.doc, "local");
   expect(shot.index).toBe(1);
   expect(shot.tiles).toMatchObject([{ id: "human", markdown_text: "前" }, { markdown_text: "后" }]);
   expect(shot.tiles[1]!.id).toBeUndefined();
   expect(editor.state.doc.eq(original)).toBe(true);
   expect(staged.selection.$from.parent.textContent).toBe("后");
+  editor.destroy();
+});
+
+test("模型段中插图，后段独立保留来源，重复保存、撤销再重做不复用过期 ID", () => {
+  const original = { ...narrative, markdown_text: "**前后**" };
+  const { editor, session, board } = documentWith([original, body]);
+  editor.registerPlugin(history());
+  editor.commands.setTextSelection(2);
+  const inserted = stageView(editor, session, "local");
+  const shot = session.snapshot(editor, inserted.doc, "local");
+  expect(shot.tiles).toMatchObject([
+    { id: original.id, markdown_text: "**前**" },
+    { split_from: original.id, markdown_text: "**后**" },
+    { id: body.id, markdown_text: body.markdown_text },
+  ]);
+  expect(shot.tiles[1]!.id).toBeUndefined();
+  expect(shot.tiles[0]).not.toHaveProperty("split_from");
+  const saved = [
+    { ...original, markdown_text: "**前**" },
+    visible,
+    { ...original, id: "tail", markdown_text: "**后**" },
+    body,
+  ];
+  session.acknowledge({ ...board, revision: 2, tiles: saved }, shot.keys);
+  editor.view.dispatch(inserted);
+  expect(session.unchanged(session.snapshot(editor, editor.state.doc))).toBe(true);
+  const later = editor.state.tr.insertText("改", editor.state.doc.content.size - 2).doc;
+  expect(session.snapshot(editor, later).tiles).toMatchObject([
+    { id: original.id, markdown_text: "**前**" },
+    { id: visible.id, artifact_id: "saved" },
+    { id: "tail", markdown_text: "**后**" },
+    { id: body.id, markdown_text: "前改后" },
+  ]);
+  expect(editor.commands.undo()).toBe(true);
+  const back = session.snapshot(editor, editor.state.doc);
+  expect(back.tiles).toMatchObject([
+    { id: original.id, markdown_text: original.markdown_text },
+    { id: body.id },
+  ]);
+  session.acknowledge({ ...board, revision: 3 }, back.keys);
+  expect(editor.commands.redo()).toBe(true);
+  const again = session.snapshot(editor, editor.state.doc);
+  expect(again.tiles).toMatchObject([
+    { id: original.id, markdown_text: "**前**" },
+    { artifact_id: "saved" },
+    { split_from: original.id, markdown_text: "**后**" },
+    { id: body.id },
+  ]);
+  expect(again.tiles[2]!.id).toBeUndefined();
+  editor.destroy();
+});
+
+test("在模型正文里回车不丢失来源，跨段插图也能追溯后半段", () => {
+  const original = { ...narrative, markdown_text: "前后" };
+  const { editor, session, board } = documentWith([original, body]);
+  editor.commands.setTextSelection(2);
+  editor.commands.splitBlock();
+  const line = session.snapshot(editor, editor.state.doc);
+  expect(line.tiles).toMatchObject([
+    { id: original.id, markdown_text: "前\n\n后" },
+    { id: body.id },
+  ]);
+  session.acknowledge(
+    { ...board, revision: 2, tiles: [{ ...original, markdown_text: "前\n\n后" }, body] },
+    line.keys,
+  );
+  const staged = stageView(editor, session, "local");
+  const split = session.snapshot(editor, staged.doc, "local");
+  expect(split.tiles).toMatchObject([
+    { id: original.id, markdown_text: "前" },
+    { split_from: original.id, markdown_text: "后" },
+    { id: body.id },
+  ]);
   editor.destroy();
 });
 
@@ -130,6 +204,166 @@ test("长报告的自然段不各自占用瓦片额度", () => {
     ),
   );
   expect(session.snapshot(editor, doc).tiles).toHaveLength(1);
+  editor.destroy();
+});
+
+test("正文修订映射原选区，继续手改时保留没有数据版本的模型原文和不可用引用", () => {
+  const { editor, session, board } = documentWith([narrative, hidden, body]);
+  const doc = editor.state.doc;
+  editor.commands.setTextSelection(doc.content.size - 2);
+  const next = {
+    ...narrative,
+    authored_publication_version: undefined,
+    model_authored: true as const,
+    markdown_text: "**改写**\n\n第二段。",
+  };
+  const current = { ...board, revision: 2, tiles: [next, hidden, body] };
+  expect(session.receiveRevision(editor, current)).toBe(true);
+  expect(editor.state.selection.from).toBe(editor.state.doc.content.size - 2);
+  expect(editor.state.doc.firstChild!.textContent).toBe("改写");
+  expect(session.unchanged(session.snapshot(editor, editor.state.doc))).toBe(true);
+  const amended = editor.state.tr.insertText("中").doc;
+  expect(session.snapshot(editor, amended).tiles).toMatchObject([
+    { id: next.id, kind: "markdown", markdown_text: next.markdown_text },
+    { id: hidden.id, kind: "retain" },
+    { id: body.id, kind: "markdown", markdown_text: "前中后" },
+  ]);
+  expect(session.receiveRevision(editor, board)).toBe(false);
+  expect(session.receiveRevision(editor, { ...current, revision: 3, visibility: "shared" })).toBe(
+    false,
+  );
+  expect(session.receiveRevision(editor, { ...board, revision: 3, tiles: [narrative, body] })).toBe(
+    false,
+  );
+  expect(session.base).toBe(current);
+  editor.destroy();
+});
+
+test("模型仅修改人工正文中间一段并拆分来源，末段光标和继续编辑的身份不变", () => {
+  const { editor, session, board } = documentWith([
+    hidden,
+    { ...body, markdown_text: "一段。\n\n二段。\n\n末段。" },
+  ]);
+  editor.commands.setTextSelection(editor.state.doc.content.size - 2);
+  const current = {
+    ...board,
+    revision: 2,
+    tiles: [
+      hidden,
+      { ...body, markdown_text: "一段。" },
+      { ...body, id: "model", model_authored: true as const, markdown_text: "**精简**" },
+      { ...body, id: "last", markdown_text: "末段。" },
+    ],
+  };
+  expect(session.receiveRevision(editor, current)).toBe(true);
+  expect(editor.state.selection.from).toBe(editor.state.doc.content.size - 2);
+  expect(session.unchanged(session.snapshot(editor, editor.state.doc))).toBe(true);
+  const changed = session.snapshot(editor, editor.state.tr.insertText("手改").doc);
+  expect(changed.tiles).toMatchObject([
+    { id: hidden.id, kind: "retain" },
+    { id: body.id, markdown_text: "一段。" },
+    { id: "model", markdown_text: "**精简**" },
+    { id: "last", markdown_text: "末段手改。" },
+  ]);
+  editor.destroy();
+});
+
+test("首尾两段一起修订时不动中间的光标，撤销仅回退本地输入", () => {
+  const { editor, session, board } = documentWith([
+    { ...body, markdown_text: "甲。\n\n乙。\n\n丙。" },
+  ]);
+  editor.registerPlugin(history());
+  editor.commands.setTextSelection(editor.state.doc.firstChild!.nodeSize + 2);
+  editor.commands.insertContent({ type: "text", text: "手改" });
+  commit(session, session.snapshot(editor, editor.state.doc));
+  expect(
+    session.receiveRevision(editor, {
+      ...board,
+      revision: 3,
+      tiles: [
+        { ...body, model_authored: true, markdown_text: "第一段。" },
+        { ...body, id: "middle", markdown_text: "乙手改。" },
+        { ...body, id: "last", model_authored: true, markdown_text: "第三段。" },
+      ],
+    }),
+  ).toBe(true);
+  expect(editor.state.selection.$from.parent.textContent).toBe("乙手改。");
+  expect(editor.state.selection.$from.parentOffset).toBe(3);
+  expect(editor.commands.undo()).toBe(true);
+  expect(editor.state.doc.textContent).toBe("第一段。乙。第三段。");
+  expect(editor.commands.undo()).toBe(false);
+  editor.destroy();
+});
+
+test("一起改写中段、换图和重排，末段光标随正文移动，文末插入点不计作新增段落", () => {
+  const original = { ...body, markdown_text: "开头。\n\n原段。\n\n末段。" };
+  const { editor, session, board } = documentWith([visible, original]);
+  editor.commands.setTextSelection(editor.state.doc.content.size - 2);
+  const replacement = { ...visible, artifact_id: "replacement" } as BoardTileView;
+  const revised = [
+    { ...body, markdown_text: "开头。" },
+    { ...body, id: "model", model_authored: true as const, markdown_text: "新段。" },
+    { ...body, id: "tail", markdown_text: "末段。" },
+    replacement,
+  ];
+  expect(session.receiveRevision(editor, { ...board, revision: 2, tiles: revised })).toBe(true);
+  expect(editor.state.selection.$from.parent.textContent).toBe("末段。");
+  expect(editor.state.selection.$from.parentOffset).toBe(2);
+  expect(editor.state.doc.lastChild!.content.size).toBe(0);
+  expect(session.snapshot(editor, editor.state.tr.insertText("改").doc).tiles).toMatchObject([
+    { id: body.id, markdown_text: "开头。" },
+    { id: "model", markdown_text: "新段。" },
+    { id: "tail", markdown_text: "末段改。" },
+    { id: visible.id, artifact_id: "replacement" },
+  ]);
+  editor.destroy();
+});
+
+test("重复字串中插入或删减时只接纳已提交的修订", () => {
+  const { editor, session, board } = documentWith([{ ...body, markdown_text: "甲甲" }]);
+  for (const [index, markdown_text] of ["甲甲甲", "甲", "甲乙"].entries()) {
+    const current = { ...board, revision: index + 2, tiles: [{ ...body, markdown_text }] };
+    expect(session.receiveRevision(editor, current)).toBe(true);
+    expect(editor.state.doc.textContent).toBe(markdown_text);
+  }
+  editor.destroy();
+});
+
+test("报告换图调序后本地键跟随对应图块，选区跟随原文，撤销不会带回旧引用", () => {
+  const { editor, session, board } = documentWith([visible, body, hidden]);
+  editor.registerPlugin(history());
+  editor.commands.setTextSelection(3);
+  const changed = { ...visible, artifact_id: "replacement" } as BoardTileView;
+  const current = { ...board, revision: 2, tiles: [hidden, changed, body] };
+  expect(session.receiveRevision(editor, current)).toBe(true);
+  expect(editor.state.selection.$from.parent.textContent).toBe(body.markdown_text);
+  expect(editor.state.selection.$from.parentOffset).toBe(1);
+  expect(editor.state.doc.child(0).attrs.localKey).toBe(hidden.id);
+  expect(editor.state.doc.child(1).attrs.localKey).toBe(visible.id);
+  expect(session.tile(visible.id, current)).toBe(changed);
+  editor.commands.insertContent({ type: "text", text: "改" });
+  expect(session.snapshot(editor, editor.state.doc).tiles).toMatchObject([
+    { id: hidden.id, kind: "retain" },
+    { id: visible.id, artifact_id: "replacement" },
+    { id: body.id, markdown_text: "前改后" },
+  ]);
+  expect(editor.commands.undo()).toBe(true);
+  expect(editor.commands.undo()).toBe(false);
+  expect(session.unchanged(session.snapshot(editor, editor.state.doc))).toBe(true);
+  expect(
+    session.receiveRevision(editor, {
+      ...current,
+      revision: 3,
+      tiles: [...current.tiles, { ...visible, id: "extra" }],
+    }),
+  ).toBe(false);
+  expect(
+    session.receiveRevision(editor, {
+      ...current,
+      revision: 3,
+      tiles: [...current.tiles, { ...body, id: "extra" }],
+    }),
+  ).toBe(false);
   editor.destroy();
 });
 
@@ -196,11 +430,46 @@ test("在原文首尾回车补写时，继承了同一 origin 的新段不能抢
   commit(session, shot);
   expect(session.base.tiles[1]).toMatchObject({ authored_publication_version: "v1" });
   expect(session.unchanged(session.snapshot(editor, editor.state.doc))).toBe(true);
-  const edited = editor.state.tr.insertText("改", editor.state.doc.firstChild!.nodeSize + 1).doc;
-  const rewritten = session.snapshot(editor, edited);
-  expect(rewritten.tiles).toHaveLength(1);
-  commit(session, rewritten);
+  for (const pos of [
+    editor.state.doc.firstChild!.nodeSize,
+    editor.state.doc.content.size - editor.state.doc.lastChild!.nodeSize,
+  ]) {
+    const insertion = stageView(editor, session, "between", pos);
+    const split = session.snapshot(editor, insertion.doc, "between");
+    expect(split.tiles).toEqual(session.snapshot(editor, editor.state.doc).tiles);
+    expect(split.tiles[1]).toMatchObject({ id: source.id, markdown_text: source.markdown_text });
+  }
+  const middle = editor.state.doc.firstChild!.nodeSize + editor.state.doc.child(1).nodeSize;
+  const insertion = stageView(editor, session, "inside", middle);
+  expect(session.snapshot(editor, insertion.doc, "inside").tiles).toMatchObject([
+    { markdown_text: "前言" },
+    { id: source.id, markdown_text: "*原句*" },
+    { split_from: source.id, markdown_text: "结论  \n依据" },
+    { markdown_text: "后记" },
+  ]);
+  const edit = editor.state.tr.insertText("改", editor.state.doc.firstChild!.nodeSize + 1);
+  const rewritten = session.snapshot(editor, edit.doc);
+  expect(rewritten.tiles).toMatchObject([
+    { id: session.base.tiles[0]!.id },
+    { id: source.id, markdown_text: "结论  \n依据" },
+    { id: session.base.tiles[2]!.id, markdown_text: "后记" },
+  ]);
+  const rest = edit.doc.child(0).nodeSize + edit.doc.child(1).nodeSize + 1;
+  const all = session.snapshot(editor, edit.insertText("改", rest).doc);
+  expect(all.tiles).toHaveLength(1);
+  commit(session, all);
   expect(session.base.tiles[0]).not.toHaveProperty("authored_publication_version", "v1");
+  editor.destroy();
+});
+
+test("多段模型正文仅手改中段时保留可由服务端复核的来源，和相邻人工正文隔开", () => {
+  const source = { ...narrative, markdown_text: "甲。\n\n乙。\n\n丙。" };
+  const { editor, session } = documentWith([source, body]);
+  const edit = editor.state.tr.insertText("改", editor.state.doc.firstChild!.nodeSize + 1);
+  expect(session.snapshot(editor, edit.doc).tiles).toMatchObject([
+    { id: source.id, markdown_text: "甲。\n\n改乙。\n\n丙。" },
+    { id: body.id, markdown_text: body.markdown_text },
+  ]);
   editor.destroy();
 });
 
@@ -261,7 +530,7 @@ test("从空白文档写下的正文在插图前后持续改写，保留对应�
   const initial = session.snapshot(editor, editor.state.doc);
   commit(session, initial);
   const first = session.base.tiles[0]!;
-  const staged = stageView(editor, "pending", 0);
+  const staged = stageView(editor, session, "pending", 0);
   const insertion = session.snapshot(editor, staged.doc, "pending");
   expect(insertion.tiles[0]?.id).toBe(first.id);
   expect(insertion.index).toBe(0);

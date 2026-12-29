@@ -181,7 +181,7 @@ export function ChartStage({
   const drawing = mode === "chart";
   const readable = capabilities.has_readable_figure;
   const floor = embedded ? "min-h-0" : FULLSCREEN_FLOOR[shown];
-  const frame = `transition-opacity ${busy ? "opacity-60" : ""} ${fill ? `flex flex-1 flex-col ${floor}` : ""}`;
+  const frame = `transition-opacity ${busy ? "pa-refreshing" : ""} ${fill ? `flex flex-1 flex-col ${floor}` : ""}`;
 
   if (shown === "empty")
     return (

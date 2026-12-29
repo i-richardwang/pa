@@ -423,6 +423,22 @@ describe("卡片请求的取消与取代", () => {
       return { view, title, launch, press };
     }
 
+    test("探索首开用结果纸张占位，只展示当前地址已有的标题，不预填数据", async () => {
+      const { view, launch } = await openPage({ run: "run_a" });
+      const pending = () => view.container.querySelector('[data-slot="opening-card"]');
+      expect(pending()?.querySelector('[role="status"]')?.textContent).toBe("正在打开卡片");
+      expect(pending()?.querySelector("h2")).toBeNull();
+      expect(pending()?.querySelector('[data-slot="receipt-body"]')).not.toBeNull();
+      await asked("getCard")[0]!.answer(card("run_a"));
+      expect(pending()).toBeNull();
+      await rtl.act(async () => changeAddress({}));
+      await launch("view_one");
+      expect(pending()?.querySelector("h2")?.textContent).toBe("官方 view_one");
+      expect(pending()?.querySelector("[data-stage]")).toBeNull();
+      await launch("other");
+      expect(pending()?.querySelector("h2")).toBeNull();
+    });
+
     test("名单地址只在当前运行重开且目标单元格可下钻后请求，切换地址中止读取", async () => {
       const link = { run: "run_one", measure: "headcount", row: 0 };
       await openPage(link);

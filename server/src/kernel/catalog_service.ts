@@ -19,7 +19,7 @@ import { collectKnownCatalogMembers } from "../platform/access.ts";
 import type { GovernanceDirectory } from "../platform/governance.ts";
 import type { Principal } from "../platform/principal.ts";
 import { classifyPinIntent, pinnedStatus } from "../protocol/artifacts.ts";
-import type { BoardSummary, BoardView } from "../protocol/boards.ts";
+import { boardReadingOrder, type BoardSummary, type BoardView } from "../protocol/boards.ts";
 import type { BusinessTerm } from "../protocol/terms.ts";
 import type {
   AdminCatalogMetric,
@@ -28,6 +28,7 @@ import type {
   WorkspaceUnit,
 } from "../protocol/workspace.ts";
 import { describeRunForAgent } from "./agent_format.ts";
+import { paragraphLines } from "./board_text.ts";
 import type { CardAccess } from "./card_access.ts";
 import type { KernelPackage } from "./catalog_loader.ts";
 import {
@@ -451,7 +452,18 @@ export class CatalogService {
     }
     if (i.boards)
       result.boards = await Promise.all(
-        i.boards.map((id) => deps.boards?.get(principal, id) ?? unknownReference()),
+        i.boards.map(async (id) => {
+          const board = await (deps.boards?.get(principal, id) ?? unknownReference());
+          if (board.owner !== "self" || board.archived) return board;
+          return {
+            ...board,
+            tiles: boardReadingOrder(board).map((tile) =>
+              tile.kind === "markdown"
+                ? { ...tile, paragraph_lines: paragraphLines(tile.markdown_text) }
+                : tile,
+            ),
+          };
+        }),
       );
     if (i.terms !== undefined) result.terms = termsFor(ctx, deps, i.terms);
     if (i.run_id) {

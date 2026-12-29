@@ -21,10 +21,8 @@ import {
   Tag,
   TornPieces,
 } from "#/ui/index";
-import type { BriefHost } from "./brief_host";
+import { type BriefHost, PROPOSAL_STATE } from "./brief_host";
 import { ProposalChange, wordingOf } from "./ProposalChange";
-
-const SETTLED = { executed: "已完成", dismissed: "已忽略", expired: "已失效" } as const;
 
 const FIELDS: Record<EditableField, { label: string; maxLength: number }> = {
   title: { label: "标题", maxLength: 200 },
@@ -41,6 +39,7 @@ function verbOf(change: WriteChange): string {
     case "view.save":
       return "存为视图";
     case "board.write":
+      if ("revision" in change) return "应用修改";
       if (change.mode !== "create") return "添加";
       return boardLayout(change) === "document" ? "新建报告" : "新建看板";
     case "archive":
@@ -58,15 +57,29 @@ function proposalTarget({
   if (effect === "destructive") return undefined;
   const at = (path: string, id: string) => `${path}${encodeURIComponent(id)}`;
   const { board_id, view_id, metric_id, unit_id } = result;
-  if (board_id) return { label: "打开看板", href: at("/boards/", board_id) };
+  if (board_id) return { label: "打开原件", href: at("/boards/", board_id) };
   if (view_id) return { label: "打开视图", href: at("/explore?artifact=", view_id) };
   const metric = metric_id ?? unit_id;
   return metric ? { label: "打开指标", href: at("/explore?unit=", metric) } : undefined;
 }
 
+export function ProposalLink({ proposal, host }: { proposal: AgentProposal; host: BriefHost }) {
+  if (
+    proposal.status !== "executed" ||
+    (host.adjacentBoard && host.adjacentBoard === proposal.result?.board_id)
+  )
+    return null;
+  const target = proposalTarget(proposal);
+  return target ? (
+    <Button onClick={() => host.navigate(target.href)} size="xs" variant="tertiary">
+      {target.label}
+    </Button>
+  ) : null;
+}
+
 /**
- * A write the agent asked for. Nothing happens until its reader confirms it here, and what they
- * confirm is the change on show: one that has moved on since is refused and shown anew.
+ * A pending change can only be confirmed against the version on show.
+ * A completed change is a receipt, including when the user gave permission before sending.
  */
 export function ProposalCard({
   proposal,
@@ -81,6 +94,13 @@ export function ProposalCard({
   const [edited, setEdited] = useState<Partial<Record<EditableField, string>>>({});
   const [editing, setEditing] = useState(false);
 
+  const draftConflict =
+    !!host.unsavedBoard &&
+    change &&
+    (("board_id" in change && change.board_id === host.unsavedBoard) ||
+      (change.kind === "archive" &&
+        change.target_kind === "board" &&
+        change.target_id === host.unsavedBoard));
   const destructive = effect === "destructive";
   const pending = status === "pending";
   const executing = execute.isPending || status === "executing";
@@ -96,44 +116,58 @@ export function ProposalCard({
   const blank = overrides.title?.trim() === "";
   const failure =
     errorText(execute.error ?? dismiss.error) ?? (pending ? error_message : undefined);
-  const target = status === "executed" ? proposalTarget(proposal) : undefined;
-  const settled = status === "pending" || status === "executing" ? undefined : SETTLED[status];
+  const settled =
+    status === "pending" || status === "executing" ? undefined : PROPOSAL_STATE[status];
   const title = change ? writeHeadline(change) : proposal.title;
+
+  if (settled) {
+    return (
+      <section
+        aria-label={`提案 · ${title}`}
+        className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-caption text-secondary leading-5"
+        data-proposal={status}
+        data-proposal-id={id}
+        tabIndex={-1}
+      >
+        <span className="inline-flex shrink-0 items-center gap-1">
+          {status === "executed" && (
+            <CheckIcon aria-hidden="true" className="size-3.5 text-positive" />
+          )}
+          {settled}
+        </span>
+        <span className="min-w-0 flex-1 basis-32 wrap-anywhere">{title}</span>
+        <ProposalLink proposal={proposal} host={host} />
+      </section>
+    );
+  }
 
   return (
     <section
       aria-label={`提案 · ${title}`}
-      className={cn(
-        settled ? "rounded-2xl border border-hairline" : TORN,
-        (status === "dismissed" || status === "expired") && "text-secondary",
-      )}
+      className={TORN}
       data-proposal={status}
+      data-proposal-id={id}
+      data-change={change?.kind}
+      tabIndex={-1}
     >
       <TornPieces>
         <div
           className={cn(
             "flex min-w-0 flex-col gap-3 p-4",
-            !settled && TORN_PIECE,
-            destructive && !settled && "border-negative-strong/20",
+            TORN_PIECE,
+            destructive && "border-negative-strong/20",
           )}
         >
           <header className="flex items-start gap-2">
-            <h3 className="min-w-0 flex-1 wrap-anywhere font-medium text-heading leading-6">
+            <h3 className="min-w-0 flex-1 wrap-anywhere text-balance font-medium text-heading leading-6">
               {title}
             </h3>
-            {settled ? (
-              <span className="inline-flex shrink-0 items-center gap-1 text-caption text-ink-2 leading-6">
-                {status === "executed" ? (
-                  <CheckIcon aria-hidden="true" className="size-3.5 text-positive" />
-                ) : null}
-                {settled}
-              </span>
-            ) : busy ? (
+            {busy ? (
               <span className="shrink-0 text-caption text-ink-2 leading-6" role="status">
-                {executing ? "正在执行" : "正在忽略"}
+                {executing ? PROPOSAL_STATE.executing : "正在忽略"}
               </span>
             ) : (
-              <Tag tone={destructive ? "danger" : "warning"}>待确认</Tag>
+              <Tag tone={destructive ? "danger" : "warning"}>{PROPOSAL_STATE.pending}</Tag>
             )}
           </header>
           {pending && changed ? (
@@ -156,7 +190,12 @@ export function ProposalCard({
                 );
               })
             : null}
-          {change && !settled ? <ProposalChange change={change} editing={editing} /> : null}
+          {change ? <ProposalChange change={change} editing={editing} /> : null}
+          {pending && draftConflict && !unavailable_reason && (
+            <p role="status" className="text-caption text-secondary">
+              当前页有未保存的修改，保存后请重新核对提案。
+            </p>
+          )}
           {pending && unavailable_reason ? (
             <p className="text-secondary text-xs leading-5">暂时无法执行：{unavailable_reason}</p>
           ) : null}
@@ -165,66 +204,54 @@ export function ProposalCard({
               {failure}
             </p>
           ) : null}
-          {settled && target ? (
-            <Button
-              className="self-start"
-              onClick={() => host.navigate(target.href)}
-              size="xs"
-              variant="secondary"
-            >
-              {target.label}
-            </Button>
-          ) : null}
         </div>
-        {!settled && (
-          <footer
-            className={cn(
-              TORN_PIECE,
-              "flex flex-wrap items-center justify-end gap-2 px-4 py-3",
-              destructive && "border-negative-strong/20",
-            )}
-          >
-            {editable.length > 0 ? (
-              <Button
-                className="-ml-3 mr-auto md:-ml-2.5"
-                disabled={busy}
-                onClick={() => {
-                  setEditing(!editing);
-                  setEdited({});
-                }}
-                size="default"
-                variant="tertiary"
-              >
-                {editing ? "取消修改" : "修改文字"}
-              </Button>
-            ) : null}
+        <footer
+          className={cn(
+            TORN_PIECE,
+            "flex flex-wrap items-center justify-end gap-2 px-4 py-3",
+            destructive && "border-negative-strong/20",
+          )}
+        >
+          {editable.length > 0 ? (
             <Button
+              className="-ml-3 mr-auto md:-ml-2.5"
               disabled={busy}
-              loading={dismiss.isPending}
-              onClick={() => dismiss.mutate(id)}
+              onClick={() => {
+                setEditing(!editing);
+                setEdited({});
+              }}
               size="default"
               variant="tertiary"
             >
-              忽略
+              {editing ? "取消修改" : "修改文字"}
             </Button>
-            <Button
-              disabled={busy || blank || !change || Boolean(unavailable_reason)}
-              loading={executing}
-              onClick={() =>
-                change &&
-                execute.mutate({
-                  id,
-                  expect_digest: change.digest,
-                  ...(Object.keys(overrides).length > 0 && { overrides }),
-                })
-              }
-              size="default"
-              variant={destructive ? "primary-destructive" : "primary"}
-            >
-              {change ? verbOf(change) : "确认"}
-            </Button>
-          </footer>
-        )}
+          ) : null}
+          <Button
+            disabled={busy}
+            loading={dismiss.isPending}
+            onClick={() => dismiss.mutate(id)}
+            size="default"
+            variant="tertiary"
+          >
+            忽略
+          </Button>
+          <Button
+            disabled={busy || blank || !change || draftConflict || Boolean(unavailable_reason)}
+            loading={executing}
+            onClick={() =>
+              change &&
+              execute.mutate({
+                id,
+                expect_digest: change.digest,
+                ...(Object.keys(overrides).length > 0 && { overrides }),
+              })
+            }
+            size="default"
+            variant={destructive ? "primary-destructive" : "primary"}
+          >
+            {change ? verbOf(change) : "确认"}
+          </Button>
+        </footer>
       </TornPieces>
     </section>
   );

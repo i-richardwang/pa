@@ -1,6 +1,7 @@
 import {
   type AttributionColumnRole,
   attributionHeadline,
+  attributionTitle,
   attributionInsight,
   type AttributionPayload,
   attributionTable,
@@ -27,6 +28,7 @@ import { chipButton, quietButton, tag } from "./control_kit.tsx";
 import { DisclosureButton } from "./Disclosure.tsx";
 import { DivergingBar } from "./DivergingBar.tsx";
 import { MeasurePicker } from "./MeasurePicker.tsx";
+import { LoadingMark, ProgressNote } from "./LoadingMark.tsx";
 import { PanelError } from "./PanelError.tsx";
 import { readerError } from "./reader_error.ts";
 import { SIGN_TONE } from "./sign_tone.ts";
@@ -188,6 +190,43 @@ function ContributionRows({
   );
 }
 
+function ContributionSummary({
+  payload,
+  dimension: d,
+}: {
+  payload: AttributionPayload;
+  dimension: ExplainedDimension;
+}) {
+  const { measure, comparison_kind } = payload;
+  const time = comparison_kind === "time";
+  const change = time ? "变化" : "差异";
+  const part = (n: number) => formatContribution(n, measure).text;
+  return (
+    <div className="space-y-1 rounded-lg bg-surface-secondary px-3 py-2 leading-5">
+      <p className="font-book text-primary">{attributionInsight(payload, d).summary}</p>
+      {d.kind === "weighted_change" && (
+        <div className="flex flex-wrap gap-x-5 text-secondary tabular-nums">
+          <span>
+            自身贡献合计{" "}
+            <strong className="font-medium text-primary">{part(d.rate_effect_total)}</strong>
+          </span>
+          <span>
+            构成贡献合计{" "}
+            <strong className="font-medium text-primary">{part(d.mix_effect_total)}</strong>
+          </span>
+        </div>
+      )}
+      {d.kind !== "weighted_deviation" && !isSameSign(d) && (
+        <p className="tabular-nums">
+          {time ? "增加" : "正向"}合计 {part(d.positive_total)} · {time ? "减少" : "负向"}合计{" "}
+          {part(d.negative_total)} · {d.kind === "additive_structure" ? "净额" : `净${change}`}{" "}
+          {part(payload.delta ?? payload.current_total)}
+        </p>
+      )}
+    </div>
+  );
+}
+
 function Breakdown({
   payload,
   dimension: d,
@@ -200,36 +239,11 @@ function Breakdown({
   const [open, setOpen] = useState(false);
   const [all, setAll] = useState(false);
   const id = useId();
-  const { measure, comparison_kind } = payload;
-  const time = comparison_kind === "time";
-  const change = time ? "变化" : "差异";
-  const part = (n: number) => formatContribution(n, measure).text;
+  const { measure } = payload;
   const table = attributionTable(payload, d);
   const shown = all ? d.slices.length : Math.min(DEFAULT_ATTRIBUTION_SLICES, d.slices.length);
   return (
     <div data-breakdown={d.kind} data-dimension={d.key} className="space-y-2.5">
-      <div className="space-y-1 rounded-lg bg-surface-secondary px-3 py-2 leading-5">
-        <p className="font-book text-primary">{attributionInsight(payload, d).summary}</p>
-        {d.kind === "weighted_change" && (
-          <div className="flex flex-wrap gap-x-5 text-secondary tabular-nums">
-            <span>
-              自身贡献合计{" "}
-              <strong className="font-medium text-primary">{part(d.rate_effect_total)}</strong>
-            </span>
-            <span>
-              构成贡献合计{" "}
-              <strong className="font-medium text-primary">{part(d.mix_effect_total)}</strong>
-            </span>
-          </div>
-        )}
-        {d.kind !== "weighted_deviation" && !isSameSign(d) && (
-          <p className="tabular-nums">
-            {time ? "增加" : "正向"}合计 {part(d.positive_total)} · {time ? "减少" : "负向"}合计{" "}
-            {part(d.negative_total)} · {d.kind === "additive_structure" ? "净额" : `净${change}`}{" "}
-            {part(payload.delta ?? payload.current_total)}
-          </p>
-        )}
-      </div>
       <div className="flex flex-wrap items-center gap-x-2 text-secondary leading-5">
         <span>{payload.calculation}</span>
         {"denominator_title" in d && <span>体量按{d.denominator_title}计算。</span>}
@@ -292,6 +306,7 @@ function pickDimension(
 }
 
 type PanelProps = {
+  frameTitle?: string;
   explore?: (dimension: string) => Explore;
 } & (
   | { attribution: AttributionPayload; explain?: CardHost["explain"] }
@@ -365,11 +380,7 @@ export function AttributionPanel(props: PanelProps) {
           onRetry={() => setTransition({ status: "loading", request: transition.request })}
         />
       );
-    return (
-      <p role="status" className="text-secondary">
-        正在按维度拆解…
-      </p>
-    );
+    return <ProgressNote>正在按维度拆解…</ProgressNote>;
   }
 
   const { data } = display;
@@ -379,10 +390,9 @@ export function AttributionPanel(props: PanelProps) {
   const dimension = data.dimensions.find((d) => d.key === display.dimension) ?? data.dimensions[0];
   const options = explain ? available_dimensions : data.dimensions;
   const { total, change } = attributionHeadline(data);
+  const metricName = measureTitle(measure);
   const actions =
-    !loading && dimension && canExploreAttribution(data, dimension)
-      ? explore?.(dimension.key)
-      : undefined;
+    dimension && canExploreAttribution(data, dimension) ? explore?.(dimension.key) : undefined;
   const weightedScan = data.dimensions.some(
     (d) => d.status === "explained" && d.kind === "weighted_change",
   );
@@ -399,7 +409,7 @@ export function AttributionPanel(props: PanelProps) {
   }
   const select = (dim: string) => choose(measure.key, dim);
   return (
-    <div aria-busy={loading} className="@container flex min-w-0 flex-col gap-2.5 text-xs">
+    <div className="@container flex min-w-0 flex-col gap-2.5 text-xs">
       <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
         {explain && measures.length > 1 ? (
           <MeasurePicker
@@ -413,9 +423,9 @@ export function AttributionPanel(props: PanelProps) {
               choose(m, keep ? dimension?.key : target.default_dimension);
             }}
           />
-        ) : (
-          <span className="font-book">{measureTitle(measure)}</span>
-        )}
+        ) : props.frameTitle !== attributionTitle(metricName) ? (
+          <span className="font-book">{metricName}</span>
+        ) : null}
         {data.comparison_label && <span className={tag}>{data.comparison_label}</span>}
         <strong className="font-medium text-base text-primary tabular-nums">{total}</strong>
         {change && (
@@ -428,11 +438,14 @@ export function AttributionPanel(props: PanelProps) {
             ? `${periodsInText(reference_label)} → ${periodsInText(current_label)}`
             : periodsInText(current_label)}
         </span>
+        {change && isPercent(measure) && (
+          <span className="text-secondary">差值按原值计算，保留两位小数</span>
+        )}
       </div>
       {!!data.scope?.length && <p className="wrap-anywhere text-secondary">{dotted(data.scope)}</p>}
       {data.scope_note && <p className="text-secondary">{data.scope_note}</p>}
       {data.scope_changed && <p className="text-secondary">{ATTRIBUTION_SCOPE_CHANGED}</p>}
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="relative flex flex-wrap items-center gap-2 pr-5">
         {options.length > 1 || (!dimension && options.length) ? (
           <CardMenu
             label={`切换拆解维度，当前为${dimension?.title ?? "未选择"}`}
@@ -464,12 +477,18 @@ export function AttributionPanel(props: PanelProps) {
           </button>
         )}
         {loading && (
-          <span role="status" className="text-secondary">
-            {scanning ? "正在扫描各维度…" : "正在切换拆解…"}
+          <span role="status" className="absolute right-0 top-2 flex text-secondary">
+            <LoadingMark size="small" decorative />
+            <span className="sr-only">{scanning ? "正在扫描各维度…" : "正在切换拆解…"}</span>
           </span>
         )}
         {actions?.group && (
-          <button type="button" className={`ml-auto ${quietButton}`} onClick={actions.group}>
+          <button
+            type="button"
+            className={`ml-auto ${quietButton}`}
+            disabled={loading}
+            onClick={loading ? undefined : actions.group}
+          >
             {dimension?.status === "unconserved" ? "在主卡按此维度查看" : "按此维度查看主卡"}
           </button>
         )}
@@ -480,7 +499,18 @@ export function AttributionPanel(props: PanelProps) {
           onRetry={() => setTransition({ status: "loading", request: transition.request })}
         />
       )}
-      <div className={`space-y-2.5 transition-opacity ${loading ? "opacity-60" : ""}`}>
+      <div
+        aria-busy={loading}
+        className={`space-y-2.5 transition-opacity ${loading ? "pa-refreshing" : ""}`}
+      >
+        {dimension?.status === "explained" ? (
+          <ContributionSummary payload={data} dimension={dimension} />
+        ) : (
+          <p className="flex items-center gap-1.5 text-secondary">
+            {dimension?.status === "protected" && <LockKeyhole className="size-3.5" />}
+            {dimension?.reason ?? "没有可自动扫描的分类维度，请选择一个维度。"}
+          </p>
+        )}
         {data.scanned && !!data.dimensions.length && (
           <div className="space-y-1">
             {weightedScan && (
@@ -503,18 +533,13 @@ export function AttributionPanel(props: PanelProps) {
             </fieldset>
           </div>
         )}
-        {dimension?.status === "explained" ? (
+        {dimension?.status === "explained" && (
           <Breakdown
             key={`${measure.key}/${dimension.key}`}
             payload={data}
             dimension={dimension}
-            filter={actions?.filter}
+            filter={loading ? undefined : actions?.filter}
           />
-        ) : (
-          <p className="flex items-center gap-1.5 text-secondary">
-            {dimension?.status === "protected" && <LockKeyhole className="size-3.5" />}
-            {dimension?.reason ?? "没有可自动扫描的分类维度，请选择一个维度。"}
-          </p>
         )}
       </div>
       {!!data.redacted_dimensions && (

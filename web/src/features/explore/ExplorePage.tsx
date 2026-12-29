@@ -26,6 +26,8 @@ import {
   useSetTitlebarActions,
   Button,
   IconButton,
+  Receipt,
+  Skeleton,
   Spinner,
 } from "#/ui/index";
 import { HistoryIcon, ChevronLeftIcon, PlusIcon } from "lucide-react";
@@ -51,6 +53,35 @@ type CardDialog = { entry: ExploreEntry; addressKey: string } & (
   | { kind: "save" | "board"; saveSource: SaveSource }
   | { kind: "certify" | "save_metric" }
 );
+
+function OpeningCard({ title }: { title?: string }) {
+  return (
+    <div className="pa-result-sheet pa-progress" data-workspace="" data-slot="opening-card">
+      <Receipt
+        heading={
+          <header className="space-y-3 pt-1">
+            {title ? (
+              <h2 className="wrap-anywhere">{title}</h2>
+            ) : (
+              <div className="flex h-7 items-center">
+                <Skeleton className="h-5 w-2/5 max-w-52" />
+              </div>
+            )}
+            <Skeleton className="h-3 w-3/5 max-w-80" />
+          </header>
+        }
+      >
+        <div
+          role="status"
+          className="flex min-h-48 items-center justify-center gap-1.5 text-caption text-secondary"
+        >
+          <Spinner size="sm" />
+          正在打开卡片
+        </div>
+      </Receipt>
+    </div>
+  );
+}
 
 export function ExplorePage({
   search,
@@ -99,7 +130,8 @@ export function ExplorePage({
     setPastTitle(false);
     if (!root || !title || typeof IntersectionObserver === "undefined") return;
     const observer = new IntersectionObserver(
-      ([entry]) => {
+      (entries) => {
+        const entry = entries.at(-1);
         if (entry) setPastTitle(entry.boundingClientRect.bottom <= (entry.rootBounds?.top ?? 0));
       },
       { root },
@@ -341,9 +373,7 @@ export function ExplorePage({
                 visit={current.visit}
               />
             ) : !cards.failure ? (
-              <div className="m-auto">
-                <Spinner aria-label="正在打开卡片" size="lg" />
-              </div>
+              <OpeningCard title={cards.openingTitle} />
             ) : null}
           </DocumentColumn>
         </section>

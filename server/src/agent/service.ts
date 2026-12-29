@@ -50,6 +50,8 @@ const agentTurnInput = z.strictObject({
   idempotency_key: id.optional(),
   /** The card the question is about; the turn is refused when the caller may not open it. */
   handoff: z.strictObject({ run_id: id }).optional(),
+  /** The sender authorized revisions of this version only. Never part of a model tool input. */
+  direct_edit: z.strictObject({ board_id: id, revision: z.int().positive() }).optional(),
   /** Explicit references are resolved under the sender’s grant before starting a turn. */
   context: z
     .strictObject({
@@ -152,7 +154,14 @@ export class KernelAgentService {
   async start(principal: Principal, rawInput: unknown): Promise<AgentTurnReceipt> {
     const parsed = agentTurnInput.safeParse(rawInput);
     if (!parsed.success) throw new AgentRequestError(400, "VALIDATION_ERROR", "对话请求格式不正确");
-    const { session_id, message, handoff, context = {}, idempotency_key } = parsed.data;
+    const {
+      session_id,
+      message,
+      handoff,
+      context = {},
+      direct_edit,
+      idempotency_key,
+    } = parsed.data;
     const { userId } = principal;
     this.reclaim();
     const repeated = idempotency_key && this.store.startedBy(userId, idempotency_key, session_id);
@@ -171,6 +180,8 @@ export class KernelAgentService {
       ),
     );
     if (context.board_id) mentionKeys.add(`board:${context.board_id}`);
+    if (direct_edit && !mentionKeys.has(`board:${direct_edit.board_id}`))
+      throw new AgentRequestError(400, "VALIDATION_ERROR", "直接修改须引用当前看板或报告");
     if (context.unit_id)
       mentionKeys.add(
         ["metric", context.unit_id, context.unit_version]
@@ -228,6 +239,14 @@ export class KernelAgentService {
       questionId,
       prompt: message,
       page: { ...context, cards },
+      directEdit: direct_edit && {
+        ...direct_edit,
+        apply: async (id, digest, signal) => {
+          const reader = await this.current(principal);
+          signal.throwIfAborted();
+          return this.executeProposal(reader, id, { expect_digest: digest }, { signal });
+        },
+      },
       proposals: proposals
         .map(({ proposal }) => proposal)
         .filter((p) => !p.resolved_at || p.resolved_at >= (last?.created_at ?? "")),

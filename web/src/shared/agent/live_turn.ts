@@ -40,7 +40,7 @@ const replaceBy = <T, K extends keyof T>(items: readonly T[] = [], item: T, key:
 
 /** Attaches a proposal to its step: the server announces it right after the call ends. */
 function proposed(trace: readonly TraceStep[] = [], proposal_id: string): TraceStep[] {
-  const last = trace.findLastIndex((s) => s.kind === "tool" && s.status === "succeeded");
+  const last = trace.findLastIndex((s) => s.kind === "tool" && s.status !== "running");
   return trace.map((step, i) => (i === last ? { ...step, proposal_id } : step));
 }
 

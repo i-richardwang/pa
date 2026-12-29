@@ -24,11 +24,11 @@ export function AuthFrame({
         <div className="mb-8">
           <ProductMark />
         </div>
-        <h1 className="font-medium text-hero" id={headingId}>
+        <h1 className="text-balance break-all font-medium text-hero" id={headingId}>
           {title}
         </h1>
         {description ? (
-          <p className="mt-1.5 text-secondary text-sm leading-6 [overflow-wrap:anywhere]">
+          <p className="mt-1.5 text-balance break-all text-secondary text-sm leading-6">
             {description}
           </p>
         ) : null}

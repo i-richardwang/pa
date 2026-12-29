@@ -24,6 +24,7 @@ import {
   DocumentSpanSchema,
   GRID_COLUMNS,
   insertRow,
+  isModelText,
   type MarkdownTile,
   MAX_BOARD_TEXT,
   MAX_BOARD_TILES,
@@ -37,6 +38,7 @@ import {
 } from "../protocol/boards.ts";
 import type { SqliteDatabase } from "../storage/sqlite.ts";
 import { requestedId } from "./audit_service.ts";
+import { sameProse, sharesBlock } from "./board_text.ts";
 import type { OpenCard } from "./card_access.ts";
 import { kernelErrors } from "./errors.ts";
 import type { ExecutionEnvelope } from "./execution.ts";
@@ -125,7 +127,11 @@ export const boardUpdateInput = z.strictObject({
       z.discriminatedUnion("kind", [
         z.strictObject({ id: entityId.optional(), ...artifactTile }),
         z.strictObject({ kind: z.literal("retain"), id: entityId, layout: tileLayout }),
-        z.strictObject({ id: entityId.optional(), ...markdownTile }),
+        z.strictObject({
+          id: entityId.optional(),
+          split_from: entityId.optional(),
+          ...markdownTile,
+        }),
       ]),
     )
     .max(MAX_BOARD_TILES)
@@ -219,10 +225,70 @@ export type NewTile = TileContent & { size: Pick<TileLayout, "w" | "h"> };
 
 export type BoardCreateTile = z.output<typeof boardCreateInput>["tiles"][number];
 type BoardDraft = Omit<z.output<typeof boardCreateInput>, "tiles">;
+export type PatchTile =
+  | (TileInput & { split_from?: string })
+  | { kind: "retain"; id: string; layout: TileLayout };
 type BoardPatch = Omit<z.output<typeof boardUpdateInput>, "tiles"> & {
-  tiles?: readonly (TileInput | { kind: "retain"; id: string; layout: TileLayout })[];
+  tiles?: readonly PatchTile[];
 };
 type BoardTarget = { id: string; revision: number; after_tile_id?: string } | BoardDraft;
+
+/** Only the owner’s persisted source at the submitted revision can vouch for a split. */
+function documentOrigins(
+  existing: TileRecord[],
+  next: readonly PatchTile[],
+  mode: BoardLayout,
+  revision?: number,
+) {
+  const origins = new Map<PatchTile, MarkdownTile>();
+  const ids = new Set(next.map((t) => t.id));
+  type Text = Extract<PatchTile, { kind: "markdown" }>;
+  const texts = next.filter((t): t is Text => t.kind === "markdown");
+  for (const id of new Set(texts.flatMap((t) => (t.split_from ? [t.split_from] : [])))) {
+    const source = existing.find((t) => t.id === id);
+    const parts = texts.filter((t) => t.id === id || t.split_from === id);
+    if (
+      mode !== "document" ||
+      !revision ||
+      source?.kind !== "markdown" ||
+      !isModelText(source) ||
+      parts[0]?.id !== id ||
+      parts.some((t) => t.split_from && t.id) ||
+      !sameProse(
+        source.markdown_text,
+        parts.map((t) => t.markdown_text),
+      )
+    )
+      throw kernelErrors.validation("拆分的文字与本页原文不符，请重新读取后再试");
+    for (const t of parts) origins.set(t, source);
+  }
+  if (mode !== "document" || !revision) return origins;
+  // Undoing an insertion rejoins the same surviving row with its removed neighbours.
+  for (const tile of texts) {
+    if (!tile.id || origins.has(tile)) continue;
+    const i = existing.findIndex((t) => t.id === tile.id);
+    const source = existing[i];
+    if (
+      source?.kind !== "markdown" ||
+      !isModelText(source) ||
+      source.markdown_text === tile.markdown_text
+    )
+      continue;
+    const fragments = [source.markdown_text];
+    for (const row of existing.slice(i + 1)) {
+      if (ids.has(row.id)) break;
+      if (row.kind !== "markdown") continue;
+      if (
+        !isModelText(row) ||
+        source.authored_publication_version !== row.authored_publication_version
+      )
+        break;
+      fragments.push(row.markdown_text);
+    }
+    if (sameProse(tile.markdown_text, fragments)) origins.set(tile, source);
+  }
+  return origins;
+}
 
 export interface KernelBoardServiceOptions {
   db: SqliteDatabase;
@@ -254,7 +320,7 @@ export function requireRoom(tiles: number): void {
     throw kernelErrors.validation(`看板最多容纳 ${MAX_BOARD_TILES} 个瓦片`);
 }
 
-const BOARD_MOVED = "看板刚在别处改过，请用最新内容再试一次";
+export const BOARD_MOVED = "看板刚在别处改过，请用最新内容再试一次";
 const UNAVAILABLE_TILE = "这个视图已归档，或你没有查看权限";
 
 function sameArtifactPins(a: KernelArtifactRecord, b: KernelArtifactRecord): boolean {
@@ -283,6 +349,15 @@ function toBoard(row: Record<string, unknown>): BoardRecord {
   };
 }
 
+function textOrigin(row?: Record<string, unknown>) {
+  return {
+    ...(row?.model_authored === 1 && { model_authored: true as const }),
+    ...(typeof row?.authored_publication_version === "string" && {
+      authored_publication_version: row.authored_publication_version,
+    }),
+  };
+}
+
 function toTile(row: Record<string, unknown>): TileRecord {
   const base = {
     id: String(row.id),
@@ -296,9 +371,7 @@ function toTile(row: Record<string, unknown>): TileRecord {
         ...base,
         kind: "markdown",
         markdown_text: String(row.markdown_text),
-        ...(typeof row.authored_publication_version === "string" && {
-          authored_publication_version: row.authored_publication_version,
-        }),
+        ...textOrigin(row),
       };
 }
 
@@ -402,7 +475,7 @@ export class KernelBoardService {
     const row = copy_of
       ? (this.db
           .prepare(
-            `SELECT t.authored_publication_version FROM kernel_board_tile t
+            `SELECT t.authored_publication_version, t.model_authored FROM kernel_board_tile t
              JOIN kernel_board b ON b.id = t.board_id
              WHERE t.id = ? AND t.markdown_text = ?
                AND (b.owner_id = ? OR (b.visibility = 'shared' AND b.archived_at IS NULL))`,
@@ -411,10 +484,7 @@ export class KernelBoardService {
           | Record<string, unknown>
           | undefined)
       : undefined;
-    const authored = row?.authored_publication_version;
-    return typeof authored === "string"
-      ? { ...tile, authored_publication_version: authored }
-      : tile;
+    return { ...tile, ...textOrigin(row) };
   }
 
   private createRecord(principal: Principal, input: BoardDraft, tiles: readonly TileInput[]) {
@@ -482,6 +552,11 @@ export class KernelBoardService {
       throw kernelErrors.conflict("有视图已不可用，请先移出再保存");
   }
 
+  /** Apply an approved revision under the same write lock as any views it creates. */
+  applyRevision(principal: Principal, board: BoardView, tiles: readonly PatchTile[]) {
+    return this.updateRecord(principal, board.id, { revision: board.revision, tiles });
+  }
+
   private updateRecord(principal: Principal, boardId: string, input: BoardPatch) {
     const board = this.owned(principal, boardId);
     const existing = this.tilesOf([board.id]).get(board.id) ?? [];
@@ -498,15 +573,31 @@ export class KernelBoardService {
         throw kernelErrors.validation("瓦片 id 只能引用本看板已有的瓦片，新瓦片请省略 id");
       if (new Set(ids).size !== ids.length) throw kernelErrors.validation("瓦片 id 不能重复");
     }
+    const origins = input.tiles
+      ? documentOrigins(existing, input.tiles, board.layout_mode, input.revision)
+      : undefined;
     const tiles = input.tiles?.map((t): TileInput => {
       const old = existing.find((o) => o.id === t.id);
-      // Only text left as it was keeps the publication it was written against.
-      if (
-        t.kind === "markdown" &&
-        old?.kind === "markdown" &&
-        t.markdown_text === old.markdown_text
-      )
-        return { ...old, layout: t.layout };
+      if (t.kind === "markdown") {
+        const origin = origins?.get(t);
+        if (origin)
+          return {
+            kind: "markdown",
+            id: t.id,
+            layout: t.layout,
+            markdown_text: t.markdown_text,
+            model_authored: true,
+            ...(origin.authored_publication_version && {
+              authored_publication_version: origin.authored_publication_version,
+            }),
+          };
+        if (
+          old?.kind === "markdown" &&
+          isModelText(old) &&
+          (t.markdown_text === old.markdown_text || sharesBlock(old.markdown_text, t.markdown_text))
+        )
+          return { ...old, layout: t.layout, markdown_text: t.markdown_text };
+      }
       if (t.kind !== "retain") return t;
       if (old?.kind !== "artifact") throw kernelErrors.validation("保留的视图必须属于当前看板");
       return { id: old.id, kind: "artifact", artifact_id: old.artifact_id, layout: t.layout };
@@ -1179,7 +1270,7 @@ export class KernelBoardService {
     at: string,
   ): void {
     const insert = this.db.prepare(
-      "INSERT INTO kernel_board_tile(id, board_id, kind, artifact_id, markdown_text, authored_publication_version, layout_json, position, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO kernel_board_tile(id, board_id, kind, artifact_id, markdown_text, authored_publication_version, model_authored, layout_json, position, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     );
     tiles.forEach((tile, position) => {
       const id = tile.id ?? randomUUID();
@@ -1190,6 +1281,7 @@ export class KernelBoardService {
         tile.kind === "artifact" ? tile.artifact_id : null,
         tile.kind === "markdown" ? tile.markdown_text : null,
         (tile.kind === "markdown" && tile.authored_publication_version) || null,
+        tile.kind === "markdown" && isModelText(tile) ? 1 : 0,
         JSON.stringify(tile.layout),
         position,
         createdAt.get(id) ?? at,

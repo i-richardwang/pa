@@ -87,7 +87,7 @@ function ConsentForm({ parsed }: { parsed: OAuthRequest }): ReactElement {
       title={
         // When the line is too long it breaks between who asks and what for.
         <>
-          <span className="inline-block">允许「{clientName}」</span>
+          <span className="inline-block text-balance">允许「{clientName}」</span>
           <span className="inline-block">访问 PA？</span>
         </>
       }

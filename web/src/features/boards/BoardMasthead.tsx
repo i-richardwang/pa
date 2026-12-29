@@ -1,8 +1,9 @@
 import { boardLayout, type BoardView } from "@pa/server/console-protocol";
 import { type OrgScope, periodText } from "@pa/kernel/protocol";
-import { useQuery } from "@tanstack/react-query";
+import { LoadingMark } from "@pa/result-view";
+import { useIsFetching, useQuery } from "@tanstack/react-query";
 import { type ReactElement, type ReactNode, useState } from "react";
-import { orgDirectoryQueryOptions, sessionQueryOptions } from "#/queries";
+import { orgDirectoryQueryOptions, queryKeys, sessionQueryOptions } from "#/queries";
 import { TextIcon } from "lucide-react";
 import { Button, isComposingKey, useCommittedText, Tag, Textarea } from "#/ui/index";
 import { cn } from "#/lib/cn";
@@ -104,12 +105,23 @@ function HeadingField({
   );
 }
 
+/** One indicator for this board's active runs, with the same footprint at rest. */
+function BoardProgress({ boardId }: { boardId: string }) {
+  const pending = useIsFetching({ queryKey: queryKeys.boards.tileRuns(boardId), type: "active" });
+  return (
+    <span className="flex size-3 shrink-0 text-secondary">
+      {pending > 0 && <LoadingMark size="small" label="正在更新看板视图" />}
+    </span>
+  );
+}
+
 export function BoardMasthead({
   board,
   editor,
   heading,
   watermark,
   latest,
+  filterAction,
   children,
 }: {
   board: BoardView;
@@ -118,6 +130,7 @@ export function BoardMasthead({
   watermark: string | null;
   /** Whether the views are shown on the latest data instead of what they were pinned to. */
   latest: boolean;
+  filterAction?: ReactNode;
   /** The board's filters. */
   children?: ReactNode;
 }): ReactElement {
@@ -144,18 +157,19 @@ export function BoardMasthead({
       ) : null}
       <div
         className={cn(
-          "relative flex min-w-0 items-center gap-2",
-          boardLayout(board) === "document" &&
-            board.owner === "self" &&
-            !showDescription &&
-            "@max-sm/board:pr-7",
+          "relative flex min-w-0 flex-wrap items-center gap-2 @max-xs/board:gap-1",
+          editor && !showDescription && "@max-sm/board:pr-7",
         )}
       >
-        {board.preset === "report" ? <Tag>已定稿</Tag> : null}
-        {board.archived ? <Tag>已归档</Tag> : null}
-        <p className="wrap-anywhere text-pretty text-caption text-secondary tabular-nums">
-          {boardFacts(board, watermark, latest, granted, !!editor)}
-        </p>
+        <div className="flex min-w-0 items-center gap-2 @max-xs/board:gap-1">
+          {board.preset === "report" ? <Tag>已定稿</Tag> : null}
+          {board.archived ? <Tag>已归档</Tag> : null}
+          <p className="wrap-anywhere text-pretty text-caption text-secondary tabular-nums @max-xs/board:text-2xs">
+            {boardFacts(board, watermark, latest, granted, !!editor)}
+          </p>
+          {children && <BoardProgress boardId={board.id} />}
+        </div>
+        {filterAction}
         {editor && !showDescription ? (
           <Button
             size="xs"

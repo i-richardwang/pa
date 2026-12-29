@@ -17,6 +17,7 @@ import {
 } from "@pa/kernel/protocol";
 import { useId, useState } from "react";
 import { DisclosureButton } from "./Disclosure.tsx";
+import { ProgressNote } from "./LoadingMark.tsx";
 import { PanelError } from "./PanelError.tsx";
 import { DEPARTURE, MetricChanges } from "./RecipeDiffView.tsx";
 import { gateText } from "./RunBasis.tsx";
@@ -292,11 +293,7 @@ export function BaselinePanel({
           {periodText(baseline.comparison.reference_label)}
         </p>
       )}
-      {loading && (
-        <p role="status" className="text-secondary">
-          正在计算官方指标…
-        </p>
-      )}
+      {loading && <ProgressNote>正在计算官方指标…</ProgressNote>}
       {error && <PanelError message={error} onRetry={onRetry} />}
       {baseline?.comparison.reference_exclusions?.map((gate) => (
         <p key={JSON.stringify(gate)} className="text-secondary">

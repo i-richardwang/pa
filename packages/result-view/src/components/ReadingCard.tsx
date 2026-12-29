@@ -8,13 +8,20 @@ import {
   dotted,
   resultContext,
 } from "@pa/kernel/protocol";
-import { Download, ExternalLink, Minimize2 } from "lucide-react";
+import {
+  BookmarkPlus,
+  Copy,
+  Download,
+  Ellipsis,
+  ExternalLink,
+  Minimize2,
+  SlidersHorizontal,
+} from "lucide-react";
 import { createPortal } from "react-dom";
-import type { ReactNode } from "react";
 import type { ReadingCardHost, SaveSource } from "../card_host.ts";
 import { IconButton } from "./IconButton.tsx";
 import { ActionButton } from "./ActionButton.tsx";
-import { CardTitle, ConditionSummary } from "./CardHeader.tsx";
+import { CardTitle, ConditionSummary, tileCaliberEntry } from "./CardHeader.tsx";
 import {
   MeasureWarnings,
   StageNotes,
@@ -25,6 +32,9 @@ import {
 import { ChartStage, stagePicker, StageSwitches } from "./ChartStage.tsx";
 import { compareSummary, ComparisonNotice, DiffBanner } from "./ComparisonView.tsx";
 import { DefinitionHost, MeasureInfo, titledMeasure } from "./MeasureDefinition.tsx";
+import { CardMenu, type MenuEntry } from "./CardMenu.tsx";
+import { iconTrigger } from "./control_kit.tsx";
+import { presentationEntries } from "./StageControls.tsx";
 import { CardFooter } from "./RunBasis.tsx";
 
 export interface ReadingCardProps<H extends ReadingCardHost = ReadingCardHost> {
@@ -35,7 +45,9 @@ export interface ReadingCardProps<H extends ReadingCardHost = ReadingCardHost> {
   tools?: HTMLElement | null;
   /** Undefined keeps the measure on the stage, null hides it. */
   pickerSlot?: HTMLElement | null;
-  saveAction?: (source: SaveSource) => ReactNode;
+  saveEntries?: (source: SaveSource) => MenuEntry[];
+  /** Group presentation, provenance and host actions in one menu beside the title. */
+  condensedTools?: boolean;
   expanded?: boolean;
   onExpandedChange?: (expanded: boolean) => void;
 }
@@ -102,7 +114,8 @@ export function ReadingCard<H extends ReadingCardHost>({
   pickerSlot,
   expanded,
   onExpandedChange,
-  saveAction,
+  saveEntries,
+  condensedTools,
 }: ReadingCardProps<H>) {
   const {
     copyText,
@@ -124,7 +137,37 @@ export function ReadingCard<H extends ReadingCardHost>({
   const host = { copyText, drilldown, exportCsv };
   const { stage, table, actions } = useCardStage(payload, host, fullscreen);
   const { shown, stageKind } = stage.presentation;
-  const save = saveAction?.(stage.presentation.saveSource);
+  const saves = saveEntries?.(stage.presentation.saveSource) ?? [];
+  const folded = condensedTools && !fullscreen && tools !== undefined;
+  const menuLabel = folded ? "卡片操作" : "保存这张卡片";
+  let entries = saves;
+  if (folded) {
+    entries = [tileCaliberEntry(payload, { copyText, metricRecipe })];
+    if (onExplore)
+      entries.push({
+        key: "explore",
+        label: "在探索中调整",
+        icon: <SlidersHorizontal />,
+        onSelect: onExplore,
+      });
+    if (actions.copyTable)
+      entries.push({ key: "copy", label: "复制表格", icon: <Copy />, onSelect: actions.copyTable });
+    const modes = actions.display ? presentationEntries(actions.display) : [];
+    for (const group of [saves, modes]) {
+      const [first, ...rest] = group;
+      if (first) entries.push({ ...first, divider: true }, ...rest);
+    }
+  }
+  const menu = entries.length > 0 && (
+    <CardMenu
+      label={menuLabel}
+      title={menuLabel}
+      className={iconTrigger}
+      align="end"
+      trigger={folded ? <Ellipsis /> : <BookmarkPlus />}
+      entries={entries}
+    />
+  );
   const summary =
     !fullscreen &&
     shown === "kpi" &&
@@ -157,7 +200,7 @@ export function ReadingCard<H extends ReadingCardHost>({
             </div>
             <div className="ml-auto flex flex-wrap items-center gap-1">
               <StageSwitches actions={actions} compact />
-              {save}
+              {menu}
               {actions.exportCsv && (
                 <IconButton label="导出 CSV" onClick={actions.exportCsv}>
                   <Download />
@@ -184,7 +227,7 @@ export function ReadingCard<H extends ReadingCardHost>({
           summary={summary}
           actions={actions}
           picker={!inCaption && picker}
-          tools={tools}
+          tools={folded ? null : tools}
           stage={stage}
           table={table}
         />
@@ -198,7 +241,7 @@ export function ReadingCard<H extends ReadingCardHost>({
             reading={payload.reading}
           />
         )}
-        {!fullscreen && tools && save && createPortal(save, tools)}
+        {!fullscreen && tools && menu && createPortal(menu, tools)}
         {fullscreen && (
           <CardFooter
             payload={payload}

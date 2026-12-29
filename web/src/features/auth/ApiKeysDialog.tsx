@@ -172,7 +172,7 @@ export function ApiKeysDialog({ open, onOpenChange }: ApiKeysDialogProps): React
                   <LoadFailure error={keysQuery.error} retry={() => void keysQuery.refetch()} />
                 ) : null}
                 {keysQuery.isPending && !keys ? (
-                  <LoadingMark className="py-6" />
+                  <LoadingMark label="正在读取密钥列表" className="py-6" />
                 ) : keys && keys.length > 0 ? (
                   <ul aria-label="API 密钥" className="-mx-2 flex flex-col">
                     {keys.map((item) => (

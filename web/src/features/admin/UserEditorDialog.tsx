@@ -88,6 +88,21 @@ export function CreateUserDialog({
   }
 
   const error = errorText(createMutation.error);
+  const emailField = (
+    <Field
+      className={passwordRequired ? undefined : "sm:col-span-2"}
+      validate={(value) => emailProblem(String(value))}
+      label={passwordRequired ? "邮箱" : "工作邮箱"}
+    >
+      <Input
+        autoCapitalize="none"
+        autoComplete="off"
+        inputMode="email"
+        onChange={(event) => change({ email: event.target.value })}
+        value={email}
+      />
+    </Field>
+  );
 
   return (
     <Dialog
@@ -104,6 +119,7 @@ export function CreateUserDialog({
           <div data-expandable-form="" inert={createMutation.isPending}>
             <SheetSection>
               <div className="grid gap-3 sm:grid-cols-2">
+                {!passwordRequired && emailField}
                 <Field
                   validate={(value) => (String(value).trim() ? null : "请填写姓名")}
                   label="姓名"
@@ -114,18 +130,7 @@ export function CreateUserDialog({
                     value={name}
                   />
                 </Field>
-                <Field
-                  validate={(value) => emailProblem(String(value))}
-                  label={passwordRequired ? "邮箱" : "工作邮箱"}
-                >
-                  <Input
-                    autoCapitalize="none"
-                    autoComplete="off"
-                    inputMode="email"
-                    onChange={(event) => change({ email: event.target.value })}
-                    value={email}
-                  />
-                </Field>
+                {passwordRequired && emailField}
                 {passwordRequired && (
                   <Field
                     className="relative"
@@ -149,7 +154,7 @@ export function CreateUserDialog({
         <FormError>{error}</FormError>
         <DialogFooter>
           {!passwordRequired && email.trim() && (
-            <span className="mr-auto min-w-0 text-caption text-secondary [overflow-wrap:anywhere]">
+            <span className="mr-auto max-h-20 min-w-0 overflow-y-auto wrap-anywhere text-caption text-secondary">
               登录邮箱 {email.trim()}
             </span>
           )}

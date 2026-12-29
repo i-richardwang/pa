@@ -25,6 +25,7 @@ import type { AgentCopilot } from "./copilot_context";
 let harness: Awaited<ReturnType<typeof agentHarness>>;
 let copilot: AgentCopilot;
 let modules: typeof import("./BriefThread") &
+  typeof import("./AgentComposer") &
   typeof import("./copilot_context") &
   typeof import("./CrystallizeBriefDialog");
 
@@ -32,6 +33,7 @@ beforeAll(async () => {
   harness = await agentHarness();
   modules = {
     ...(await import("./BriefThread")),
+    ...(await import("./AgentComposer")),
     ...(await import("./copilot_context")),
     ...(await import("./CrystallizeBriefDialog")),
   };
@@ -75,11 +77,12 @@ const proposal = (patch: Partial<AgentProposal> = {}): AgentProposal => {
 };
 
 /** The thread of one stored conversation, with what its host was asked to do. */
-async function openThread(turns: AgentTurnView[]) {
+async function openThread(turns: AgentTurnView[], withComposer = false, unsavedBoard?: string) {
   harness.server.sessions = [sessionOf("s1", turns)];
   const opened: string[] = [];
   const visited: string[] = [];
   const host: BriefHost = {
+    unsavedBoard,
     inspect: (runId) => void opened.push(runId),
     navigate: (href) => void visited.push(href),
   };
@@ -88,7 +91,16 @@ async function openThread(turns: AgentTurnView[]) {
     const { selectSession } = current;
     copilot = current;
     useEffect(() => selectSession("s1"), [selectSession]);
-    return <modules.BriefThread host={host} />;
+    return (
+      <modules.BriefThread
+        host={host}
+        composer={
+          withComposer
+            ? (navigation) => <modules.AgentComposer navigation={navigation} />
+            : undefined
+        }
+      />
+    );
   }
   const page = await harness.mount(<Thread />);
   const exhibit = (id: string) => document.querySelector<HTMLElement>(`[data-exhibit="${id}"]`)!;
@@ -162,9 +174,9 @@ describe("回答中的卡片", () => {
       asked(1, "人数"),
       answered(2, [card]),
     ]);
-    await press("显示方式");
+    await press("卡片操作");
     await click(view.getByRole("menuitemradio", { name: "组合图" }));
-    await press("保存这张卡片");
+    await press("卡片操作");
     await click(view.getByRole("menuitem", { name: "存为视图" }));
     const dialog = harness.rtl.within(view.getByRole("dialog", { name: "存为视图" }));
     await click(dialog.getByRole("button", { name: "存为视图" }));
@@ -336,6 +348,40 @@ describe("一轮的其余部分", () => {
     expect(harness.server.started).toEqual([]);
   });
 
+  test("单次改稿把完成回执和工具过程合为一行，原件仍可打开", async () => {
+    const edit = proposal({
+      tool: "board",
+      change: undefined,
+      status: "executed",
+      title: "改写正文",
+      result: { board_id: "b1" },
+    });
+    const turn = answered(2, [], {
+      proposals: [edit],
+      trace: [
+        {
+          kind: "tool",
+          call_id: "c1",
+          tool: "board",
+          proposal_id: edit.id,
+          title: "修订",
+          status: "succeeded",
+        },
+      ],
+      content: "已精简引言。",
+    });
+    const { view, press, visited } = await openThread([asked(1, "精简引言"), turn]);
+    const receipt = view.getByRole("button", { name: /已完成.*改写正文/ });
+    expect(receipt.getAttribute("aria-expanded")).toBe("false");
+    expect(view.getAllByText("改写正文")).toHaveLength(1);
+    await harness.rtl.act(async () => {
+      harness.rtl.fireEvent.click(receipt);
+    });
+    expect(view.getByRole("listitem").textContent).toContain("改写正文已完成");
+    await press("打开原件");
+    expect(visited).toEqual(["/boards/b1"]);
+  });
+
   test("分析过程默认收起，展开后列出步骤与用时", async () => {
     const turn = answered(2, [cardOf("run_a")], {
       proposals: [proposal()],
@@ -365,7 +411,7 @@ describe("一轮的其余部分", () => {
     await press("分析过程 · 3 步");
     expect(view.getAllByRole("listitem").map((li) => li.textContent)).toEqual([
       "查询人数已完成",
-      "提议存为视图「上海在职」已完成1.3 秒",
+      "存为视图「上海在职」待确认1.3 秒",
       "再查一次未成功",
     ]);
   });
@@ -381,8 +427,39 @@ describe("一轮的其余部分", () => {
     await turn!.send({ type: "tool_status", ...call, status: "succeeded", seq: 4 });
     expect(view.getByRole("button", { name: "正在思考" })).toBeTruthy();
     await turn!.send({ type: "text_delta", delta: "上海有", seq: 5 });
-    expect(view.getByRole("button", { name: "正在回答" })).toBeTruthy();
+    expect(view.getByRole("button", { name: "正在生成" })).toBeTruthy();
   });
+
+  for (const early of [true, false]) {
+    test(`卡片先于正文到达，${early ? "可主动查看" : "结束时自动展开"}且不重复挂载`, async () => {
+      const { view, press } = await openThread([
+        asked(1, "人数"),
+        answered(2, [], { status: "running" }),
+      ]);
+      const [turn] = harness.server.followed;
+      await turn!.send({
+        type: "card_ref",
+        run_id: "run_a",
+        title: "人数",
+        row_count: 1,
+        trust_badge: "certified",
+        seq: 1,
+      });
+      const exhibit = () =>
+        view.getByRole("article", { name: "AI 回答" }).querySelector("[data-exhibit]");
+      expect(exhibit()).toBeNull();
+      if (early) await press("查看 1 张卡片");
+      const before = exhibit();
+      if (early) expect(document.activeElement === before).toBe(true);
+      await turn!.send({ type: "text_delta", delta: "上海有", seq: 2 });
+      expect(exhibit() === before).toBe(true);
+      await turn!.send({ type: "turn_state", turn_id: 2, status: "completed", seq: 3 });
+      expect(
+        view.getByRole("article", { name: "AI 回答" }).querySelectorAll("[data-exhibit]"),
+      ).toHaveLength(1);
+      if (early) expect(exhibit() === before).toBe(true);
+    });
+  }
 
   test("澄清选项直接提交所选提问；不是最后一轮的选项不可再选", async () => {
     const question = {
@@ -441,6 +518,52 @@ describe("一轮的其余部分", () => {
     await press("看同比");
     expect(harness.server.started).toMatchObject([{ message: "同比如何" }]);
   });
+});
+
+test("输入区依次定位屏外提案和待选问题，只交接焦点，保留草稿", async () => {
+  const { view, press, type } = await openThread(
+    [
+      asked(1, "存一下"),
+      answered(2, [], {
+        proposals: [proposal(), proposal({ id: "p2" })],
+        clarification: { question: "看哪个范围？", options: [{ label: "上海", prompt: "上海" }] },
+      }),
+    ],
+    true,
+  );
+  const draft = view.getByRole("textbox", { name: "向 AI 助手提问" }) as HTMLTextAreaElement;
+  await type(draft, "未发送的草稿");
+  const [first, second] = view.getAllByRole("region", { name: /提案 · / });
+  const question = view.getByRole("group", { name: "需要你确认" });
+  const viewport = question.closest<HTMLElement>('[data-slot="scroll-area-viewport"]')!;
+  // happy-dom has no layout. The two proposals fit together, the question is a screen below.
+  Object.defineProperties(viewport, {
+    clientHeight: { value: 300 },
+    scrollHeight: { value: 1600 },
+  });
+  viewport.getBoundingClientRect = () => new window.DOMRect(0, 0, 360, 300);
+  for (const [node, top] of [
+    [first!, 500],
+    [second!, 660],
+    [question, 1100],
+  ] as const)
+    node.getBoundingClientRect = () => new window.DOMRect(0, top - viewport.scrollTop, 340, 120);
+  await harness.rtl.act(async () => {
+    viewport.scrollTop = 100;
+    harness.rtl.fireEvent.scroll(viewport);
+  });
+  await press("查看待确认提案（2 项）");
+  expect(document.activeElement).toBe(first!);
+  expect(view.queryByRole("button", { name: /查看待确认/ })).toBeNull();
+  await press("查看待选问题");
+  expect(document.activeElement).toBe(question);
+  await press("查看待确认提案（2 项）");
+  expect(document.activeElement).toBe(first!);
+  await press("回到最新消息");
+  expect(document.activeElement).toBe(draft);
+  expect(draft.value).toBe("未发送的草稿");
+  expect(harness.called("executeAgentProposalFn")).toEqual([]);
+  expect(harness.server.started).toEqual([]);
 });
 
 describe("提案", () => {
@@ -566,6 +689,191 @@ describe("提案", () => {
     expect(await shown({ ...savedView, opens: { view: "table" } })).toBe("表格");
     const net = { view: "chart", summary: "排行条（净增）" } as const;
     expect(await shown({ ...savedView, opens: net })).toBe("排行条（净增）");
+  });
+
+  test("只有对当前未保存看板的修改需要等待，其他提案仍可处理", async () => {
+    for (const id of ["b1", "b2"]) {
+      const { view } = await openThread(
+        withProposal({
+          change: {
+            kind: "board.write",
+            digest: "d1",
+            effect: "mutate",
+            title: "月报",
+            editable: [],
+            mode: "add_tile",
+            board_id: id,
+            board_title: "月报",
+            preset: "dashboard",
+            visibility: "private",
+            tiles: [{ kind: "markdown", content: "人员月报摘要" }],
+          },
+        }),
+        false,
+        "b1",
+      );
+      expect((view.getByRole("button", { name: "添加" }) as HTMLButtonElement).disabled).toBe(
+        id === "b1",
+      );
+      expect((view.getByRole("button", { name: "忽略" }) as HTMLButtonElement).disabled).toBe(
+        false,
+      );
+      harness.reset();
+    }
+  });
+
+  const revision = {
+    kind: "board.write",
+    digest: "revision-7",
+    effect: "mutate",
+    title: "月报",
+    editable: [],
+    mode: "revise",
+    board_id: "b1",
+    revision: 7,
+    board_title: "月报",
+    preset: "dashboard",
+    layout_mode: "document",
+    visibility: "shared",
+    tiles: [
+      {
+        kind: "paragraph",
+        tile_id: "intro",
+        position: 3,
+        paragraph: 3,
+        before: "人数上升 10 人。",
+        after: "人数比上月增加 10 人。",
+      },
+    ],
+    unscoped_text: true,
+  } satisfies WriteChange;
+
+  test("长报告先列移动项及其最终位置，展开后仍能核对全部顺序", async () => {
+    const order = [1, 2, 4, 3, 5, 6, 7, 8].map((from, i) => ({
+      tile_id: String(from),
+      title: `图 ${from}`,
+      from,
+      to: i + 1,
+    }));
+    const { view, press } = await openThread(
+      withProposal({ change: { ...revision, tiles: [], order } }),
+    );
+    const rows = () => rowsOf(view.getByRole("region", { name: "调整后顺序" }));
+    expect(rows()).toEqual(["3.图 4原第 4 项", "4.图 3原第 3 项"]);
+    await press("另有 6 项位置不变，查看完整顺序");
+    expect(rows()).toHaveLength(8);
+    await press("只看位置变化");
+    expect(rows()).toHaveLength(2);
+  });
+
+  test("改写、同名换图与重排按原位置核对，按最终顺序展示，一次确认整份提案", async () => {
+    const change: WriteChange = {
+      ...revision,
+      replacements: [
+        {
+          tile_id: "chart",
+          position: 2,
+          before: {
+            kind: "view",
+            title: "在职人数",
+            view_id: "view_old",
+            follows: "live",
+            opens: { view: "table" },
+          },
+          after: {
+            kind: "view",
+            title: "在职人数",
+            run_id: "run_new",
+            follows: "pinned",
+            opens: { view: "chart", summary: "按部门排行" },
+          },
+        },
+      ],
+      order: [
+        { tile_id: "chart", title: "在职人数", from: 2, to: 1 },
+        { tile_id: "intro", title: "人数比上月增加 10 人。", from: 1, to: 2 },
+        { tile_id: "notes", title: "来源说明", from: 3, to: 3 },
+      ],
+    };
+    harness.server.answers.executeAgentProposalFn = () =>
+      settle({
+        status: "executed",
+        change: undefined,
+        title: writeHeadline(change),
+        result: { board_id: "b1" },
+      });
+    const { view, press, visited } = await openThread(withProposal({ change }));
+    const text = view.getByRole("region", { name: "原正文第 3 段" });
+    expect(text.textContent).toContain("原文人数上升 10 人。改为人数比上月增加 10 人。");
+    expect(view.getByText(/正文中的数据未重新核对/).textContent).toContain("不随数据权限裁剪");
+    expect(view.getByText(/替换仅影响本报告，原视图保持不变/)).toBeTruthy();
+    const pair = view.getByRole("region", { name: "原第 2 项 · 替换视图" });
+    expect(pair.textContent).toContain("引用已有视图 · 表格 · 随数据更新");
+    expect(pair.textContent).toContain("从卡片新建视图（团队共享） · 按部门排行 · 固定不变");
+    expect([...pair.querySelectorAll("code")].map((n) => n.textContent)).toEqual([
+      "view_old",
+      "run_new",
+    ]);
+    expect(rowsOf(view.getByRole("region", { name: "调整后顺序" }))).toEqual([
+      "1.在职人数原第 2 项",
+      "2.人数比上月增加 10 人。原第 1 项",
+      "3.来源说明",
+    ]);
+    expect(view.queryByRole("button", { name: "修改文字" })).toBeNull();
+    expect(harness.called("executeAgentProposalFn")).toEqual([]);
+    await press("应用修改");
+    expect(harness.called("executeAgentProposalFn")).toEqual([
+      { id: "p1", expect_digest: change.digest },
+    ]);
+    await press("打开原件");
+    expect(visited).toEqual(["/boards/b1"]);
+  });
+
+  test("看板重排保留格位，另一个已有视图仍是引用，有本地草稿时不能应用", async () => {
+    const change: WriteChange = {
+      ...revision,
+      layout_mode: "grid",
+      tiles: [],
+      unscoped_text: undefined,
+      replacements: [
+        {
+          tile_id: "chart",
+          position: 2,
+          before: { kind: "view", title: "人数", view_id: "v1", follows: "live" },
+          after: {
+            kind: "view",
+            title: "流动率",
+            view_id: "v2",
+            follows: "custom",
+            logic_mode: "pinned",
+            vintage_mode: "latest",
+            clock_mode: "relative",
+          },
+        },
+      ],
+      order: [
+        { tile_id: "chart", title: "流动率", from: 2, to: 1 },
+        { tile_id: "text", title: "说明", from: 1, to: 2 },
+      ],
+    };
+    const { view } = await openThread(withProposal({ change }), false, "b1");
+    expect(view.getByText(/格位大小不变/).textContent).toContain("替换仅影响本看板");
+    const pair = view.getByRole("region", { name: "原第 2 项 · 替换视图" });
+    expect(pair.textContent).toContain("引用已有视图 · 口径：固定为现在的口径");
+    expect(pair.textContent).not.toContain("新建");
+    expect(view.queryByText(/正文中的数据/)).toBeNull();
+    expect(view.getByText(/当前页有未保存的修改/)).toBeTruthy();
+    expect((view.getByRole("button", { name: "应用修改" }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+    expect((view.getByRole("button", { name: "忽略" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  test("旧版纯正文提案仍按报告中的段落编号确认", async () => {
+    const { view } = await openThread(withProposal({ change: { ...revision, mode: "edit_text" } }));
+    expect(view.getByRole("region", { name: "正文第 3 段" })).toBeTruthy();
+    expect(view.queryByText(/原视图|调整后顺序/)).toBeNull();
+    expect(view.getByRole("button", { name: "应用修改" })).toBeTruthy();
   });
 
   test("看板提案展示每段文字的完整正文；共享看板的文字另作提醒", async () => {
@@ -720,7 +1028,7 @@ describe("存为看板", () => {
     const boards: string[] = [];
     const page = await harness.mount(
       <modules.CrystallizeBriefDialog
-        onOpenBoard={(id) => boards.push(id)}
+        onOpenBoard={(board) => boards.push(board.id)}
         open
         onClose={() => {}}
         sessionId="s1"
@@ -770,11 +1078,20 @@ describe("存为看板", () => {
   test("对话可存为持续更新的分析报告，切换排版不会联动定稿", async () => {
     harness.server.answers.crystallizeBriefFn = created;
     const { view, click, press } = await openDialog();
+    await click(view.getByRole("checkbox", { name: "结论在此。" }));
     await click(view.getByRole("radio", { name: "分析报告" }));
+    expect(view.getAllByRole("checkbox")[0]).toBe(
+      view.getByRole("checkbox", { name: "结论在此。" }),
+    );
     await press("存为报告");
     expect(harness.called("crystallizeBriefFn")[0]).toMatchObject({
       layout_mode: "document",
       preset: "dashboard",
+      items: [
+        { kind: "prose", turn_id: 2 },
+        { kind: "card", turn_id: 2, run_id: "run_plain" },
+        { kind: "card", turn_id: 2, run_id: "run_unnamed" },
+      ],
     });
   });
 

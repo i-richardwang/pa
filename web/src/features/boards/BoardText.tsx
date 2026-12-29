@@ -1,3 +1,4 @@
+import { isModelText } from "@pa/server/console-protocol";
 import type { ReactElement } from "react";
 import { Button, TextMarkdown } from "#/ui/index";
 import type { TextTile } from "./board_model";
@@ -19,8 +20,8 @@ export function BoardText({
     <>
       <TextMarkdown
         md={tile.markdown_text}
-        byModel={authored !== undefined}
-        className={`${proseType} empty:min-h-7 empty:before:text-caption empty:before:text-tertiary empty:before:content-['无可见正文']`}
+        byModel={isModelText(tile)}
+        className={`${proseType} @max-sm/board:[&>p]:text-balance empty:min-h-7 empty:before:text-caption empty:before:text-tertiary empty:before:content-['无可见正文']`}
       />
       {authored && publication && authored !== publication ? (
         <p

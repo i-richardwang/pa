@@ -4,7 +4,12 @@ import type { ResolvedPins } from "@pa/server/console-protocol";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { createRequestCoordinator } from "#/lib/request_coordinator";
 import { skipToken, useQuery, useQueryClient } from "@tanstack/react-query";
-import { queryKeys, useOpenCardMutation } from "#/queries";
+import {
+  artifactsQueryOptions,
+  officialViewsQueryOptions,
+  queryKeys,
+  useOpenCardMutation,
+} from "#/queries";
 import {
   cardLaunch,
   rememberRun,
@@ -126,6 +131,19 @@ export function useExploreCards({
     (current.addressKey === addressKey ||
       (target?.kind === "run" && current.visit.payload.run_id === target.id));
 
+  // Use only the title already known for this address. A deep link needs no extra lookup.
+  function openingTitle() {
+    if (current || !target) return;
+    if (target.kind === "run") return recent?.find((run) => run.run_id === target.id)?.title;
+    if (target.kind === "view" || target.kind === "artifact") {
+      const list =
+        target.kind === "view"
+          ? client.getQueryData(officialViewsQueryOptions.queryKey)
+          : client.getQueryData(artifactsQueryOptions.queryKey);
+      return list?.find((item) => item.id === target.id)?.title;
+    }
+  }
+
   return {
     /** Whether the address names a card, which then has the canvas. */
     addressed: target !== null,
@@ -134,6 +152,7 @@ export function useExploreCards({
     recent: recent ?? [],
     current,
     opening: open.isPending,
+    openingTitle: openingTitle(),
     /** Why the target of the address could not be shown. */
     failure: open.error,
     retry: () => target && launch(target),

@@ -3,7 +3,7 @@ import type { Editor } from "@tiptap/core";
 import { closeHistory } from "@tiptap/pm/history";
 import type { Node } from "@tiptap/pm/model";
 import type { Transaction } from "@tiptap/pm/state";
-import { useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { errorText } from "#/lib/errors";
 import { usePinRunMutation, useUpdateBoardMutation } from "#/queries";
 import type { ViewChoice } from "./AddArtifactDialog";
@@ -25,8 +25,8 @@ function endComposition(editor: Editor) {
   });
 }
 
-/** One writer for the whole page. Only an acknowledged insertion edits the live document.
- * Normal receipts advance the base and its ID map, never the selection or the history. */
+/** One writer for the whole page. Normal receipts advance the base and its ID map,
+ * never the selection or the history. */
 export function useDocumentSync(board: BoardView) {
   const [session] = useState(() => new DocumentSession(board));
   const [meta, setMeta] = useState({ title: board.title, description: board.description ?? "" });
@@ -42,6 +42,21 @@ export function useDocumentSync(board: BoardView) {
   const { mutateAsync: pin } = usePinRunMutation();
   const ahead = board.revision > session.base.revision;
   const conflict = board.archived || (ahead && !busy);
+  const receiveRevision = useCallback(
+    (editor: Editor, next: BoardView) => {
+      if (
+        draft.current ||
+        flight.current ||
+        editor.isDestroyed ||
+        editor.view.composing ||
+        documentContent(editor) !== editor.state.doc
+      )
+        return;
+      if (session.receiveRevision(editor, next))
+        setMeta({ title: next.title, description: next.description ?? "" });
+    },
+    [session],
+  );
   useLayoutEffect(() => {
     if (!ahead) session.refreshAccess(board);
   }, [board, session, ahead]);
@@ -171,6 +186,7 @@ export function useDocumentSync(board: BoardView) {
 
   return {
     session,
+    receiveRevision,
     changed,
     flush: (editor: Editor) => flush(editor),
     insert,

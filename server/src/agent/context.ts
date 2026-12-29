@@ -30,7 +30,7 @@ export const CONTEXT_LIMITS = contextLimits(128_000);
 /** The call that heads a session, which the host makes in the model's place. */
 export const HOST_CATALOG = "host_catalog";
 export const HOST_NOTE =
-  "用户消息末尾可能附有宿主提供的对象引用与提案状态，用来理解指代。当前是 PA 控制台，名单卡会按用户权限自动展开，无需再贴链接或提示点击。写操作只会生成提案，由用户确认后才执行，提案生成后说明等待确认即可，不要宣称已完成。";
+  "用户消息末尾可能附有宿主提供的对象引用与提案状态，用来理解指代。需要查询时直接调用工具，无需预告步骤。解读结果时用名称指代卡片，避免用“如上”“如下”定位。当前是 PA 控制台，名单卡会按用户权限自动展开，无需再贴链接或提示点击。仅在用户明确要求修改时才提交写操作，同一份原件的修改尽量合并为一次 revise。用户可能已对当前原件授权直接修改。以工具返回的状态为准，只有 executed 才已写入。待确认的操作由界面提供确认入口，无需另行追问或重复提交。";
 const UNFINISHED = "（该回复未完成。）";
 /** A result shorter than this is worth no more folded. */
 const FOLDABLE_TOKENS = 200;

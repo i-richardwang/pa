@@ -1,3 +1,4 @@
+import { boardLayout } from "@pa/server/console-protocol";
 import {
   Maximize2Icon,
   Minimize2Icon,
@@ -24,7 +25,7 @@ import { BriefThread } from "./BriefThread";
 import { useAgentCopilot } from "./copilot_context";
 import { SessionSwitcher, useSessionTitle } from "./SessionSwitcher";
 
-import { briefSections } from "./brief_board";
+import { type BriefOrigin, briefSections } from "./brief_board";
 import { CrystallizeBriefDialog } from "./CrystallizeBriefDialog";
 import { DeleteSessionDialog } from "./DeleteSessionDialog";
 
@@ -92,8 +93,18 @@ export function AgentWorkspace({
   onDock: () => void;
   hasOrigin: boolean;
 }): ReactElement {
-  const { sessionId, turns, locked, selectSession, closeCopilot, focusComposer } =
-    useAgentCopilot();
+  const {
+    sessionId,
+    turns,
+    locked,
+    page,
+    selectSession,
+    closeCopilot,
+    focusComposer,
+    draft,
+    mentions,
+    addMention,
+  } = useAgentCopilot();
   const title = useSessionTitle();
   const [dialog, setDialog] = useState<{ kind: "brief" | "delete"; id: string }>();
   if (dialog && dialog.id !== sessionId) setDialog(undefined);
@@ -138,12 +149,23 @@ export function AgentWorkspace({
     if (covering && drawer && !drawer.contains(document.activeElement))
       drawer.focus({ preventScroll: true });
   }, [covering]);
+  const unsavedBoard = page?.saveDraft ? page.board_id : undefined;
+  const adjacent = docked && !overlay ? page : undefined;
+  const [saved, setSaved] = useState<BriefOrigin>();
+  const adjacentRun = adjacent?.run_id;
+  const adjacentBoard = adjacent?.board_id;
+  const origin =
+    saved && saved.boardId === adjacentBoard && saved.sessionId === sessionId ? saved : undefined;
   const host = useMemo<BriefHost>(
     () => ({
+      adjacentRun,
+      adjacentBoard,
+      origin,
+      unsavedBoard,
       inspect: (runId) => onNavigate(`/explore?run=${encodeURIComponent(runId)}`),
       navigate: onNavigate,
     }),
-    [onNavigate],
+    [onNavigate, adjacentRun, adjacentBoard, unsavedBoard, origin],
   );
   const column = full
     ? "mx-auto w-full max-w-[832px] px-3 @sm/page:px-4 @2xl/page:px-6"
@@ -249,10 +271,10 @@ export function AgentWorkspace({
       <BriefThread
         host={host}
         className={column}
-        composer={(jumpToEnd) => (
+        composer={(navigation) => (
           <AgentComposer
             active={visible}
-            jumpToEnd={jumpToEnd}
+            navigation={navigation}
             className={full ? `${column} pt-2 pb-4 @2xl/page:pb-6` : "px-3 pt-2 pb-3"}
           />
         )}
@@ -266,7 +288,17 @@ export function AgentWorkspace({
           open={dialog?.id === sessionId && dialog.kind === "brief"}
           key={sessionId}
           onClose={close}
-          onOpenBoard={(id) => onNavigate(`/boards/${encodeURIComponent(id)}`)}
+          onOpenBoard={(board, turnIds) => {
+            const layout = boardLayout(board);
+            setSaved({ boardId: board.id, sessionId, layout, turnIds });
+            if (!draft && !mentions.length)
+              addMention({
+                kind: "board",
+                id: board.id,
+                title: `${layout === "document" ? "报告" : "看板"}「${board.title}」`,
+              });
+            onNavigate(`/boards/${encodeURIComponent(board.id)}`);
+          }}
           sessionId={sessionId}
           title={title}
           turns={turns}

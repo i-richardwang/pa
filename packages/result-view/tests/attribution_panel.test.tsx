@@ -193,6 +193,15 @@ describe("归因面板", () => {
       "体量占比",
     ]);
   });
+  test("归因标题只省去完全相同的指标名，自定义标题仍需指明指标", () => {
+    const { container, rerender } = render(<AttributionCard attribution={headcount} host={{}} />);
+    expect(container.textContent?.match(/在职人数/g)).toHaveLength(1);
+    rerender(
+      <AttributionCard attribution={{ ...headcount, title: "组织变化 · 归因拆解" }} host={{}} />,
+    );
+    expect(container.textContent).toContain("在职人数");
+  });
+
   test("双向抵消展示正负合计，非时间对照不用新增消失", () => {
     const { container, rerender } = render(<AttributionPanel attribution={headcount} />);
     expect(container.textContent).toContain("增加合计 +300");
@@ -344,7 +353,13 @@ describe("归因面板", () => {
         })}
       />,
     );
-    expect(container.textContent).toContain("自身贡献 / 构成贡献（个百分点）");
+    const text = container.textContent!;
+    expect(text).toContain("自身贡献 / 构成贡献（个百分点）");
+    expect(text).toContain("差值按原值计算，保留两位小数");
+    expect(text).toContain("自身贡献合计");
+    expect(text.indexOf("自身贡献合计")).toBeLessThan(
+      text.indexOf("自身贡献 / 构成贡献（个百分点）"),
+    );
     expect(container.textContent).toContain("岗位序列 · +2.67 / −2.54");
     expect(container.textContent).toContain("按此维度查看主卡");
     // 切到 skipped 维度时隐藏主卡探索按钮。
@@ -377,6 +392,7 @@ describe("归因面板", () => {
       />,
     );
     expect(container.textContent).toContain("自身贡献 / 构成贡献");
+    expect(container.textContent).not.toContain("差值按原值计算");
     expect(container.textContent).not.toContain("自身贡献 / 构成贡献（个百分点）");
     expect(container.textContent).toContain("组织 · +0.73 / 0");
   });
@@ -400,9 +416,10 @@ describe("归因面板", () => {
     await click(button(container, "扫描各维度"));
     expect(container.querySelector('[aria-busy="true"]')).not.toBeNull();
     expect(container.querySelector('[role="status"]')?.textContent).toBe("正在扫描各维度…");
-    expect(container.querySelector(".opacity-60")).not.toBeNull();
+    expect(container.querySelector('.pa-refreshing[aria-busy="true"]')).not.toBeNull();
+    expect(container.querySelector('[aria-busy="true"] [role="status"]')).toBeNull();
     expect(slice(container, "Org A").cells).toContain("+200");
-    expect(container.textContent).not.toContain("按此维度查看主卡");
+    expect(button(container, "按此维度查看主卡").hasAttribute("disabled")).toBe(true);
     expect(container.querySelector('[aria-label^="只看这个群体"]')).toBeNull();
     // 扫描期间改选岗位序列会中止扫描并触发单维请求；该请求失败后行内报错且仍保留原结果。
     await click(exact(await openMenu(container, "切换拆解维度，当前为组织"), job.title));

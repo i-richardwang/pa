@@ -30,6 +30,7 @@ export interface AgentTurnRequest {
   /** Sending the same key again answers with the turn it already started. */
   idempotency_key: string;
   context?: AgentTurnContext;
+  direct_edit?: { board_id: string; revision: number };
 }
 
 const id = z.string().min(1);

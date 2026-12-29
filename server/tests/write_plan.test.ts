@@ -784,3 +784,485 @@ test("new words for a definition are the same change of digest as asking for the
       assert.deepEqual(reworded.change, asked.change);
     }
   }));
+
+test("only an explicitly referenced private working copy accepts direct revisions for this turn", () =>
+  withKernel(async ({ service, db }) => {
+    const boards = new KernelBoardService({ kernel: service, db });
+    const make = (title: string, visibility: "private" | "shared" = "private") =>
+      boards.create(analystA, {
+        title,
+        visibility,
+        layout_mode: "document",
+        tiles: [{ kind: "markdown", markdown_text: "原文", layout: { x: 0, y: 0, w: 12, h: 4 } }],
+      });
+    const board = await make("月报");
+    const other = await make("周报");
+    const shared = await make("共享月报", "shared");
+    const rewrite = (b: typeof board) =>
+      call(
+        "board",
+        {
+          action: "revise",
+          board_id: b.id,
+          revision: b.revision,
+          edits: [{ tile_id: b.tiles[0]!.id, paragraph: 1, before: "原文", after: "新文" }],
+        },
+        b.id,
+      );
+    const { provider, requests } = scripted([
+      () => [rewrite(other), rewrite(board)],
+      () => [say("月报已更新。")],
+      () => [rewrite(other)],
+      () => [say("等待确认。")],
+      () => [rewrite(shared)],
+      () => [say("等待确认。")],
+      () => [rewrite(other)],
+      () => [say("等待确认。")],
+    ]);
+    const agent = agentFor(service, db, provider, {
+      surface: createKernelToolSurface({ kernel: service, boards }),
+    });
+    const request = (b: typeof board) => ({
+      message: "改写正文",
+      context: { board_id: b.id },
+      direct_edit: { board_id: b.id, revision: b.revision },
+    });
+    await assert.rejects(
+      agent.start(analystA, { ...request(board), context: { board_id: other.id } }),
+      /须引用/,
+    );
+    const events = await converse(agent, analystA, request(board));
+    const proposals = ofType(events, "proposal").map((e) => e.proposal);
+    assert.deepEqual(
+      proposals.map((p) => p.status),
+      ["pending", "executed"],
+    );
+    assert.equal(proposals[1]?.result?.board_id, board.id);
+    assert.equal(JSON.parse(requests[1]!.messages.at(-1)!.content!).status, "executed");
+    const current = await boards.get(analystA, board.id);
+    assert.equal(current.revision, board.revision + 1);
+    await assert.rejects(agent.executeProposal(analystA, proposals[1]!.id), /已处理/);
+    for (const input of [
+      { ...request(other), direct_edit: { board_id: other.id, revision: other.revision + 1 } },
+      request(shared),
+      { message: "直接修改周报", session_id: sessionOf(events), context: { board_id: other.id } },
+    ]) {
+      const result = await converse(agent, analystA, input);
+      assert.deepEqual(
+        ofType(result, "proposal").map((e) => e.proposal.status),
+        ["pending"],
+      );
+    }
+    for (const b of [other, shared])
+      assert.equal((await boards.get(analystA, b.id)).revision, b.revision);
+  }));
+
+test("a rewrite is confirmed against the exact occurrence and revision shown to the reader", () =>
+  withKernel(async ({ service, db }) => {
+    const boards = new KernelBoardService({ kernel: service, db });
+    const layout = { x: 0, y: 0, w: 12, h: 4 };
+    const before = "同一段。";
+    const after = "只修改第二段。";
+    const original = ["# 周报", before, before, "- 保留列表"].join("\r\n\r\n");
+    const board = await boards.create(analystA, {
+      title: "周报",
+      visibility: "shared",
+      layout_mode: "document",
+      tiles: [{ kind: "markdown", markdown_text: original, layout }],
+    });
+    const tile_id = board.tiles[0]!.id;
+    const input = {
+      action: "edit_text",
+      board_id: board.id,
+      revision: board.revision,
+      edits: [{ tile_id, paragraph: 2, before, after }],
+    };
+    const { provider } = scripted([
+      () => [call("board", input, "c1"), call("board", input, "c2")],
+      () => [say("请确认。")],
+    ]);
+    const agent = agentFor(service, db, provider, {
+      surface: createKernelToolSurface({ kernel: service, boards }),
+    });
+    const events = await converse(agent, analystA, { message: "只改第二段" });
+    const proposal = ofType(events, "proposal")[0]!.proposal;
+    const change = proposal.change;
+    assert.ok(change?.kind === "board.write" && change.mode === "edit_text");
+    assert.equal(change.unscoped_text, true);
+    assert.deepEqual(change.tiles, [{ ...input.edits[0], kind: "paragraph", position: 2 }]);
+    assert.deepEqual((await boards.get(analystA, board.id)).tiles, board.tiles);
+    await assert.rejects(manageBoard(service, viewerB, boards, input));
+    assert.equal(
+      (await agent.executeProposal(analystA, proposal.id, { expect_digest: proposal.digest }))
+        .status,
+      "executed",
+    );
+    const updated = await boards.get(analystA, board.id);
+    assert.equal(updated.revision, board.revision + 1);
+    assert.equal(updated.tiles[0]!.id, tile_id);
+    assert.deepEqual(
+      updated.tiles.map(
+        (t) =>
+          t.kind === "markdown" && [
+            t.markdown_text,
+            t.model_authored,
+            t.authored_publication_version,
+          ],
+      ),
+      [
+        ["# 周报\r\n\r\n同一段。", undefined, undefined],
+        [after, true, undefined],
+        ["- 保留列表", undefined, undefined],
+      ],
+    );
+    const session = await agent.getSession(analystA, sessionOf(events));
+    assert.ok(session && !session.locked);
+    const stale = session.turns.at(-1)!.proposals![1]!;
+    assert.equal(stale.change, undefined);
+    assert.match(stale.unavailable_reason!, /最新内容/);
+    const refused = await agent.executeProposal(analystA, stale.id, {
+      expect_digest: stale.digest,
+    });
+    assert.equal(refused.status, "pending");
+    assert.equal(refused.unavailable_reason, stale.unavailable_reason);
+    assert.deepEqual((await boards.get(analystA, board.id)).tiles, updated.tiles);
+  }));
+
+test("paragraph edits reject ambiguity and structural changes atomically and retain the original evidence", () =>
+  withKernel(async ({ service, db }) => {
+    const boards = new KernelBoardService({ kernel: service, db });
+    const size = { w: 6, h: 4 };
+    const board_id = boards.addTiles(
+      analystA,
+      { title: "动态", visibility: "private", preset: "dashboard", layout_mode: "grid" },
+      [
+        { kind: "markdown", markdown_text: "甲\n\n乙", size, authored_publication_version: "old" },
+        { kind: "markdown", markdown_text: "[来源][1]\n\n[1]: /source", size },
+      ],
+    );
+    const original = await boards.get(analystA, board_id);
+    const { id: tile_id, layout } = original.tiles[0]!;
+    const edit = { tile_id, paragraph: 2, before: "乙", after: "改写" };
+    const input = { action: "edit_text", revision: original.revision, board_id, edits: [edit] };
+    const run = (args: object) => manageBoard(service, analystA, boards, { ...input, ...args });
+    for (const args of [
+      { edits: [edit, edit] },
+      { edits: [edit, { ...edit, paragraph: 1, before: "错误原文" }] },
+      { edits: [{ ...edit, tile_id: original.tiles[1]!.id, paragraph: 1, before: "[来源][1]" }] },
+      { edits: [{ ...edit, tile_id: "missing" }] },
+      { title: "额外改名" },
+      { revision: undefined },
+      ...["# 标题", "- 列表", "分段\n\n另一段", "乙", "   "].map((after) => ({
+        edits: [{ ...edit, after }],
+      })),
+    ])
+      await assert.rejects(run(args));
+    assert.deepEqual(await boards.get(analystA, board_id), original);
+    await run({});
+    const revised = await boards.get(analystA, board_id);
+    assert.deepEqual(revised.tiles, [
+      { ...original.tiles[0]!, markdown_text: "甲\n\n改写" },
+      original.tiles[1]!,
+    ]);
+    const manual = async (markdown_text: string) =>
+      (
+        await boards.update(analystA, board_id, {
+          tiles: [{ id: tile_id, layout, kind: "markdown", markdown_text }],
+        })
+      ).tiles[0]!;
+    const partial = await manual("补充\n\n改写");
+    assert.ok(
+      partial.kind === "markdown" &&
+        partial.model_authored &&
+        partial.authored_publication_version === "old",
+    );
+    const full = await manual("全部重写");
+    assert.ok(
+      full.kind === "markdown" && !full.model_authored && !full.authored_publication_version,
+    );
+  }));
+
+test("direct edits follow the turn's own revisions but never create a new view", () =>
+  withKernel(async ({ service, db }) => {
+    const { boards } = toolsOf(service, db, admin);
+    const run_id = await runOf(service, admin);
+    const saved = (title: string) =>
+      service.views.saveViewByIntent(admin, { run_id, title, intent: "live" });
+    const source = await saved("原图");
+    const replacement = await saved("替换图");
+    const layout = { x: 0, y: 0, w: 12, h: 4 };
+    const board = await boards.create(admin, {
+      title: "月报",
+      layout_mode: "document",
+      visibility: "private",
+      tiles: [
+        { kind: "markdown", markdown_text: "说明", layout },
+        { kind: "artifact", artifact_id: source.id, layout: { ...layout, y: 4 } },
+      ],
+    });
+    const text = board.tiles[0]!.id;
+    const chart = board.tiles[1]!.id;
+    const base = { action: "revise", board_id: board.id, revision: board.revision };
+    const { provider } = scripted([
+      () => [
+        call(
+          "board",
+          {
+            ...base,
+            replacements: [{ tile_id: chart, view_id: replacement.id }],
+            order: [chart, text],
+          },
+          "swap",
+        ),
+      ],
+      () => [
+        call(
+          "board",
+          {
+            ...base,
+            revision: board.revision + 1,
+            edits: [{ tile_id: text, paragraph: 1, before: "说明", after: "新说明" }],
+          },
+          "revise",
+        ),
+      ],
+      () => [
+        call(
+          "board",
+          { ...base, revision: board.revision + 2, replacements: [{ tile_id: chart, run_id }] },
+          "create",
+        ),
+      ],
+      () => [say("已换图并更新说明。另存新图还需确认。")],
+    ]);
+    const agent = agentFor(service, db, provider, {
+      surface: createKernelToolSurface({ kernel: service, boards }),
+    });
+    const before = written(db);
+    const events = await converse(agent, admin, {
+      message: "先把换好的图移到最前，再改图下说明，最后另存一张新图",
+      context: { mentions: [{ kind: "board", id: board.id }] },
+      direct_edit: { board_id: board.id, revision: board.revision },
+    });
+    assert.deepEqual(
+      ofType(events, "proposal").map((e) => e.proposal.status),
+      ["executed", "executed", "pending"],
+    );
+    assert.deepEqual(written(db), before);
+    const updated = await boards.get(admin, board.id);
+    assert.equal(updated.revision, board.revision + 2);
+    const [first, second] = updated.tiles;
+    assert.ok(
+      first?.kind === "artifact" && first.available && first.artifact_id === replacement.id,
+    );
+    assert.ok(second?.kind === "markdown" && second.markdown_text === "新说明");
+  }));
+
+test("one board revision rewrites, replaces and reorders the original items without changing a second board", () =>
+  withKernel(async ({ service, db }) => {
+    const { boards, plan } = toolsOf(service, db, admin);
+    const run_id = await runOf(service, admin);
+    const view = await service.views.saveViewByIntent(admin, {
+      run_id,
+      title: "原图",
+      intent: "live",
+    });
+    const layout = { x: 0, y: 0, w: 12, h: 4 };
+    const figure = {
+      kind: "artifact",
+      artifact_id: view.id,
+      layout: { ...layout, y: 4, span: "half" },
+    };
+    const note = { kind: "markdown", layout, markdown_text: "第一段\n\n第二段" };
+    const board = await boards.create(admin, {
+      title: "月报",
+      layout_mode: "document",
+      tiles: [note, figure],
+    });
+    const other = await boards.create(admin, { title: "另一个引用", tiles: [figure] });
+    const text = board.tiles[0]!.id;
+    const chart = board.tiles[1]!.id;
+    const request = {
+      action: "revise",
+      board_id: board.id,
+      revision: board.revision,
+      edits: [{ tile_id: text, paragraph: 2, before: "第二段", after: "修订后的第二段" }],
+      replacements: [{ tile_id: chart, run_id, presentation: { default_view: "table" } }],
+      order: [chart, text],
+    };
+    const initial = everything(db);
+    const change = await plan("board", request);
+    assert.ok(change.kind === "board.write" && change.mode === "revise");
+    assert.equal(change.replacements?.[0]?.before.view_id, view.id);
+    assert.equal(change.replacements?.[0]?.after.run_id, run_id);
+    assert.equal(change.replacements?.[0]?.after.opens?.view, "table");
+    assert.deepEqual(
+      change.order?.map((t) => [t.tile_id, t.from, t.to]),
+      [
+        [chart, 2, 1],
+        [text, 1, 2],
+      ],
+    );
+    assert.deepEqual(everything(db), initial);
+    const approved = await boardWrite(service, admin, boards, request).plan({});
+    assert.equal(approved.planDigest, change.digest);
+    // A failure after saving the new view must roll back that view as well.
+    db.exec(`CREATE TEMP TRIGGER fail_board BEFORE UPDATE ON kernel_board
+      BEGIN SELECT RAISE(ABORT, 'cancel revision'); END;`);
+    await assert.rejects(store(approved, service.work), /cancel revision/);
+    db.exec("DROP TRIGGER fail_board");
+    assert.deepEqual(everything(db), initial);
+    const { value: result } = await store(approved, service.work);
+    assert.equal(result.revision, board.revision + 1);
+    const [first, second, third] = result.tiles;
+    assert.ok(first?.kind === "artifact" && first.available);
+    assert.equal(first.id, chart);
+    assert.deepEqual(first.layout, figure.layout);
+    assert.notEqual(first.artifact_id, view.id);
+    assert.equal(first.artifact.view_spec.presentation?.default_view, "table");
+    assert.ok(second?.kind === "markdown" && second.id === text && !second.model_authored);
+    assert.ok(
+      third?.kind === "markdown" &&
+        third.model_authored &&
+        third.markdown_text === "修订后的第二段",
+    );
+    assert.deepEqual((await boards.get(admin, other.id)).tiles, other.tiles);
+    await assert.rejects(store(approved, service.work));
+    await assert.rejects(manageBoard(service, admin, boards, request), /最新内容/);
+  }));
+
+test("grid revisions use visible slots and protect unavailable references, sharing and frozen views", () =>
+  withKernel(async ({ service, db }) => {
+    const { boards } = toolsOf(service, db, admin);
+    const run_id = await runOf(service, admin);
+    const make = (
+      title: string,
+      visibility: "private" | "shared" = "shared",
+      intent: "snapshot" | "live" = "snapshot",
+    ) => service.views.saveViewByIntent(admin, { run_id, title, visibility, intent });
+    const source = await make("来源");
+    const next = await make("替换");
+    const hidden = await make("已归档");
+    const privateView = await make("私有", "private");
+    const live = await make("动态", "shared", "live");
+    const cell = (x: number, w: number) => ({ x, y: 0, w, h: 6 });
+    const board = await boards.create(admin, {
+      title: "定稿",
+      layout_mode: "grid",
+      preset: "report",
+      visibility: "shared",
+      tiles: [
+        { kind: "markdown", markdown_text: "说明", layout: cell(4, 5) },
+        { kind: "artifact", artifact_id: source.id, layout: cell(0, 4) },
+        { kind: "artifact", artifact_id: hidden.id, layout: cell(9, 3) },
+      ],
+    });
+    const [text, chart, missing] = board.tiles.map((t) => t.id) as [string, string, string];
+    db.prepare("UPDATE kernel_artifact SET archived_at=updated_at WHERE id=?").run(hidden.id);
+    const input = {
+      action: "revise",
+      board_id: board.id,
+      revision: board.revision,
+      order: [text, chart, missing],
+      replacements: [{ tile_id: chart, view_id: next.id }],
+    };
+    const before = everything(db);
+    for (const patch of [
+      { order: [chart, chart, missing] },
+      { order: [text, chart] },
+      { order: [missing, chart, text] },
+      { order: [text, chart, "foreign"] },
+      { order: [chart, text, missing] },
+      { replacements: [{ tile_id: chart, view_id: live.id }] },
+      { replacements: [{ tile_id: chart, view_id: privateView.id }] },
+      { replacements: [...input.replacements, ...input.replacements] },
+      { replacements: [{ tile_id: chart, view_id: source.id }] },
+      { replacements: [{ tile_id: missing, view_id: next.id }] },
+      { replacements: [{ tile_id: text, view_id: next.id }] },
+      { replacements: [{ tile_id: chart, view_id: next.id, run_id }] },
+      { edits: [{ tile_id: text, paragraph: 1, before: "原文已变", after: "修订" }] },
+      { visibility: "private" },
+      { revision: undefined },
+    ])
+      await assert.rejects(manageBoard(service, admin, boards, { ...input, ...patch }));
+    await assert.rejects(manageBoard(service, analystA, boards, input));
+    assert.deepEqual(everything(db), before);
+    const approved = await boardWrite(service, admin, boards, input).plan({});
+    db.prepare("UPDATE kernel_artifact SET title=? WHERE id=?").run("改名", next.id);
+    await assert.rejects(store(approved, service.work));
+    const updated = await manageBoard(service, admin, boards, input);
+    assert.deepEqual(
+      updated.tiles.map((t) => [t.id, t.layout]),
+      [
+        [text, cell(0, 4)],
+        [chart, cell(4, 5)],
+        [missing, cell(9, 3)],
+      ],
+    );
+    const [, replaced, kept] = updated.tiles;
+    assert.ok(
+      replaced?.kind === "artifact" && replaced.available && replaced.artifact_id === next.id,
+    );
+    assert.ok(kept?.kind === "artifact" && !kept.available);
+  }));
+
+test("manual insertion retains verified model fragments, including an inline split, undo and a paragraph break", () =>
+  withKernel(async ({ service, db }) => {
+    const boards = new KernelBoardService({ kernel: service, db });
+    const size = { w: 12, h: 4 };
+    const markdown_text = "前**半段后半**段";
+    const id = boards.addTiles(
+      admin,
+      { title: "文档", layout_mode: "document", preset: "dashboard", visibility: "private" },
+      [{ kind: "markdown", size, markdown_text, authored_publication_version: "old" }],
+    );
+    const original = await boards.get(admin, id);
+    const source = original.tiles[0]!;
+    const chart = await service.views.saveViewByIntent(admin, {
+      run_id: await runOf(service, admin),
+    });
+    const base = { kind: "markdown", id: source.id, layout: source.layout };
+    const first = { ...base, markdown_text: "前**半段**" };
+    const second = {
+      kind: "markdown",
+      split_from: source.id,
+      markdown_text: "**后半**段",
+      layout: { ...source.layout, y: 8 },
+    };
+    const figure = { kind: "artifact", artifact_id: chart.id, layout: { ...source.layout, y: 4 } };
+    for (const invalid of [
+      { split_from: "foreign" },
+      { markdown_text: "未经核对" },
+      { markdown_text: "后半段" },
+      { model_authored: true },
+    ]) {
+      await assert.rejects(
+        boards.update(admin, id, {
+          revision: original.revision,
+          tiles: [first, figure, { ...second, ...invalid }],
+        }),
+      );
+    }
+    const split = await boards.update(admin, id, {
+      revision: original.revision,
+      tiles: [first, figure, second],
+    });
+    const sourced = (tiles: typeof split.tiles) =>
+      tiles.every(
+        (t) =>
+          t.kind !== "markdown" || (t.model_authored && t.authored_publication_version === "old"),
+      );
+    assert.ok(sourced(split.tiles));
+    assert.equal(new Set(split.tiles.map((t) => t.id)).size, 3);
+    assert.equal("split_from" in split.tiles[2]!, false);
+    const undo = await boards.update(admin, id, {
+      revision: split.revision,
+      tiles: [{ ...base, markdown_text }],
+    });
+    assert.ok(sourced(undo.tiles));
+    const lineBreak = await boards.update(admin, id, {
+      revision: undo.revision,
+      tiles: [{ ...base, markdown_text: "前**半段**\n\n**后半**段" }],
+    });
+    assert.ok(sourced(lineBreak.tiles));
+  }));

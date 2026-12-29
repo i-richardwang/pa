@@ -1,9 +1,9 @@
 import {
   EMAIL_OTP_LENGTH,
   EMAIL_OTP_RESEND_SECONDS,
-  EMAIL_OTP_TTL_SECONDS,
   type SessionInfo,
 } from "@pa/server/console-protocol";
+import { ProgressNote } from "@pa/result-view";
 import { useQueryClient } from "@tanstack/react-query";
 import { type ReactElement, useEffect, useId, useRef, useState } from "react";
 import { parseAppErrorPayload } from "#/lib/errors";
@@ -82,7 +82,7 @@ function LoginForm({
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [code, setCode] = useState("");
-  const [resendAt, setResendAt] = useState<number>();
+  const [delivery, setDelivery] = useState<{ resendAt: number; repeated: boolean }>();
   const [error, setError] = useState<LoginError | null>(null);
   const [pending, setPending] = useState<Action>();
   const submitting = useRef<AbortController | null>(null);
@@ -90,19 +90,18 @@ function LoginForm({
   const passwordRef = useRef<HTMLInputElement>(null);
   const codeRef = useRef<HTMLInputElement>(null);
   const errorId = useId();
-  const instructionsId = useId();
-  const action = authMode === "password" ? "password" : resendAt ? "otp" : "send";
+  const action = authMode === "password" ? "password" : delivery ? "otp" : "send";
 
   useEffect(() => () => submitting.current?.abort(), []);
   useEffect(() => {
-    (resendAt ? codeRef : emailRef).current?.focus();
-  }, [resendAt]);
+    (delivery ? codeRef : emailRef).current?.focus();
+  }, [delivery]);
 
   function editEmail(value: string) {
     submitting.current?.abort();
     submitting.current = null;
     setPending(undefined);
-    setResendAt(undefined);
+    setDelivery(undefined);
     setCode("");
     setEmail(value);
     setError(null);
@@ -154,7 +153,10 @@ function LoginForm({
       if (step === "send") {
         setEmail(address);
         setCode("");
-        setResendAt(Date.now() + EMAIL_OTP_RESEND_SECONDS * 1000);
+        setDelivery({
+          resendAt: Date.now() + EMAIL_OTP_RESEND_SECONDS * 1000,
+          repeated: !!delivery,
+        });
         return;
       }
       // Clear every account-scoped cache before the next route reads a session.
@@ -200,10 +202,10 @@ function LoginForm({
     if (digits.length === EMAIL_OTP_LENGTH) void submit("otp", digits);
   }
 
-  const description = error && !error.field ? errorId : undefined;
+  const description = error && (!error.field || error.field === "otp") ? errorId : undefined;
   return (
     <AuthFrame
-      title={action === "otp" ? "输入验证码" : "登录"}
+      title={delivery ? `输入 ${EMAIL_OTP_LENGTH} 位验证码` : "登录"}
       description={request ? `登录后继续授权给「${request.clientName}」` : undefined}
     >
       <form
@@ -214,7 +216,7 @@ function LoginForm({
           void submit(action);
         }}
       >
-        {resendAt ? (
+        {delivery ? (
           <>
             <div className="flex items-center justify-between gap-3 text-sm">
               <span className="min-w-0 [overflow-wrap:anywhere]">{email}</span>
@@ -228,18 +230,15 @@ function LoginForm({
                 修改
               </Button>
             </div>
-            <p className="mt-1 text-secondary text-xs leading-5" id={instructionsId}>
-              已开通的邮箱会收到 {EMAIL_OTP_LENGTH} 位验证码，{EMAIL_OTP_TTL_SECONDS / 60}{" "}
-              分钟内有效。输入完整后自动登录。
-            </p>
             <Field
-              className="pa-login-field mt-5"
-              label="验证码"
+              className="mt-2"
+              label={<span className="sr-only">验证码</span>}
               validationMode="onSubmit"
-              error={error?.field === "otp" ? <span role="alert">{error.message}</span> : undefined}
             >
               <Input
-                aria-describedby={description ?? instructionsId}
+                aria-description="输入完整后自动登录"
+                aria-describedby={description}
+                aria-invalid={error?.field === "otp" || undefined}
                 autoComplete="one-time-code"
                 className="tabular-nums [&_input]:text-center [&_input]:text-lg [&_input]:tracking-[0.45em]"
                 inputMode="numeric"
@@ -298,34 +297,34 @@ function LoginForm({
             />
           </Field>
         )}
-        <div className="flex min-h-7 items-center py-1">
-          {pending === "otp" && (
-            <span role="status" className="text-secondary text-xs">
-              正在登录…
-            </span>
-          )}
-          {error && !error.field ? (
+        <div className="flex min-h-7 items-center py-1 text-xs">
+          {pending === "otp" && <ProgressNote>正在登录</ProgressNote>}
+          {error && description ? (
             <p className="text-negative text-xs leading-5" id={errorId} role="alert">
               {error.message}
             </p>
           ) : null}
         </div>
-        {resendAt ? (
+        {delivery ? (
           <>
-            {code.length === EMAIL_OTP_LENGTH && !pending && (
-              <Button className="mb-2 w-full" type="submit" variant="primary">
-                重试登录
-              </Button>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <ResendButton
+                key={delivery.resendAt}
+                until={delivery.resendAt}
+                pending={pending}
+                onResend={() => void submit("send")}
+              />
+              {code.length === EMAIL_OTP_LENGTH && !pending && (
+                <Button type="submit" variant="primary">
+                  重试登录
+                </Button>
+              )}
+            </div>
+            {delivery.repeated && !error && !pending && (
+              <p className="mt-3 text-secondary text-xs leading-5" role="status">
+                请使用最新验证码。仍未收到？请检查垃圾邮件或联系管理员确认邮箱已开通。
+              </p>
             )}
-            <ResendButton
-              key={resendAt}
-              until={resendAt}
-              pending={pending}
-              onResend={() => void submit("send")}
-            />
-            <p className="mt-4 text-secondary text-xs leading-5">
-              请使用最新发出的验证码。没收到？请检查垃圾邮件，或联系管理员确认已开通。
-            </p>
           </>
         ) : (
           <Button
@@ -361,12 +360,13 @@ function ResendButton({
   }, [now, until]);
   return (
     <Button
-      className="w-full tabular-nums"
+      className="-ml-2 tabular-nums"
+      variant="tertiary"
       disabled={seconds > 0 || pending === "otp"}
       loading={pending === "send"}
       onClick={onResend}
     >
-      {seconds > 0 ? `${seconds} 秒后可重新发送` : "重新发送"}
+      {seconds > 0 ? `${seconds} 秒后可重发` : "重新发送"}
     </Button>
   );
 }

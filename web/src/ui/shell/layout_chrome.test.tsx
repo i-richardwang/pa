@@ -171,6 +171,55 @@ describe("ShellChromeProvider 交互", () => {
     expect(view.container.textContent).toBe("");
   });
 
+  test("同一批可见性通知里，面包屑只跟随最终的正文标题位置", () => {
+    const { AppShell } = shellMod;
+    const { ToastProvider } = toastMod;
+    const { TooltipProvider } = tooltipMod;
+    const heading = React.createRef<HTMLHeadingElement>();
+    const crumb = { parentHref: "/boards", parentLabel: "看板", current: "月报", heading };
+    function Page() {
+      chrome.useSetDetailCrumb(crumb);
+      return <h1 ref={heading}>月报</h1>;
+    }
+    const previous = Object.getOwnPropertyDescriptor(globalThis, "IntersectionObserver");
+    let deliver: (entries: { isIntersecting: boolean }[]) => void;
+    class Observer {
+      constructor(callback: typeof deliver) {
+        deliver = callback;
+      }
+      observe() {}
+      disconnect() {}
+    }
+    Object.defineProperty(globalThis, "IntersectionObserver", {
+      configurable: true,
+      value: Observer,
+    });
+    try {
+      const view = rtl.render(
+        <TooltipProvider>
+          <ToastProvider>
+            <AppShell
+              onNavigate={() => {}}
+              onSignOut={() => {}}
+              pathname="/boards/demo"
+              user={{ email: "alice@example.com", name: "Alice", role: "admin" }}
+            >
+              <Page />
+            </AppShell>
+          </ToastProvider>
+        </TooltipProvider>,
+      );
+      const trail = view.getByRole("navigation", { name: "面包屑" });
+      rtl.act(() => deliver([{ isIntersecting: true }, { isIntersecting: false }]));
+      expect(trail.textContent).toContain("月报");
+      rtl.act(() => deliver([{ isIntersecting: false }, { isIntersecting: true }]));
+      expect(trail.textContent).not.toContain("月报");
+    } finally {
+      if (previous) Object.defineProperty(globalThis, "IntersectionObserver", previous);
+      else Reflect.deleteProperty(globalThis, "IntersectionObserver");
+    }
+  });
+
   test("页面宽度跟随正在显示的内容，标题与正文共用列宽，跳转期间不提前换版", async () => {
     const { AppShell } = shellMod;
     const { ToastProvider } = toastMod;

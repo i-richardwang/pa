@@ -83,6 +83,8 @@ test("删除原有文字或移动光标不会激活旧斜杠，键入的命令�
     expect(documentContent(editor).textContent).toBe("产品/数据");
     editor.commands.setTextSelection(editor.state.doc.content.size - 1);
     expect(documentContent(editor).textContent).toBe("/图产品/数据");
+    editor.chain().setTextSelection(1).insertContent("/").setMeta("preventUpdate", true).run();
+    expect(documentContent(editor).textContent).toBe("//图产品/数据");
   } finally {
     editor.destroy();
     await restore();

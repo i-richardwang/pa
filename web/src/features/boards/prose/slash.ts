@@ -33,7 +33,7 @@ export const SlashCommand = Extension.create({
           init: () => null,
           apply(tr, previous, _old, state) {
             if (!tr.docChanged) return tr.selectionSet ? null : previous;
-            if (tr.getMeta("paste")) return null;
+            if (tr.getMeta("paste") || tr.getMeta("preventUpdate")) return null;
             const command = typedCommand(state, previous);
             if (!command || previous?.from === command.from) return command;
             // Deleting text next to a literal slash must not turn it into a command.

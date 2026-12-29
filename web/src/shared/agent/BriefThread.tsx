@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { ArrowUpRightIcon, LockIcon } from "lucide-react";
+import { SendHorizontalIcon, LockIcon } from "lucide-react";
 import {
   type ReactElement,
   type ReactNode,
@@ -28,9 +28,7 @@ import { useAgentCopilot } from "./copilot_context";
 import { openingOf } from "./starters";
 import { type TurnAction, TurnNotice } from "./TurnNotice";
 import { Thinking } from "./TurnTrace";
-
-/** How far from the end the thread still counts as being read at its end. */
-const FOLLOW_SLACK_PX = 48;
+import { type ThreadNavigation, useThreadReading } from "./use_thread_reading";
 
 /** Failures the same question would only run into again. */
 const REVISED = new Set(["STEP_LIMIT", "REPLY_TRUNCATED"]);
@@ -49,7 +47,9 @@ function StarterQuestions({
         {questions.map((question) => (
           <Row key={question}>
             {pending ? (
-              <Skeleton className="w-2/3" />
+              <div className="flex min-h-11 items-center">
+                <Skeleton className="w-2/3" />
+              </div>
             ) : (
               <div className="group/question flex min-h-11 items-center gap-4 text-caption @lg/page:text-body">
                 <RowButton
@@ -62,9 +62,9 @@ function StarterQuestions({
                 >
                   <span className="block text-pretty">{question}</span>
                 </RowButton>
-                <ArrowUpRightIcon
+                <SendHorizontalIcon
                   aria-hidden="true"
-                  className="ml-auto size-4 shrink-0 text-ink-3 group-hover/question:text-ink"
+                  className="ml-auto size-4 shrink-0 text-ink-3 transition-opacity pointer-fine:opacity-0 group-hover/question:text-ink group-hover/question:opacity-100 group-focus-within/question:opacity-100"
                 />
               </div>
             )}
@@ -85,22 +85,14 @@ export function BriefThread({
   className,
 }: {
   host: BriefHost;
-  composer?: (jumpToEnd?: () => void) => ReactNode;
+  composer?: (navigation?: ThreadNavigation) => ReactNode;
   /** Column of the turns within the scrolling area. */
   className?: string;
 }): ReactElement {
   const copilot = useAgentCopilot();
-  const { turns, loading, asking, tentative, isRunning, failure, reconnect, sessionId } = copilot;
-  const root = useRef<HTMLDivElement>(null);
-  const end = useRef<HTMLDivElement>(null);
+  const { turns, loading, asking, tentative, isRunning, failure, reconnect } = copilot;
+  const { root, navigation } = useThreadReading(copilot);
   const [replacement, setReplacement] = useState<{ slot: string; question: string }>();
-  const [following, setFollowing] = useState(true);
-  const follow = useRef<"answer" | "end" | "paused">("answer");
-  const setMode = useCallback((mode: typeof follow.current) => {
-    follow.current = mode;
-    setFollowing(mode !== "paused");
-  }, []);
-
   const latest = useRef(copilot);
   useLayoutEffect(() => {
     latest.current = copilot;
@@ -110,49 +102,13 @@ export function BriefThread({
   const { unopened, locked } = copilot;
   const empty = turns.length === 0 && asking === undefined && !loading;
   const welcome = empty && !locked && !unopened && !failure;
-  const contextual = copilot.mentions.some((m) => ["card", "board", "metric"].includes(m.kind));
+  const contextual = copilot.mentions.length > 0;
   const views = useQuery({ ...officialViewsQueryOptions, enabled: welcome && !contextual });
   const opening = openingOf(
     copilot,
     (views.data ?? []).map((view) => view.title),
   );
-  // Only motion inside this thread can move its viewport. A reader who has scrolled away
-  // keeps their place across chunks, card loads and completion of the pending question.
   const last = turns.at(-1);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: 切换会话时重新定位
-  useLayoutEffect(() => setMode("answer"), [sessionId, setMode]);
-  useLayoutEffect(() => {
-    if (asking !== undefined) setMode("answer");
-  }, [asking, setMode]);
-  const position = useCallback(() => {
-    const viewport = root.current?.closest<HTMLElement>('[data-slot="scroll-area-viewport"]');
-    if (!viewport || !end.current || follow.current === "paused" || !viewport.clientHeight) return;
-    if (root.current?.contains(document.activeElement)) return;
-    const answer = end.current.previousElementSibling;
-    if (
-      follow.current === "answer" &&
-      answer?.hasAttribute("data-turn") &&
-      answer.clientHeight > viewport.clientHeight
-    ) {
-      setMode("paused");
-      viewport.scrollTop +=
-        answer.getBoundingClientRect().top - viewport.getBoundingClientRect().top;
-      return;
-    }
-    viewport.scrollTop = viewport.scrollHeight;
-  }, [setMode]);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: 新消息即使与上一条等高也要定位
-  useLayoutEffect(() => {
-    const content = root.current;
-    if (!content) return;
-    position();
-    if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(position);
-    observer.observe(content);
-    const viewport = content.closest('[data-slot="scroll-area-viewport"]');
-    if (viewport) observer.observe(viewport);
-    return () => observer.disconnect();
-  }, [position, sessionId, asking, last?.id, welcome, loading, failure]);
 
   function beginConversation(): void {
     copilot.selectSession(undefined);
@@ -221,21 +177,17 @@ export function BriefThread({
       )}
       {!welcome && (
         <div className="relative min-h-0 flex-1">
-          <ScrollArea
-            fill={empty}
-            onScrollCapture={({ target }) => {
-              if (!(target instanceof HTMLElement) || !target.contains(root.current)) return;
-              const remaining = target.scrollHeight - target.scrollTop - target.clientHeight;
-              if (remaining >= FOLLOW_SLACK_PX) setMode("paused");
-              else if (remaining < 2 && follow.current === "paused") setMode("end");
-            }}
-          >
+          <ScrollArea fill={empty}>
             <div
-              className={cn("flex flex-col gap-7 px-4 py-6", empty && "min-h-full", className)}
+              className={cn(
+                "flex flex-col gap-5 px-4 py-4 @lg/page:gap-7 @lg/page:py-6 [overflow-anchor:none]",
+                empty && "min-h-full",
+                className,
+              )}
               ref={root}
             >
               {loading ? (
-                <div className="flex justify-center py-10">
+                <div className="pa-progress flex justify-center py-10">
                   <Spinner aria-label="正在读取对话" size="lg" />
                 </div>
               ) : null}
@@ -261,6 +213,7 @@ export function BriefThread({
                   host={host}
                   key={turn.id}
                   onAsk={onAsk}
+                  onReveal={navigation?.reveal}
                   again={turn === last ? askAgain() : undefined}
                   reply={turns[i + 1]?.content}
                   tentative={turn === last ? tentative : undefined}
@@ -270,7 +223,7 @@ export function BriefThread({
               {asking === undefined ? null : (
                 <>
                   <QuestionBubble>{asking}</QuestionBubble>
-                  <Thinking sending />
+                  <Thinking>正在发送</Thinking>
                 </>
               )}
               {failure ? (
@@ -278,20 +231,11 @@ export function BriefThread({
                   {failure}
                 </TurnNotice>
               ) : null}
-              {!empty || failure ? <div className="-mt-7" ref={end} /> : null}
             </div>
           </ScrollArea>
         </div>
       )}
-      {composer?.(
-        !following && !empty
-          ? () => {
-              copilot.focusComposer();
-              setMode("end");
-              position();
-            }
-          : undefined,
-      )}
+      {composer?.(navigation)}
       {welcome && (
         <div
           className={cn(

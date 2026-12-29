@@ -164,6 +164,30 @@ export function WorkspaceModes({ display }: { display?: Stage }) {
   );
 }
 
+export function presentationEntries(
+  display: Stage,
+  plot?: { panel: ReactNode; disabled: boolean },
+): MenuEntry[] {
+  const { presentation, dispatch, switchMode } = display;
+  const { modes, mode, activeForm, availableForms, deltaToggle } = presentation;
+  const visual = viewVisual(presentation);
+  const options = modes.flatMap((option) =>
+    option === "chart" && availableForms.length
+      ? formMenuEntries(availableForms, mode === "chart" ? activeForm : undefined, dispatch)
+      : [modeEntry(option, mode, visual, switchMode)],
+  );
+  const entries: MenuEntry[] = options.length > 1 ? options : [];
+  if (deltaToggle)
+    entries.push({
+      key: "delta",
+      label: deltaToggle.label,
+      icon: <Diff />,
+      onSelect: () => dispatch({ type: "toggle_delta" }),
+    });
+  if (plot) entries.push({ key: "plot", label: "选择指标绘图", icon: <BarChart3 />, ...plot });
+  return entries;
+}
+
 /** The same presentation menu serves a result, its full screen and its board tile. */
 export function StageSwitches({
   actions,
@@ -184,8 +208,8 @@ export function StageSwitches({
     </IconButton>
   );
   if (!actions.display) return copyButton ?? null;
-  const { presentation, dispatch, switchMode } = actions.display;
-  const { modes, mode, activeForm, availableForms, deltaToggle } = presentation;
+  const { presentation, dispatch } = actions.display;
+  const { mode, activeForm, availableForms, deltaToggle } = presentation;
   const visual = viewVisual(presentation);
   if (kit && !compact) {
     const forms = mode === "chart" ? formMenuEntries(availableForms, activeForm, dispatch) : [];
@@ -235,25 +259,11 @@ export function StageSwitches({
       </>
     );
   }
-  const options = modes.flatMap((option) =>
-    option === "chart" && availableForms.length
-      ? formMenuEntries(availableForms, mode === "chart" ? activeForm : undefined, dispatch)
-      : [modeEntry(option, mode, visual, switchMode)],
-  );
-  const entries: MenuEntry[] = options.length > 1 ? options : [];
-  if (deltaToggle)
-    entries.push({
-      key: "delta",
-      label: deltaToggle.label,
-      icon: <Diff />,
-      onSelect: () => dispatch({ type: "toggle_delta" }),
-    });
-  if (plot) entries.push({ key: "plot", label: "选择指标绘图", icon: <BarChart3 />, ...plot });
+  const entries = presentationEntries(actions.display, plot);
   if (!entries.length) return copyButton ?? null;
   if (onCopy) entries.push({ key: "copy", label: "复制表格", icon: <Copy />, onSelect: onCopy });
-  const current = options.find((entry) => entry.checked);
   const { icon: Current, label } = viewOption(mode, visual);
-  const title = current?.label ?? label;
+  const title = mode === "chart" && activeForm ? CHART_FORM_LABEL[activeForm] : label;
 
   return (
     <CardMenu

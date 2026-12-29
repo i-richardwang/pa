@@ -114,7 +114,7 @@ function CertifyBody(props: Certification): ReactElement {
       </DialogBody>
     );
   if (data) return <CertifyForm {...props} metric={data} />;
-  return <LoadingMark className="pt-6 pb-16" />;
+  return <LoadingMark label="正在读取指标定义" className="pt-6 pb-16" />;
 }
 
 /** Stands in for the name being typed: what a metric is published as does not change its figures. */
@@ -408,7 +408,7 @@ function CertifyForm({
           ) : evidence ? (
             <Hint>最新结果为空或受最小样本量保护，这次只以外部核对为准。</Hint>
           ) : preview.isFetching ? (
-            <LoadingMark className="py-4" />
+            <LoadingMark label="正在计算留底数值" className="py-4" />
           ) : preview.error ? (
             <LoadFailure error={preview.error} retry={() => void preview.refetch()} />
           ) : preview.data && !preview.data.ok ? (

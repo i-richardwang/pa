@@ -142,7 +142,7 @@ export function AuditUsagePanel(): ReactElement {
           <div
             aria-busy={isPlaceholderData}
             inert={isPlaceholderData}
-            className="inert:opacity-50 transition-opacity motion-reduce:transition-none"
+            className={isPlaceholderData ? "pa-refreshing" : undefined}
           >
             {segment === "entries" ? (
               <AuditEntries

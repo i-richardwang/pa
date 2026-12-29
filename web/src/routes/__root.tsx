@@ -1,4 +1,4 @@
-import { CardSearchInput } from "@pa/result-view";
+import { CardSearchInput, CardSpinner } from "@pa/result-view";
 import type { QueryClient } from "@tanstack/react-query";
 import {
   createRootRouteWithContext,
@@ -11,6 +11,7 @@ import "#/styles/app.css";
 import {
   ErrorBoundary,
   SearchInput,
+  Spinner,
   PageNotFound,
   ToastProvider,
   TooltipProvider,
@@ -64,7 +65,9 @@ function RootDocument({ children }: { children: ReactNode }): ReactElement {
             <UiScope labels={CHINESE}>
               <TooltipProvider timeout={300}>
                 <CardSearchInput value={SearchInput}>
-                  <ToastProvider>{children}</ToastProvider>
+                  <CardSpinner value={Spinner}>
+                    <ToastProvider>{children}</ToastProvider>
+                  </CardSpinner>
                 </CardSearchInput>
               </TooltipProvider>
             </UiScope>

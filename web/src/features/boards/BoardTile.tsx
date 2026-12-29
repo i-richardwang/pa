@@ -24,7 +24,7 @@ import {
   TouchMenuItem,
   UpdateAction,
   IconButton,
-  Spinner,
+  Skeleton,
   Tag,
   Truncate,
 } from "#/ui/index";
@@ -135,7 +135,7 @@ export function BoardTile(props: BoardTileProps): ReactElement {
       title={tile.artifact.title}
     >
       <ViewTileContent
-        key={JSON.stringify(tileInput)}
+        key={JSON.stringify([tile.artifact_id, tileInput])}
         {...props}
         tile={tile}
         tileInput={tileInput}
@@ -231,7 +231,7 @@ function ViewTileContent({
   onCompare,
   onOpenInExplore,
 }: BoardTileProps & { tile: ViewTile; tileInput: ReturnType<typeof tileRunInput> }): ReactElement {
-  const run = useQuery(tileRunQueryOptions(tileInput));
+  const run = useQuery(tileRunQueryOptions(tileInput, tile.artifact_id));
   const { exporting, exportCsv } = useReadingExport();
   const [expanded, setExpanded] = useState(false);
   /** Where the card shows its own switches; it shows none while the board is being edited. */
@@ -338,6 +338,7 @@ function ViewTileContent({
       </TileHeader>
       <div
         inert={preview}
+        aria-busy={loading}
         className="flex min-h-0 min-w-0 flex-auto flex-col overflow-auto px-4 pb-3"
       >
         {error ? (
@@ -355,8 +356,9 @@ function ViewTileContent({
             ) : null}
           </div>
         ) : !payload ? (
-          <div className="m-auto">
-            <Spinner aria-label={`正在加载${title}`} size="lg" />
+          <div className="pa-progress m-auto w-1/3 max-w-28">
+            <span className="sr-only">正在加载{title}</span>
+            <Skeleton className="h-3" />
           </div>
         ) : (
           <ReadingLiveCard

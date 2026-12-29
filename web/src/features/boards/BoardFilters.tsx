@@ -1,7 +1,7 @@
 import { type OrgSelection, orgSupportsDepartments, periodText } from "@pa/kernel/protocol";
 import type { BoardView } from "@pa/server/console-protocol";
 import { useQuery } from "@tanstack/react-query";
-import { ChevronDownIcon, CheckIcon, DiffIcon, HistoryIcon, XIcon } from "lucide-react";
+import { ChevronDownIcon, CheckIcon, DiffIcon, XIcon } from "lucide-react";
 import { type ReactElement, type RefObject, useRef, useState } from "react";
 import { errorText } from "#/lib/errors";
 import { orgDirectoryQueryOptions } from "#/queries";
@@ -106,7 +106,7 @@ export function BoardFilters({
   board,
   viewport,
   asOf,
-  offersLatest,
+  preview,
   summaryOnly,
   editing,
   onChange,
@@ -115,8 +115,7 @@ export function BoardFilters({
   viewport: BoardViewport;
   /** The month with the newest data, shown by default. */
   asOf: string | null;
-  /** Whether some view may lag the latest data. */
-  offersLatest: boolean;
+  preview: ReactElement | null;
   summaryOnly: boolean;
   editing: boolean;
   onChange: (next: BoardViewport) => void;
@@ -135,7 +134,7 @@ export function BoardFilters({
     (tile) => tile.kind === "artifact" && tile.available && !!tile.artifact.view_spec?.compare_to,
   );
   const comparison = viewport.compare === "mom" ? "环比" : "同比";
-  if (summaryOnly && !editing) {
+  if (summaryOnly) {
     const conditions = [
       organization,
       month && `观察月 ${month}`,
@@ -241,18 +240,7 @@ export function BoardFilters({
           );
         })}
       </div>
-      {offersLatest ? (
-        <Button
-          unavailable={editing}
-          aria-pressed={viewport.latest}
-          icon={viewport.latest ? <CheckIcon /> : <HistoryIcon />}
-          onClick={() => onChange({ ...viewport, latest: !viewport.latest })}
-          variant="tertiary"
-          size="xs"
-        >
-          预览最新数据
-        </Button>
-      ) : null}
+      {preview}
       {viewportSize(viewport) > 1 ? (
         <Button
           disabled={editing}
