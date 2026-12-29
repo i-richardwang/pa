@@ -10,7 +10,8 @@ import {
 } from "@pa/kernel/protocol";
 import { Download, ExternalLink, Minimize2 } from "lucide-react";
 import { createPortal } from "react-dom";
-import type { ReadingCardHost } from "../card_host.ts";
+import type { ReactNode } from "react";
+import type { ReadingCardHost, SaveSource } from "../card_host.ts";
 import { IconButton } from "./IconButton.tsx";
 import { ActionButton } from "./ActionButton.tsx";
 import { CardTitle, ConditionSummary } from "./CardHeader.tsx";
@@ -34,6 +35,7 @@ export interface ReadingCardProps<H extends ReadingCardHost = ReadingCardHost> {
   tools?: HTMLElement | null;
   /** Undefined keeps the measure on the stage, null hides it. */
   pickerSlot?: HTMLElement | null;
+  saveAction?: (source: SaveSource) => ReactNode;
   expanded?: boolean;
   onExpandedChange?: (expanded: boolean) => void;
 }
@@ -100,6 +102,7 @@ export function ReadingCard<H extends ReadingCardHost>({
   pickerSlot,
   expanded,
   onExpandedChange,
+  saveAction,
 }: ReadingCardProps<H>) {
   const {
     copyText,
@@ -121,6 +124,7 @@ export function ReadingCard<H extends ReadingCardHost>({
   const host = { copyText, drilldown, exportCsv };
   const { stage, table, actions } = useCardStage(payload, host, fullscreen);
   const { shown, stageKind } = stage.presentation;
+  const save = saveAction?.(stage.presentation.saveSource);
   const summary =
     !fullscreen &&
     shown === "kpi" &&
@@ -153,6 +157,7 @@ export function ReadingCard<H extends ReadingCardHost>({
             </div>
             <div className="ml-auto flex flex-wrap items-center gap-1">
               <StageSwitches actions={actions} compact />
+              {save}
               {actions.exportCsv && (
                 <IconButton label="导出 CSV" onClick={actions.exportCsv}>
                   <Download />
@@ -193,6 +198,7 @@ export function ReadingCard<H extends ReadingCardHost>({
             reading={payload.reading}
           />
         )}
+        {!fullscreen && tools && save && createPortal(save, tools)}
         {fullscreen && (
           <CardFooter
             payload={payload}

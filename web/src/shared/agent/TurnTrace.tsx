@@ -2,7 +2,7 @@ import { type AgentTurnView, type TraceStep, writeHeadline } from "@pa/server/co
 import { ChevronRightIcon } from "lucide-react";
 import { type ReactElement, useId, useState } from "react";
 import { cn } from "#/lib/cn";
-import { Button, Magpie, TextMarkdown } from "#/ui/index";
+import { Button, TextMarkdown, Spinner } from "#/ui/index";
 
 type ToolStep = Extract<TraceStep, { kind: "tool" }>;
 
@@ -116,7 +116,7 @@ export function Thinking({
 function LiveMark(): ReactElement {
   return (
     <span className="inline-flex text-excite">
-      <Magpie.Spinner size="sm" />
+      <Spinner size="sm" />
     </span>
   );
 }

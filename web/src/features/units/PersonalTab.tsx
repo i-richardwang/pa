@@ -6,8 +6,8 @@ import { useAgentCopilot } from "#/shared/agent/copilot_context";
 import { CertifyDialog } from "#/shared/CertifyDialog";
 import { matchedDescription, matches } from "#/shared/catalog";
 import {
-  Magpie,
   useOverlayTarget,
+  useObjectOverlay,
   Button,
   MenuItem,
   RowMenu,
@@ -15,6 +15,8 @@ import {
   toastManager,
   toastMutationFailure,
   ControlCell,
+  ConfirmDialog,
+  Tag,
 } from "#/ui/index";
 import { MetricBrowser } from "./MetricBrowser";
 import { AssetRow, MetricList, type TabFrame } from "#/shared/assets/list_kit";
@@ -37,6 +39,7 @@ export function PersonalTab({
 
   const [certifying, setCertifying] = useState<PersonalMetric>();
   const [archiving, setArchiving] = useState<PersonalMetric>();
+  const { shown, overlay } = useObjectOverlay(certifying, () => setCertifying(undefined));
   const { shown: archiveTitle, onClosed } = useOverlayTarget(archiving?.title);
 
   const rows = (query.data ?? []).filter((metric) =>
@@ -79,7 +82,7 @@ export function PersonalTab({
                     )}
                     key={metric.id}
                     current={current === metric.id}
-                    mark={metric.status === "derived" ? null : <Magpie.Tag>草稿</Magpie.Tag>}
+                    mark={metric.status === "derived" ? null : <Tag>草稿</Tag>}
                     onOpen={() => read(metric.id)}
                     title={metric.title}
                   >
@@ -105,10 +108,8 @@ export function PersonalTab({
           </MetricList>
         )}
       </MetricBrowser>
-      {certifying ? (
-        <CertifyDialog onClosed={() => setCertifying(undefined)} personal={certifying} />
-      ) : null}
-      <Magpie.ConfirmDialog
+      {shown ? <CertifyDialog key={shown.id} overlay={overlay} personal={shown} /> : null}
+      <ConfirmDialog
         onClosed={onClosed}
         onOpenChange={(open) => !open && setArchiving(undefined)}
         open={!!archiving}

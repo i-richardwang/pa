@@ -166,6 +166,7 @@ describe("看板编辑", () => {
     board: BoardView,
     onNavigateList = () => {},
     viewport: BoardViewport = EMPTY_VIEWPORT,
+    onViewportChange: (next: BoardViewport) => void = () => {},
   ) {
     stored = board;
     const Actions = () => <>{ui.useTitlebarActions()}</>;
@@ -182,7 +183,7 @@ describe("看板编辑", () => {
                   onNavigateList={onNavigateList}
                   onOpenInExplore={openExplore}
                   onOpenBoard={() => {}}
-                  onViewportChange={() => {}}
+                  onViewportChange={onViewportChange}
                   viewport={viewport}
                 />
               </ui.ShellChromeProvider>
@@ -405,12 +406,84 @@ describe("看板编辑", () => {
     expect(rerun).not.toHaveBeenCalled();
   });
 
-  test("瓦片仍在加载时按视图打开探索", async () => {
+  test("瓦片仍在加载时禁用「在探索中打开」，加载失败时只显式提供「打开原视图」", async () => {
     runTile.mockImplementationOnce(() => new Promise(() => {}));
-    const { press } = await openBoard(boardOf(1, [viewTile]));
+    const filtered: BoardViewport = { ...EMPTY_VIEWPORT, month: "2026-10", compare: "yoy" };
+    const { view, press } = await openBoard(boardOf(1, [viewTile]), undefined, filtered);
     await press("button", "卡片操作：在职人数");
-    await press("menuitem", "在探索中打开");
-    expect(openExplore).toHaveBeenCalledWith({ artifactId: "art_1", runId: undefined });
+    const loadingItem = view.getByRole("menuitem", { name: /在探索中打开/ });
+    expect(loadingItem.getAttribute("aria-disabled")).toBe("true");
+    expect(loadingItem.textContent).toContain("正在加载当前结果");
+    await rtl.act(async () => {
+      rtl.fireEvent.click(loadingItem);
+    });
+    expect(openExplore).not.toHaveBeenCalled();
+
+    rtl.cleanup();
+    runTile.mockImplementationOnce(async () => {
+      throw new Error("服务暂时不可用");
+    });
+    const failed = await openBoard(boardOf(1, [viewTile]), undefined, filtered);
+    await failed.view.findByRole("alert");
+    await failed.press("button", "卡片操作：在职人数");
+    expect(failed.view.queryByRole("menuitem", { name: /^在探索中打开/ })).toBeNull();
+    const originalItem = failed.view.getByRole("menuitem", { name: /打开原视图/ });
+    expect(originalItem.textContent).toContain("不含当前筛选");
+    await failed.press("menuitem", /打开原视图/);
+    expect(openExplore).toHaveBeenCalledWith({ artifactId: "art_1" });
+  });
+
+  test("看板比较筛选支持不对比、同比与环比三态切换，编辑态一并禁用", async () => {
+    const changes: BoardViewport[] = [];
+    const board = boardOf(1, [missing("x", 0)]);
+    const { view, press } = await openBoard(board, undefined, EMPTY_VIEWPORT, (next) =>
+      changes.push(next),
+    );
+    const yoy = view.getByRole("button", { name: "同比", pressed: false });
+    const mom = view.getByRole("button", { name: "环比", pressed: false });
+    expect(yoy).toBeTruthy();
+    expect(mom).toBeTruthy();
+
+    await press("button", "同比");
+    expect(changes.at(-1)).toEqual({ ...EMPTY_VIEWPORT, compare: "yoy" });
+    await press("button", "环比");
+    expect(changes.at(-1)).toEqual({ ...EMPTY_VIEWPORT, compare: "mom" });
+
+    rtl.cleanup();
+    changes.length = 0;
+    const withYoy = await openBoard(
+      board,
+      undefined,
+      { ...EMPTY_VIEWPORT, compare: "yoy" },
+      (next) => changes.push(next),
+    );
+    expect(withYoy.view.getByRole("button", { name: "同比", pressed: true })).toBeTruthy();
+    expect(withYoy.view.getByRole("button", { name: "环比", pressed: false })).toBeTruthy();
+    await withYoy.press("button", "环比");
+    expect(changes.at(-1)).toEqual({ ...EMPTY_VIEWPORT, compare: "mom" });
+    await withYoy.press("button", "同比");
+    expect(changes.at(-1)).toEqual({ ...EMPTY_VIEWPORT, compare: undefined });
+
+    rtl.cleanup();
+    changes.length = 0;
+    const withMom = await openBoard(
+      board,
+      undefined,
+      { ...EMPTY_VIEWPORT, compare: "mom" },
+      (next) => changes.push(next),
+    );
+    expect(withMom.view.getByRole("button", { name: "同比", pressed: false })).toBeTruthy();
+    expect(withMom.view.getByRole("button", { name: "环比", pressed: true })).toBeTruthy();
+    await withMom.press("button", "环比");
+    expect(changes.at(-1)).toEqual({ ...EMPTY_VIEWPORT, compare: undefined });
+
+    await withMom.press("button", "编辑");
+    expect(withMom.view.getByRole("button", { name: "同比" }).getAttribute("aria-disabled")).toBe(
+      "true",
+    );
+    expect(withMom.view.getByRole("button", { name: "环比" }).getAttribute("aria-disabled")).toBe(
+      "true",
+    );
   });
 
   test("演示和演示全屏均隐藏升级、实名明细、导出与探索", async () => {

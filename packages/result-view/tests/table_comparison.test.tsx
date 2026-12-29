@@ -3,6 +3,7 @@ import { cleanup, render } from "./_dom.ts";
 import type { QueryComparison, QueryComparisonDelta } from "@pa/kernel/protocol";
 import {
   asChart,
+  openMenu,
   popup,
   button,
   asTable,
@@ -357,7 +358,7 @@ test("对照列和差值列可排序，搜索后只复制匹配行及完整表�
 
 test("单指标对照从表格绘图时单选替换，确认后只绘制所选项", async () => {
   const { container } = render(<CrystalBoxCard payload={asTable({ ...pointCard, comparison })} />);
-  await click(labelled(container, "选择指标绘图"));
+  await click(button(await openMenu(container, "显示方式"), "选择指标绘图"));
   const picker = popup("选择指标绘图");
   expect(labelled(picker, "绘制指标").querySelectorAll('[role="radio"]')).toHaveLength(2);
   await click(button(picker, "在职人数"));

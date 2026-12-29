@@ -3,7 +3,6 @@ import { type ReactElement, useState } from "react";
 import {
   Button,
   EmptyPanel,
-  Magpie,
   OpenRow,
   RowOpener,
   Section,
@@ -14,6 +13,8 @@ import {
   TableHeader,
   TableRow,
   TimeText,
+  Statistic,
+  StatisticGrid,
 } from "#/ui/index";
 import {
   auditActionLabel,
@@ -37,26 +38,18 @@ export function AuditOverview({
   return (
     <div className="flex flex-col gap-7">
       <div className="grid gap-2 @2xl/admin:grid-cols-2">
-        <Magpie.StatisticGrid aria-label="使用概览">
-          <Magpie.Statistic
-            label="使用次数"
-            value={overview.count.toLocaleString("zh-CN")}
-            size="lg"
-          />
-          <Magpie.Statistic
+        <StatisticGrid aria-label="使用概览">
+          <Statistic label="使用次数" value={overview.count.toLocaleString("zh-CN")} size="lg" />
+          <Statistic
             label="活跃成员"
             value={overview.active_users.toLocaleString("zh-CN")}
             size="lg"
           />
-        </Magpie.StatisticGrid>
-        <Magpie.StatisticGrid aria-label="执行情况">
-          <Magpie.Statistic label="成功率" value={formatSuccessRate(overview)} size="lg" />
-          <Magpie.Statistic
-            label="平均耗时"
-            value={formatDuration(overview.avg_duration_ms)}
-            size="lg"
-          />
-        </Magpie.StatisticGrid>
+        </StatisticGrid>
+        <StatisticGrid aria-label="执行情况">
+          <Statistic label="成功率" value={formatSuccessRate(overview)} size="lg" />
+          <Statistic label="平均耗时" value={formatDuration(overview.avg_duration_ms)} size="lg" />
+        </StatisticGrid>
       </div>
       <div className="grid grid-cols-1 gap-6 @4xl/admin:grid-cols-2">
         <Section title="动作分布">

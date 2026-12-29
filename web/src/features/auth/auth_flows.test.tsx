@@ -4,7 +4,7 @@ import type { ApiKey, CreatedApiKey, PrincipalView } from "@pa/server/console-pr
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Window } from "happy-dom";
 import * as React from "react";
-import { CHINESE, UiScope } from "#/ui/primitives/magpie/components/ui/index";
+import { CHINESE, UiScope } from "#/ui/index";
 
 const DOM_GLOBALS = [
   "window",
@@ -627,8 +627,10 @@ describe("Auth / Consent / Account / API Keys 交互", () => {
     const createdInputs: Array<{ name: string; expires_in_days?: number | null }> = [];
 
     listApiKeysImpl = async () => storedKeys;
+    const issuance = Promise.withResolvers<void>();
     createApiKeyImpl = async ({ data }) => {
       createdInputs.push(data);
+      await issuance.promise;
       const created: CreatedApiKey = {
         id: "key_new",
         name: data.name,
@@ -641,13 +643,18 @@ describe("Auth / Consent / Account / API Keys 交互", () => {
       storedKeys = [...storedKeys, created];
       return created;
     };
+    const revocation = Promise.withResolvers<void>();
     revokeApiKeyImpl = async ({ data }) => {
       revokedIds.push(data.id);
+      await revocation.promise;
       storedKeys = storedKeys.filter((item) => item.id !== data.id);
       return { ok: true };
     };
 
-    const { baseElement } = renderWithQuery(<ApiKeysDialog onOpenChange={() => {}} open />);
+    const changes: boolean[] = [];
+    const { baseElement } = renderWithQuery(
+      <ApiKeysDialog onOpenChange={(open) => changes.push(open)} open />,
+    );
     const view = rtl.within(baseElement);
 
     await rtl.waitFor(() => {
@@ -664,6 +671,12 @@ describe("Auth / Consent / Account / API Keys 交互", () => {
     const nameInput = await view.findByLabelText("名称");
     rtl.fireEvent.change(nameInput, { target: { value: "自动化脚本" } });
     rtl.fireEvent.click(view.getByRole("button", { name: "创建密钥" }));
+    await rtl.waitFor(() => {
+      expect((view.getByRole("button", { name: "取消" }) as HTMLButtonElement).disabled).toBe(true);
+    });
+    rtl.fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(changes).toEqual([]);
+    issuance.resolve();
 
     await rtl.waitFor(() => {
       expect(view.getByText("pa_new01_super_secret_one_time_value")).toBeTruthy();
@@ -708,10 +721,17 @@ describe("Auth / Consent / Account / API Keys 交互", () => {
     rtl.fireEvent.click(view.getByRole("button", { name: "吊销 桌面客户端" }));
     const confirmRevokeButton = await view.findByRole("button", { name: "吊销密钥" });
     rtl.fireEvent.click(confirmRevokeButton);
-
     await rtl.waitFor(() => {
-      expect(revokedIds).toEqual(["key_1"]);
+      expect(confirmRevokeButton.getAttribute("aria-disabled")).toBe("true");
     });
+    rtl.fireEvent.keyDown(document.body, { key: "Escape" });
+    const confirmation = view.getByRole("alertdialog");
+    expect(confirmation.hasAttribute("data-open")).toBe(true);
+    rtl.fireEvent.click(confirmRevokeButton);
+    revocation.resolve();
+    await rtl.waitFor(() => expect(confirmation.hasAttribute("data-open")).toBe(false));
+    expect(storedKeys.some((key) => key.id === "key_1")).toBe(false);
+    expect(revokedIds).toEqual(["key_1"]);
   });
 
   test("AccountDialog 按实际授权展示角色、组织范围、数据权限包与明细权限", async () => {

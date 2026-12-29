@@ -8,12 +8,12 @@ import { orgDirectoryQueryOptions } from "#/queries";
 import {
   Button,
   ListToolGroup,
-  Magpie,
   MonthPicker,
   OrgTree,
-  Popover,
+  PopoverRoot,
   PopoverTrigger,
   PopoverPopup,
+  IconButton,
 } from "#/ui/index";
 import {
   type BoardViewport,
@@ -47,15 +47,15 @@ function FilterButton({
   const trigger = useRef<HTMLButtonElement>(null);
   return (
     <div className="flex min-w-0 items-center last:shrink-0">
-      <Popover open={open} onOpenChange={onOpenChange}>
+      <PopoverRoot open={open} onOpenChange={onOpenChange}>
         <PopoverTrigger
           disabled={disabled}
           render={
-            <Magpie.Button
+            <Button
               ref={trigger}
               className="min-w-0 shrink! @max-sm/page:px-1.5"
-              variant="ghost"
-              size="sm"
+              variant="tertiary"
+              size="xs"
             />
           }
         >
@@ -79,9 +79,9 @@ function FilterButton({
         <PopoverPopup anchor={anchor} aria-label={popupLabel} className="p-4">
           {children}
         </PopoverPopup>
-      </Popover>
+      </PopoverRoot>
       {value ? (
-        <Magpie.IconButton
+        <IconButton
           disabled={disabled}
           label={`清除${label}筛选`}
           icon={<XIcon />}
@@ -95,6 +95,11 @@ function FilterButton({
     </div>
   );
 }
+
+const COMPARE_OPTIONS: ReadonlyArray<{ value: "yoy" | "mom"; label: string }> = [
+  { value: "yoy", label: "同比" },
+  { value: "mom", label: "环比" },
+];
 
 /** Narrows every view at once: an organization within the caller's grant, a month, a comparison, latest data. */
 export function BoardFilters({
@@ -152,7 +157,7 @@ export function BoardFilters({
       className="flex flex-wrap items-center gap-1.5 pt-2"
       role="group"
     >
-      <ListToolGroup label="组织与时点" ref={filterGroup}>
+      <ListToolGroup variant="framed" label="组织与时点" ref={filterGroup}>
         <FilterButton
           anchor={filterGroup}
           disabled={editing}
@@ -216,28 +221,37 @@ export function BoardFilters({
           </div>
         </FilterButton>
       </ListToolGroup>
-      <Magpie.Button
-        disabled={editing}
-        ref={comparisonTrigger}
-        aria-pressed={Boolean(viewport.compare)}
-        icon={viewport.compare ? <CheckIcon /> : <DiffIcon />}
-        onClick={() => onChange({ ...viewport, compare: viewport.compare ? undefined : "yoy" })}
-        variant="ghost"
-        size="sm"
-      >
-        {comparison}
-      </Magpie.Button>
+      {/* biome-ignore lint/a11y/useSemanticElements: 同筛选栏，本组是切换按钮而非表单控件 */}
+      <div aria-label="对比" className="inline-flex items-center gap-0.5" role="group">
+        {COMPARE_OPTIONS.map(({ value, label }, index) => {
+          const active = viewport.compare === value;
+          return (
+            <Button
+              key={value}
+              unavailable={editing}
+              ref={index === 0 ? comparisonTrigger : undefined}
+              aria-pressed={active}
+              icon={active ? <CheckIcon /> : <DiffIcon />}
+              onClick={() => onChange({ ...viewport, compare: active ? undefined : value })}
+              variant={active ? "secondary" : "tertiary"}
+              size="xs"
+            >
+              {label}
+            </Button>
+          );
+        })}
+      </div>
       {offersLatest ? (
-        <Magpie.Button
-          disabled={editing}
+        <Button
+          unavailable={editing}
           aria-pressed={viewport.latest}
           icon={viewport.latest ? <CheckIcon /> : <HistoryIcon />}
           onClick={() => onChange({ ...viewport, latest: !viewport.latest })}
-          variant="ghost"
-          size="sm"
+          variant="tertiary"
+          size="xs"
         >
           预览最新数据
-        </Magpie.Button>
+        </Button>
       ) : null}
       {viewportSize(viewport) > 1 ? (
         <Button

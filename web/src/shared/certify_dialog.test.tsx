@@ -97,8 +97,11 @@ async function openDialog(
   const page = await harness.mount(
     <CertifyDialog
       card={cardOf("run_a", { trust_badge: "derived" })}
-      onClosed={() => {
-        open = false;
+      overlay={{
+        open,
+        onOpenChange: (next) => {
+          open = next;
+        },
       }}
       personal={personal}
     />,

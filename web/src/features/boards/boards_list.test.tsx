@@ -202,9 +202,10 @@ describe("看板列表", () => {
       summary(2, { layout_mode: "grid", preset: "report" }),
     ];
     const { view } = await openList();
-    const report = view.getByText("分析报告").closest("li")!;
+    const list = rtl.within(view.getByRole("list", { name: "看板列表" }));
+    const report = list.getByText("分析报告").closest("li")!;
     expect(rtl.within(report).queryByText("已定稿")).toBeNull();
-    expect(rtl.within(view.getByText("经营看板").closest("li")!).getByText("已定稿")).toBeTruthy();
+    expect(rtl.within(list.getByText("经营看板").closest("li")!).getByText("已定稿")).toBeTruthy();
   });
 
   test("封面按已知布局分别统计视图与文字，旧版摘要只提供内容总数", async () => {

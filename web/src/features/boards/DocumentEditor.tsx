@@ -16,7 +16,16 @@ import { randomUuid } from "#/lib/uuid";
 import { errorText } from "#/lib/errors";
 import { useCreateBoardMutation } from "#/queries";
 import { useEscape } from "#/shared/use_escape";
-import { Button, HeaderTextAction, Magpie, toastManager, useSetTitlebarActions } from "#/ui/index";
+import {
+  Button,
+  HeaderTextAction,
+  toastManager,
+  useSetTitlebarActions,
+  ConfirmDialog,
+  Spinner,
+  Toolbar,
+  ToolbarButton,
+} from "#/ui/index";
 import { AddArtifactDialog } from "./AddArtifactDialog";
 import { BoardMasthead } from "./BoardMasthead";
 import { BoardNotice } from "./BoardNotices";
@@ -57,7 +66,7 @@ function SaveStatus({
       className="mr-1 inline-flex w-4 shrink-0 items-center justify-end gap-1.5 whitespace-nowrap text-caption text-secondary @lg/page:w-24"
     >
       {busy && !conflict ? (
-        <Magpie.Spinner size="sm" aria-hidden />
+        <Spinner size="sm" aria-hidden />
       ) : (
         <Icon aria-hidden className="size-4 shrink-0" />
       )}
@@ -199,20 +208,20 @@ export default function DocumentEditor({
   useSetTitlebarActions(
     <div className="flex items-center gap-1">
       <SaveStatus busy={busy} dirty={sync.dirty} conflict={conflict} error={sync.error} />
-      <Magpie.Toolbar aria-label="正文历史" className="mr-1 shadow-control">
-        <Magpie.ToolbarButton
+      <Toolbar aria-label="正文历史" className="mr-1 shadow-control">
+        <ToolbarButton
           label="撤销"
           icon={<Undo2Icon />}
           disabled={!history?.undo}
           onClick={() => editor?.chain().focus().undo().run()}
         />
-        <Magpie.ToolbarButton
+        <ToolbarButton
           label="重做"
           icon={<Redo2Icon />}
           disabled={!history?.redo}
           onClick={() => editor?.chain().focus().redo().run()}
         />
-      </Magpie.Toolbar>
+      </Toolbar>
       <HeaderTextAction
         compact
         icon={<PlusIcon />}
@@ -307,7 +316,7 @@ export default function DocumentEditor({
           </BoardNotice>
         ) : null}
       </div>
-      <Magpie.ConfirmDialog
+      <ConfirmDialog
         open={discard}
         onOpenChange={setDiscard}
         onConfirm={onDone}

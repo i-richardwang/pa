@@ -9,9 +9,12 @@ import {
   explainableMeasures,
 } from "@pa/kernel/protocol";
 import { DefinitionHost } from "./MeasureDefinition.tsx";
-import { quietButton } from "./control_kit.tsx";
 import { useRunPanel } from "./use_run_panel.ts";
-import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { QueryActionRef } from "./control_kit.tsx";
+import { CardToolbarKit, CardEditorSheet, ResultSheet } from "./CardToolbar.tsx";
+import { BarChart3 } from "lucide-react";
+import { observeElementSize } from "../theme/element_size.ts";
+import { useState, useContext, useId, useLayoutEffect, useMemo, useRef } from "react";
 import type { CardHost } from "../card_host.ts";
 import {
   useCurrentPayload,
@@ -30,14 +33,15 @@ import {
   pruneDrillHistory,
   recordDrillHistory,
 } from "../view_edit.ts";
-import { AttributionPanel } from "./AttributionPanel.tsx";
-import { CardControls } from "./CardControls.tsx";
+import { AttributionPanel, AttributionSection } from "./AttributionPanel.tsx";
+import { queryControls } from "./CardControls.tsx";
 import { ActionFeedback, CardHeader } from "./CardHeader.tsx";
 import { ChartStage, StageSwitches, stagePicker } from "./ChartStage.tsx";
 import { BaselinePanel, ComparisonNotice, DiffBanner } from "./ComparisonView.tsx";
 import { useRankingChoice } from "./controls/RankingChoice.tsx";
 import { CardFooter } from "./RunBasis.tsx";
-import { PlotEditor, TablePlotPicker } from "./PlotEditor.tsx";
+import { WorkspaceModes } from "./StageControls.tsx";
+import { PlotEditor, TablePlotSelection } from "./PlotEditor.tsx";
 
 interface CrystalBoxCardProps {
   payload: CrystalBoxPayload;
@@ -102,15 +106,23 @@ export function CrystalBoxCard({
       }
     : undefined;
   const { shown, measureControl: control } = stage.presentation;
+  const kit = useContext(CardToolbarKit);
+  const queryTrigger = useRef<HTMLButtonElement>(null);
+  const attributionTrigger = useRef<HTMLButtonElement>(null);
   const displayRef = useRef<HTMLButtonElement>(null);
   const plotting = useRef(false);
   useLayoutEffect(() => {
     if (plotting.current && (shown === "chart" || shown === "matrix")) {
       plotting.current = false;
       // Let the dismissed plot picker finish returning focus before handing it to the display menu.
-      queueMicrotask(() => displayRef.current?.focus({ preventScroll: true }));
+      const target =
+        displayRef.current ??
+        (fullscreen ? article.ref.current : kit?.displaySlot)?.querySelector<HTMLElement>(
+          '[role="radio"][aria-checked="true"]',
+        );
+      queueMicrotask(() => target?.focus({ preventScroll: true }));
     }
-  }, [shown]);
+  }, [shown, fullscreen, kit?.displaySlot, article.ref]);
   const { compareBaseline, explain } = host;
   const dimensions = host.dimensions ?? payload.controls?.dimensions ?? [];
   const shared = payload.controls?.dimensions;
@@ -216,6 +228,77 @@ export function CrystalBoxCard({
       <PlotEditor control={control} disabled={!!host.busy} dispatch={stage.dispatch} />
     ) : null,
   );
+  const workspace = !!kit;
+  const [compact, setCompact] = useState(false);
+  useLayoutEffect(() => {
+    if (workspace && article.ref.current) {
+      return observeElementSize(article.ref.current, ({ width }) => {
+        if (width) setCompact(width < 580);
+      });
+    }
+  }, [article.ref, workspace]);
+  const plot =
+    control.kind === "create_plot"
+      ? {
+          disabled: !!host.busy,
+          panel: (
+            <TablePlotSelection
+              key={payload.run_id}
+              payload={payload}
+              state={stage.state}
+              control={control}
+              disabled={!!host.busy}
+              dispatch={(action) => {
+                plotting.current = true;
+                stage.dispatch(action);
+              }}
+            />
+          ),
+        }
+      : undefined;
+  const switches = (
+    <StageSwitches actions={actions} triggerRef={displayRef} plot={compact ? undefined : plot} />
+  );
+  const query = queryControls({
+    workspace,
+    compact,
+    payload,
+    host,
+    drillHistory,
+    onDrillBack,
+    hasTableSort:
+      stage.presentation.mode === "chart" && shown === "table" && table.columns.length > 0,
+    children: workspace ? (
+      <>
+        {switches}
+        {picker}
+      </>
+    ) : (
+      picker
+    ),
+  });
+  const replaceStage = !workspace && showing;
+  const analysis = showing && (
+    <AttributionSection
+      id={attributionPanelId}
+      embedded={!workspace}
+      onClose={() => {
+        setPanel(undefined);
+        const trigger = compact ? queryTrigger : attributionTrigger;
+        trigger.current?.focus({ preventScroll: true });
+      }}
+    >
+      <AttributionPanel
+        initialRequest={{ measure, dimensions: [initialDimension] }}
+        baseRunId={payload.run_id}
+        explain={explain}
+        explore={host.edit && explore}
+      />
+      {once && host.edit && (
+        <p className="text-secondary">一次性对照无法随筛选重放，调整主卡会取消该对照。</p>
+      )}
+    </AttributionSection>
+  );
   return (
     <DefinitionHost value={host}>
       <article
@@ -223,117 +306,116 @@ export function CrystalBoxCard({
         aria-busy={!!host.busy}
         data-trust={payload.trust_badge}
         data-stage-kind={stageKind}
+        data-workspace={workspace || undefined}
+        data-compact-tools={compact || undefined}
         data-surface="analysis"
       >
-        <CardHeader
-          payload={payload}
-          host={host}
-          actions={actions}
-          fullscreen={fullscreen}
-          display={
-            !showing && (
-              <>
-                {control.kind === "create_plot" && (
-                  <TablePlotPicker
-                    key={payload.run_id}
-                    payload={payload}
-                    state={stage.state}
-                    control={control}
-                    disabled={!!host.busy}
-                    dispatch={(action) => {
-                      plotting.current = true;
-                      stage.dispatch(action);
-                    }}
-                  />
-                )}
-                <StageSwitches actions={actions} triggerRef={displayRef} />
-              </>
-            )
+        <ResultSheet
+          supplement={workspace && analysis}
+          footer={
+            <CardFooter
+              payload={payload}
+              copyText={host.copyText}
+              recordsElsewhere={
+                hasDrilldown(payload) && !host.drilldown && readable
+                  ? host.openRecordsLink
+                    ? "link"
+                    : "hint"
+                  : false
+              }
+              receipt={table.notice || host.feedback?.notice}
+            />
           }
-          onToggleFullscreen={toggleFullscreen}
-          saveSource={stage.presentation.saveSource}
-          attribution={
-            available ? { open: showing, panelId: attributionPanelId, toggle } : undefined
+          heading={
+            <QueryActionRef value={queryTrigger}>
+              <CardHeader
+                queryTrigger={queryTrigger}
+                compactWorkspace={compact}
+                overflow={
+                  compact && plot
+                    ? [
+                        ...query.overflow,
+                        {
+                          key: "plot",
+                          label: "选列绘图",
+                          popupLabel: "选择指标绘图",
+                          icon: <BarChart3 />,
+                          ...plot,
+                        },
+                      ]
+                    : query.overflow
+                }
+                payload={payload}
+                host={host}
+                actions={actions}
+                settings={!replaceStage && query.settings}
+                display={
+                  workspace ? (
+                    <WorkspaceModes display={actions.display} />
+                  ) : (
+                    !replaceStage && switches
+                  )
+                }
+                fullscreen={fullscreen}
+                onToggleFullscreen={toggleFullscreen}
+                saveSource={stage.presentation.saveSource}
+                attribution={
+                  available
+                    ? {
+                        open: showing,
+                        panelId: attributionPanelId,
+                        toggle,
+                        trigger: attributionTrigger,
+                      }
+                    : undefined
+                }
+              >
+                {origin}
+              </CardHeader>
+              {decision}
+              <ActionFeedback feedback={{ ...host.feedback, notice: undefined }} />
+              <CardEditorSheet value={compact ? kit?.EditorSheet : undefined}>
+                {!replaceStage && query.summary}
+              </CardEditorSheet>
+            </QueryActionRef>
           }
         >
-          {origin}
-        </CardHeader>
-        {decision}
-        <ActionFeedback feedback={{ ...host.feedback, notice: undefined }} />
-        {showing ? (
-          <section
-            id={attributionPanelId}
-            aria-label="归因拆解"
-            data-attribution="panel"
-            className="min-w-0 shrink-0 space-y-2 text-xs"
-          >
-            <button type="button" className={quietButton} onClick={toggle}>
-              返回主卡
-            </button>
-            <AttributionPanel
-              initialRequest={{ measure, dimensions: [initialDimension] }}
-              baseRunId={payload.run_id}
-              explain={explain}
-              explore={host.edit && explore}
-            />
-            {once && host.edit && (
-              <p className="text-secondary">一次性对照无法随筛选重放，调整主卡会取消该对照。</p>
-            )}
-          </section>
-        ) : (
-          <>
-            <CardControls
-              hasTableSort={
-                stage.presentation.mode === "chart" && shown === "table" && table.columns.length > 0
-              }
+          {replaceStage ? (
+            analysis
+          ) : (
+            <>
+              <MeasureWarnings
+                payload={payload}
+                canGroup={
+                  !!host.edit && regroupable(payload) && dimensions.some((d) => d.groupable)
+                }
+              />
+              <ChartStage
+                payload={payload}
+                host={host}
+                scene={{ kind: "analysis", fullscreen }}
+                summary={false}
+                canRemoveFilters={!!host.edit && !!payload.view_spec.filters?.length}
+                stage={stage}
+                table={table}
+                drills={host.busy ? [] : allDrills(payload, host)}
+                onDrillGroup={onDrillGroup}
+              />
+              <StageNotes payload={payload} stage={stage} />
+              {payload.comparison && <ComparisonNotice comparison={payload.comparison} />}
+            </>
+          )}
+          {baseline.open && compareBaseline && (
+            <BaselinePanel
+              id={baselinePanelId}
               payload={payload}
-              host={host}
-              drillHistory={drillHistory}
-              onDrillBack={onDrillBack}
-            >
-              {picker}
-            </CardControls>
-            <MeasureWarnings
-              payload={payload}
-              canGroup={!!host.edit && regroupable(payload) && dimensions.some((d) => d.groupable)}
+              baseline={baseline.data}
+              loading={baseline.loading}
+              error={baseline.error}
+              onRetry={() => baseline.retry(compareBaseline)}
             />
-            <ChartStage
-              payload={payload}
-              host={host}
-              scene={{ kind: "analysis", fullscreen }}
-              summary={false}
-              canRemoveFilters={!!host.edit && !!payload.view_spec.filters?.length}
-              stage={stage}
-              table={table}
-              drills={host.busy ? [] : allDrills(payload, host)}
-              onDrillGroup={onDrillGroup}
-            />
-            <StageNotes payload={payload} stage={stage} />
-            {payload.comparison && <ComparisonNotice comparison={payload.comparison} />}
-          </>
-        )}
-        {baseline.open && compareBaseline && (
-          <BaselinePanel
-            id={baselinePanelId}
-            payload={payload}
-            baseline={baseline.data}
-            loading={baseline.loading}
-            error={baseline.error}
-            onRetry={() => baseline.retry(compareBaseline)}
-          />
-        )}
-        <CardFooter
-          payload={payload}
-          copyText={host.copyText}
-          recordsElsewhere={
-            hasDrilldown(payload) && !host.drilldown && readable
-              ? host.openRecordsLink
-                ? "link"
-                : "hint"
-              : false
-          }
-          receipt={table.notice || host.feedback?.notice}
-        />
+          )}
+        </ResultSheet>
       </article>
       {/* 更新中的 article 会延迟播报其内部的实时区域。 */}
       <span role="status" aria-label={host.opening ? "打开进度" : "重算进度"} className="sr-only">

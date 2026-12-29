@@ -12,7 +12,7 @@ import {
 import { chipButton, field, menuItem, primaryButton } from "../control_kit.tsx";
 import type { PanelProps } from "./control_props.ts";
 
-export function ClockPanel({ payload, edit, close }: PanelProps) {
+export function ClockPanel({ payload, edit, close, navigation }: PanelProps) {
   const { clock } = payload;
   const anchor = anchorMonth(payload);
   const last = lastClockPoint(payload);
@@ -33,6 +33,7 @@ export function ClockPanel({ payload, edit, close }: PanelProps) {
   }
   return (
     <div className="flex flex-col gap-0.5">
+      {navigation}
       <button type="button" className={menuItem} onClick={() => pick({ kind: "latest" })}>
         最新一期
         {clock.kind === "latest" && <Check className="size-3.5 text-blue-base" />}

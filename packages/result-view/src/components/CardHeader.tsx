@@ -8,6 +8,7 @@ import {
 } from "@pa/kernel/protocol";
 import {
   BookmarkPlus,
+  ChevronDown,
   Copy,
   Download,
   Ellipsis,
@@ -22,13 +23,14 @@ import {
   Sparkles,
   X,
 } from "lucide-react";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { CardHost, SaveSource } from "../card_host.ts";
-import { ActionButton, type Disclosure } from "./ActionButton.tsx";
+import { createPortal } from "react-dom";
+import { CardToolbarKit, CardToolbar, CardTrigger } from "./CardToolbar.tsx";
+import type { Disclosure } from "./ActionButton.tsx";
 import { CardMenu, type MenuEntry } from "./CardMenu.tsx";
 import { CardPopup } from "./CardPopup.tsx";
 import { iconTrigger } from "./control_kit.tsx";
-import { IconButton } from "./IconButton.tsx";
 import { observeElementSize } from "../theme/element_size.ts";
 import {
   DefinitionHost,
@@ -108,9 +110,13 @@ export function CardHeader({
   fullscreen,
   onToggleFullscreen,
   actions,
+  display,
+  compactWorkspace,
+  queryTrigger,
+  settings,
+  overflow,
   saveSource,
   attribution,
-  display,
   children,
 }: {
   payload: CrystalBoxPayload;
@@ -118,20 +124,44 @@ export function CardHeader({
   fullscreen: boolean;
   onToggleFullscreen?: () => void;
   actions: Pick<ResultActions, "copyTable" | "exportCsv">;
+  display: ReactNode;
+  compactWorkspace: boolean;
+  queryTrigger: React.Ref<HTMLButtonElement>;
+  settings: ReactNode;
+  overflow: MenuEntry[];
   /** Immutable snapshot of the reader's saveable presentation state. */
   saveSource: SaveSource;
   /** The attribution panel of a card that can be explained. */
-  attribution?: Disclosure & { toggle: () => void };
-  display?: ReactNode;
+  attribution?: Disclosure & { toggle: () => void; trigger: React.Ref<HTMLButtonElement> };
   /** Provenance of derived measures. */
   children?: ReactNode;
 }) {
+  const kit = useContext(CardToolbarKit);
+  const wasFullscreen = useRef(fullscreen);
+  const zoomTrigger = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    if (wasFullscreen.current && !fullscreen) zoomTrigger.current?.focus({ preventScroll: true });
+    wasFullscreen.current = fullscreen;
+  }, [fullscreen]);
+  const header = useRef<HTMLElement>(null);
+  const [layout, setLayout] = useState<"full" | "compact" | "minimal">("full");
+  useLayoutEffect(() => {
+    if (!kit && header.current)
+      return observeElementSize(header.current, ({ width }) => {
+        if (width) setLayout(width < 300 ? "minimal" : width < 560 ? "compact" : "full");
+      });
+  }, [kit]);
+  const narrow = kit ? compactWorkspace : layout !== "full";
+  const foldFullscreen = !kit && layout === "minimal" && !fullscreen;
+  const original = !kit && attribution?.open;
+  const explainLabel = attribution?.open ? "收起归因" : "归因拆解";
+  const handoff = host.handoff && (() => host.handoff?.(agentHandoff(payload)));
   const action = (key: string, label: string, icon: ReactNode, onSelect?: () => void) =>
     onSelect
       ? [
           {
             key,
-            label: attribution?.open ? `${label}（原卡）` : label,
+            label: original && key !== "explain" ? `${label}（原卡）` : label,
             icon,
             onSelect,
             disabled: host.busy,
@@ -139,17 +169,87 @@ export function CardHeader({
         ]
       : [];
   const saving = (save: CardHost["saveView"]) => save && (() => save(saveSource));
-  const others: MenuEntry[] = [
-    ...action("pin", "添加到看板", <LayoutDashboard />, saving(host.pinToBoard)),
+  const saves = [
     ...action("save", "存为视图", <BookmarkPlus />, saving(host.saveView)),
+    ...action("pin", "添加到看板", <LayoutDashboard />, saving(host.pinToBoard)),
+  ];
+  const others: MenuEntry[] = [
+    ...overflow,
+    ...(foldFullscreen && onToggleFullscreen
+      ? [{ key: "fullscreen", label: "全屏", icon: <Maximize2 />, onSelect: onToggleFullscreen }]
+      : []),
+    ...action("explain", explainLabel, <Split />, narrow ? attribution?.toggle : undefined),
+    ...action("handoff", "让 AI 调整", <Sparkles />, kit || narrow ? handoff : undefined),
+    ...(!kit ? saves : []),
     ...action("saveMetric", "存为个人指标", <Save />, host.saveMetric),
     ...action("certify", "发布为官方指标", <ShieldCheck />, host.certify),
     ...action("copy", "复制表格", <Copy />, actions.copyTable),
     ...action("export", "导出 CSV", <Download />, actions.exportCsv),
   ];
+  if (kit) {
+    const group = (key: string) =>
+      ["copy", "export"].includes(key)
+        ? "export"
+        : ["saveMetric", "certify"].includes(key)
+          ? "publish"
+          : ["explain", "handoff"].includes(key)
+            ? "analysis"
+            : "query";
+    for (const [i, entry] of others.entries()) {
+      if (i && group(others[i - 1]!.key) !== group(entry.key)) entry.divider = true;
+    }
+  }
+  const modes = (
+    <>
+      {display}
+      {kit && compactWorkspace && others.length > 0 && (
+        <kit.QueryDrawer disabled={host.busy} entries={others} triggerRef={queryTrigger} />
+      )}
+    </>
+  );
+  const zoom = !foldFullscreen && onToggleFullscreen && (
+    <CardTrigger
+      ref={zoomTrigger}
+      type="button"
+      className={iconTrigger}
+      title={fullscreen ? "退出全屏" : "全屏"}
+      aria-label={fullscreen ? "退出全屏" : "全屏"}
+      onClick={onToggleFullscreen}
+    >
+      {fullscreen ? <Minimize2 /> : <Maximize2 />}
+    </CardTrigger>
+  );
+  const tools = (
+    <>
+      {zoom}
+      {kit && saves.length > 0 && (
+        <CardMenu
+          label="保存"
+          title="保存"
+          disabled={host.busy}
+          entries={saves}
+          className="pa-workspace-action pa-save-result pa-focus"
+          align="end"
+          trigger={
+            <>
+              <BookmarkPlus />
+              <span>保存</span>
+              <ChevronDown />
+            </>
+          }
+        />
+      )}
+    </>
+  );
   const measure = titledMeasure(payload);
   return (
-    <header className="@container relative">
+    <header ref={header} className="@container relative">
+      {kit && (
+        <div className="pa-zoom-bar">
+          {!fullscreen && kit.displaySlot ? createPortal(modes, kit.displaySlot) : modes}
+          {!fullscreen && kit.zoomSlot ? createPortal(tools, kit.zoomSlot) : tools}
+        </div>
+      )}
       {host.busy && (
         <div
           aria-hidden="true"
@@ -160,49 +260,60 @@ export function CardHeader({
           <span className="pa-calculating" />
         </div>
       )}
-      <div className="flex flex-wrap items-start gap-x-1.5">
-        <div className="min-w-[min(8rem,100%)] flex-1">
+      <div className="pa-title-block flex flex-wrap items-start gap-x-2 gap-y-1">
+        <div className="min-w-[min(5rem,100%)] flex-1 pt-1">
           <CardTitle title={payload.title} badge={payload.trust_badge}>
             {measure && <MeasureInfo payload={payload} column={measure} />}
           </CardTitle>
         </div>
-        <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-0.5">
-          {display}
-          {attribution && (
-            <ActionButton
-              label={attribution.open ? "收起归因" : "归因拆解"}
-              icon={<Split />}
-              onClick={attribution.toggle}
-              disabled={host.busy}
-              disclosure={attribution}
-              iconOnly
-            />
-          )}
-          {host.handoff && (
-            <IconButton
-              label={attribution?.open ? "让 AI 调整原卡" : "让 AI 调整"}
-              disabled={host.busy}
-              onClick={() => host.handoff?.(agentHandoff(payload))}
-            >
-              <Sparkles />
-            </IconButton>
-          )}
-          {others.length > 0 && (
-            <CardMenu
-              label="更多操作"
-              title="更多操作"
-              align="end"
-              className={iconTrigger}
-              trigger={<Ellipsis />}
-              entries={others}
-            />
-          )}
-          {onToggleFullscreen && (
-            <IconButton label={fullscreen ? "退出全屏" : "全屏"} onClick={onToggleFullscreen}>
-              {fullscreen ? <Minimize2 /> : <Maximize2 />}
-            </IconButton>
-          )}
-        </div>
+        {!compactWorkspace && (
+          <CardToolbar>
+            {!kit && display}
+            {settings}
+            {!narrow && attribution && (
+              <CardTrigger
+                type="button"
+                className={iconTrigger}
+                ref={attribution.trigger}
+                toolbar="归因"
+                aria-label={explainLabel}
+                title={explainLabel}
+                aria-expanded={attribution.open}
+                aria-controls={attribution.panelId}
+                onClick={attribution.toggle}
+                disabled={host.busy}
+              >
+                <Split />
+                {!kit && <span className="sr-only">{explainLabel}</span>}
+              </CardTrigger>
+            )}
+            {!kit && !narrow && handoff && (
+              <CardTrigger
+                type="button"
+                className={iconTrigger}
+                title={original ? "让 AI 调整原卡" : "让 AI 调整"}
+                aria-label={original ? "让 AI 调整原卡" : "让 AI 调整"}
+                disabled={host.busy}
+                onClick={handoff}
+              >
+                <Sparkles />
+              </CardTrigger>
+            )}
+            {others.length > 0 && (
+              <CardMenu
+                triggerRef={narrow ? attribution?.trigger : undefined}
+                toolbar="更多"
+                label="更多操作"
+                title="更多操作"
+                align="end"
+                className={iconTrigger}
+                trigger={<Ellipsis />}
+                entries={others}
+              />
+            )}
+            {!kit && zoom}
+          </CardToolbar>
+        )}
         {children && <div className="order-1 w-full space-y-1">{children}</div>}
       </div>
     </header>

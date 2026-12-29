@@ -5,11 +5,13 @@ import { cn } from "#/lib/cn";
 import {
   Button,
   CopyButton,
-  Magpie,
-  Popover,
+  PopoverRoot,
   PopoverPopup,
   PopoverTrigger,
   TextMarkdown,
+  Row,
+  RowButton,
+  RowList,
 } from "#/ui/index";
 import type { BriefHost } from "./brief_host";
 import { ExhibitCard } from "./ExhibitCard";
@@ -59,17 +61,17 @@ function Followups({
     <fieldset className="-mx-2 flex min-w-0 flex-wrap items-center gap-x-1 gap-y-1">
       <legend className="sr-only">下一步分析</legend>
       {followups.slice(0, expanded ? undefined : preview).map(({ label, prompt }) => (
-        <Magpie.Button
+        <Button
           key={label}
-          size="sm"
-          variant="ghost"
+          size="xs"
+          variant="tertiary"
           icon={<CornerDownRightIcon />}
           className="min-w-0 max-w-full shrink! text-ink-2! pointer-coarse:min-h-10"
           onClick={() => onAsk(prompt)}
           title={prompt}
         >
           <span className="block truncate">{label}</span>
-        </Magpie.Button>
+        </Button>
       ))}
       {followups.length > preview && (
         <Button
@@ -91,7 +93,7 @@ function AnswerIndex({ cards }: { cards: NonNullable<AgentTurnView["cards"]> }):
   const destination = useRef<HTMLElement | null>(null);
   const [open, setOpen] = useState(false);
   return (
-    <Popover
+    <PopoverRoot
       open={open}
       onOpenChange={(next) => {
         if (next) destination.current = null;
@@ -114,10 +116,10 @@ function AnswerIndex({ cards }: { cards: NonNullable<AgentTurnView["cards"]> }):
           return target;
         }}
       >
-        <Magpie.RowList>
+        <RowList>
           {cards.map(({ run_id, title }, index) => (
-            <Magpie.Row key={run_id}>
-              <Magpie.RowButton
+            <Row key={run_id}>
+              <RowButton
                 onClick={() => {
                   destination.current =
                     trigger.current
@@ -130,12 +132,12 @@ function AnswerIndex({ cards }: { cards: NonNullable<AgentTurnView["cards"]> }):
                 <span className="block wrap-anywhere">
                   {index + 1}. {title}
                 </span>
-              </Magpie.RowButton>
-            </Magpie.Row>
+              </RowButton>
+            </Row>
           ))}
-        </Magpie.RowList>
+        </RowList>
       </PopoverPopup>
-    </Popover>
+    </PopoverRoot>
   );
 }
 
@@ -153,7 +155,7 @@ export function QuestionBubble({
         {children}
       </p>
       {attachments?.length ? (
-        <Popover>
+        <PopoverRoot>
           <PopoverTrigger render={<Button variant="tertiary-subtle" size="xs" />}>
             <PaperclipIcon aria-hidden="true" className="size-3.5" />
             随问题发送 · {attachments.length}
@@ -166,7 +168,7 @@ export function QuestionBubble({
               ))}
             </ul>
           </PopoverPopup>
-        </Popover>
+        </PopoverRoot>
       ) : null}
     </div>
   );

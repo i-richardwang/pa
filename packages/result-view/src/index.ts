@@ -4,6 +4,7 @@ export {
   setThemePreference,
   type ThemePreference,
 } from "./theme/theme_store.ts";
+export { usePopupSession } from "./theme/popup_motion.ts";
 export { useDarkTheme } from "./theme/use_dark_theme.ts";
 export {
   type CardHost,
@@ -40,13 +41,17 @@ export { paramPlaceholder, parseParamText } from "./compiler/crystal_live.ts";
 export {
   defaultPresentationOf,
   planSavePresentation,
-  saveSourceForPayload,
 } from "./compiler/stage_presentation.ts";
 export { tableColumns } from "./compiler/table_columns.ts";
 export { SIGN_TONE } from "./components/sign_tone.ts";
 export { viewOption, type ViewVisual } from "./components/ViewSwitch.tsx";
 export { AttributionCard } from "./components/AttributionCard.tsx";
 export { AttributionPanel } from "./components/AttributionPanel.tsx";
+export {
+  CardToolbarKit,
+  type QueryDrawerProps,
+  type QuerySheetProps,
+} from "./components/CardToolbar.tsx";
 export { CardSearchInput } from "./components/control_kit.tsx";
 export { RECORD_BLOCK_TEXT } from "./components/RunBasis.tsx";
 export { CrystalBoxCard } from "./components/CrystalBoxCard.tsx";
@@ -57,3 +62,6 @@ export { DefinitionView } from "./components/DefinitionView.tsx";
 export { ReadingView } from "./components/ReadingView.tsx";
 export { MetricChanges, RecipeDiffView } from "./components/RecipeDiffView.tsx";
 export { ReadingCard, RecordConditions, type ReadingCardProps } from "./components/ReadingCard.tsx";
+
+export { usePanelNavigation } from "./components/use_panel_navigation.ts";
+export { GroupPicker } from "./components/controls/GroupPanel.tsx";

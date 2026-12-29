@@ -119,9 +119,6 @@ const ALLOWED_TARGETS: Record<WebLayer, ReadonlySet<GuardedTarget>> = {
   shared: new Set<GuardedTarget>([
     "shared",
     "ui/barrel",
-    "ui/shell",
-    "ui/kit",
-    "ui/primitives",
     "queries",
     "lib",
     "@pa/result-view",
@@ -132,9 +129,6 @@ const ALLOWED_TARGETS: Record<WebLayer, ReadonlySet<GuardedTarget>> = {
     "features",
     "shared",
     "ui/barrel",
-    "ui/shell",
-    "ui/kit",
-    "ui/primitives",
     "queries",
     "lib",
     "@pa/result-view",
@@ -146,9 +140,6 @@ const ALLOWED_TARGETS: Record<WebLayer, ReadonlySet<GuardedTarget>> = {
     "features",
     "shared",
     "ui/barrel",
-    "ui/shell",
-    "ui/kit",
-    "ui/primitives",
     "queries",
     "lib",
     "styles",
@@ -201,26 +192,26 @@ const CARD_CONTROL_KIT = `${RESULT_VIEW}components/control_kit.tsx`;
 const DESIGN_SYSTEM_INPUTS: Record<string, { console: string; card: string; composed?: true }> = {
   month: { console: "MonthPicker primitive", card: "the card's clock control" },
   date: { console: "MonthPicker primitive", card: "the card's clock control" },
-  radio: { console: 'Radio primitive from "#/ui"', card: "CheckRow from control_kit" },
+  radio: { console: 'Radio primitive from "#/ui/index"', card: "CheckRow from control_kit" },
   checkbox: {
-    console: 'Checkbox primitive from "#/ui"',
+    console: 'Checkbox primitive from "#/ui/index"',
     card: "CheckRow from control_kit",
     composed: true,
   },
   search: {
-    console: 'Input primitive from "#/ui"',
+    console: 'SearchInput from "#/ui/index"',
     card: "SearchField from control_kit",
     composed: true,
   },
 };
 /** Native elements the design system replaces, with what to use instead. */
 const DESIGN_SYSTEM_ELEMENTS: Record<string, { console: string; card: string }> = {
-  select: { console: 'Select primitive from "#/ui"', card: "a CardPopup control" },
+  select: { console: 'Select primitive from "#/ui/index"', card: "a CardPopup control" },
   details: {
     console: "Sheet, Dialog, or disclosure primitive",
     card: "a disclosure button",
   },
-  textarea: { console: 'Textarea primitive from "#/ui"', card: "a CardPopup control" },
+  textarea: { console: 'Textarea primitive from "#/ui/index"', card: "a CardPopup control" },
 };
 /** JSX props that carry a color, as CSS or as an SVG presentation attribute. */
 const COLOR_PROPS = new Set([
@@ -639,15 +630,25 @@ function analyzeFile(file: string, code: string): ParsedFile {
             file,
             line,
             rule: "layer-dag",
-            message: `Layer "${webLayer}" cannot import "${targetLayer}" via "${specifier}"`,
+            message:
+              PRODUCT_LAYERS.has(webLayer) && targetLayer.startsWith("ui/")
+                ? `Import from "#/ui/index" instead of the private "${specifier}"`
+                : `Layer "${webLayer}" cannot import "${targetLayer}" via "${specifier}"`,
           });
         }
-        if (PRODUCT_LAYERS.has(webLayer) && localPath.startsWith("web/src/ui/primitives/magpie/")) {
+        // The public UI barrel must not expose the compact vendor input beside the PA adapter.
+        if (
+          /^web\/src\/ui\/primitives\/magpie\/components\/ui\/cromma\/search(?:\.[jt]sx?)?$/.test(
+            localPath,
+          ) &&
+          file !== "web/src/ui/kit/search_input.tsx" &&
+          !file.includes("/magpie/components/ui/cromma/")
+        ) {
           violations.push({
             file,
             line,
-            rule: "no-direct-magpie-import",
-            message: 'Use the public Magpie exports from "#/ui" or add an adapter in ui/primitives',
+            rule: "no-raw-search",
+            message: 'Use SearchInput from "#/ui/index", including in result cards',
           });
         }
         // Rule 10: Features know nothing of each other; what two of them need lives in web/src/shared/
@@ -746,6 +747,25 @@ function analyzeFile(file: string, code: string): ParsedFile {
 
   traverse(ast, {
     ImportDeclaration({ node }: NodePath<t.ImportDeclaration>) {
+      if (
+        strictUi &&
+        file !== "web/src/routes/__root.tsx" &&
+        node.source.value === "@pa/result-view" &&
+        node.specifiers.some(
+          (s) =>
+            s.type === "ImportSpecifier" &&
+            s.imported.type === "Identifier" &&
+            s.imported.name === "CardSearchInput",
+        )
+      ) {
+        violations.push({
+          file,
+          line: node.loc?.start.line ?? 1,
+          rule: "no-local-search-provider",
+          message:
+            "The console root supplies the result-card search field. Use the shared SearchInput.",
+        });
+      }
       recordSpecifier(
         node.source.value,
         node.source.loc?.start.line ?? 1,
@@ -816,6 +836,23 @@ function analyzeFile(file: string, code: string): ParsedFile {
         const tag = path.node.name.name;
         const line = path.node.loc?.start.line ?? 1;
         const side = cardSurface ? "card" : "console";
+        if (strictUi && /^[a-z]/.test(tag)) {
+          const customDialog = path.node.attributes.some((attr) => {
+            if (attr.type !== "JSXAttribute" || attr.name.name !== "role") return false;
+            const role = staticStringValue(
+              attr.value?.type === "JSXExpressionContainer" ? attr.value.expression : attr.value,
+            );
+            return role === "dialog" || role === "alertdialog";
+          });
+          if (tag === "dialog" || customDialog)
+            violations.push({
+              file,
+              line,
+              rule: "no-handmade-dialog",
+              message:
+                "Use a console Dialog or Sheet for focus, dismissal and motion. Shared overlay primitives belong in ui/primitives.",
+            });
+        }
         const element = DESIGN_SYSTEM_ELEMENTS[tag];
         if (element) {
           violations.push({
@@ -1160,11 +1197,21 @@ function runSelfTest(): void {
   const adapter = "web/src/ui/primitives/filter.tsx";
   const vendor = `import { Select } from "#/ui/primitives/magpie/components/ui/cromma/select";`;
   assertSelfTest(
-    flags(screen, vendor, "no-direct-magpie-import"),
+    flags(screen, vendor, "layer-dag") &&
+      flags(
+        "web/src/shared/Panel.tsx",
+        'import { Button } from "#/ui/primitives/button";',
+        "layer-dag",
+      ) &&
+      flags(
+        "web/src/routes/example.tsx",
+        'import { SearchInput } from "../ui/kit/search_input";',
+        "layer-dag",
+      ),
     "screens use the UI entry point",
   );
   assertSelfTest(
-    clean(adapter, vendor) && clean(screen, `import { Magpie } from "#/ui/index";`),
+    clean(adapter, vendor) && clean(screen, `import { Button } from "#/ui/index";`),
     "UI adapters can use vendor sources",
   );
   for (const code of [
@@ -1361,6 +1408,25 @@ function runSelfTest(): void {
     "ui/primitives -> @base-ui/react allowed",
   );
 
+  const rawSearch = 'export {SearchInput} from "./cromma/search";';
+  assertSelfTest(
+    flags("web/src/ui/primitives/magpie/components/ui/index.ts", rawSearch, "no-raw-search"),
+    "do not re-export raw search",
+  );
+  const customSearch = 'import {CardSearchInput as Local} from "@pa/result-view";';
+  assertSelfTest(
+    flags(screen, customSearch, "no-local-search-provider") &&
+      clean("web/src/routes/__root.tsx", customSearch),
+    "console owns card search",
+  );
+  for (const tag of ["<dialog />", '<div role="dialog"/>', '<section role={"alertdialog"}/>']) {
+    assertSelfTest(
+      flags(screen, `const panel=${tag}`, "no-handmade-dialog") &&
+        clean(adapter, `const panel=${tag}`),
+      "overlays are primitives",
+    );
+  }
+
   // Rule 3: Native controls
   assertSelfTest(
     analyzeFile(
@@ -1420,7 +1486,7 @@ function runSelfTest(): void {
   assertSelfTest(
     analyzeFile(
       "web/src/features/demo/Form.tsx",
-      `import { Checkbox, Input } from "#/ui";\nexport const A = () => <><Checkbox /><Input type="search" /></>;`,
+      `import { Checkbox, Input } from "#/ui/index";\nexport const A = () => <><Checkbox /><Input type="search" /></>;`,
     ).violations.length === 0,
     "design-system Checkbox and Input allowed",
   );

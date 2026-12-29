@@ -2,7 +2,7 @@ import type { CrystalBoxPayload } from "@pa/kernel/protocol";
 import type { ResolvedPins } from "@pa/server/console-protocol";
 import { CalendarClockIcon } from "lucide-react";
 import type { ReactElement } from "react";
-import { Magpie, MetaList } from "#/ui/index";
+import { MetaList, Button, Popover } from "#/ui/index";
 import { resolvedPinsBadge } from "./explore_model";
 
 const FIXED = "固定不变";
@@ -25,20 +25,20 @@ export function PinsLine({
   const { label } = resolvedPinsBadge(pins, card);
   const { logic, vintage, clock } = pins;
   return (
-    <Magpie.Popover
+    <Popover
       align="start"
       aria-label="更新方式"
       trigger={
-        <Magpie.Button
+        <Button
           icon={<CalendarClockIcon />}
           aria-label={label}
           className="max-w-full text-secondary"
-          size="sm"
+          size="xs"
           title={`更新方式 · ${label}`}
-          variant="ghost"
+          variant="tertiary"
         >
           <span className="truncate">{label}</span>
-        </Magpie.Button>
+        </Button>
       }
     >
       <MetaList
@@ -54,6 +54,6 @@ export function PinsLine({
           { label: "月份", value: PIN_MODE_LABEL.clock[clock.mode] },
         ]}
       />
-    </Magpie.Popover>
+    </Popover>
   );
 }

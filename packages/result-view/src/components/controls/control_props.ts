@@ -1,4 +1,5 @@
 import type { CrystalBoxPayload } from "@pa/kernel/protocol";
+import type { ReactNode } from "react";
 import type { CardHost } from "../../card_host.ts";
 
 export interface ControlProps {
@@ -11,4 +12,6 @@ export interface ControlProps {
 export interface PanelProps extends ControlProps {
   edit: NonNullable<CardHost["edit"]>;
   close: () => void;
+  /** Only the first step in a nested editor offers a way back to the query menu. */
+  navigation?: ReactNode;
 }

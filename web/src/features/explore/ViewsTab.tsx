@@ -96,16 +96,13 @@ export function ViewsTab({
           </TableBody>
         </ListTable>
       </ListTab>
-      {page ? (
-        <AssetSheet
-          key={page.id}
-          close={() => {
-            setPage(undefined);
-          }}
-          navigation={navigation}
-          root={page}
-        />
-      ) : null}
+      <AssetSheet
+        close={() => {
+          setPage(undefined);
+        }}
+        navigation={navigation}
+        root={page}
+      />
     </>
   );
 }

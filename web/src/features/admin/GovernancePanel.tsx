@@ -10,8 +10,7 @@ import {
   CopyButton,
   MetaList,
   ListScrollBody,
-  Magpie,
-  Popover,
+  PopoverRoot,
   PopoverPopup,
   PopoverTrigger,
   Section,
@@ -25,6 +24,13 @@ import {
   TableHead,
   EmptyPanel,
   TimeText,
+  Alert,
+  Button,
+  Row,
+  RowList,
+  Sheet,
+  SheetBody,
+  Tag,
 } from "#/ui/index";
 import { groupProtections, watermarkSpan } from "./governance_format";
 import { PanelProgress } from "./PanelProgress";
@@ -94,12 +100,12 @@ export function GovernancePanel(): ReactElement {
         }
         right={
           (info.health || protections.length > 0) && (
-            <ListToolGroup ref={releaseTools} label="发布与保护">
+            <ListToolGroup variant="framed" ref={releaseTools} label="发布与保护">
               {info.health && (
                 <span className="inline-flex">
-                  <Popover>
+                  <PopoverRoot>
                     <PopoverTrigger
-                      render={<Magpie.Button size="sm" variant="ghost" icon={<FileClockIcon />} />}
+                      render={<Button size="xs" variant="tertiary" icon={<FileClockIcon />} />}
                     >
                       发布详情
                     </PopoverTrigger>
@@ -119,18 +125,18 @@ export function GovernancePanel(): ReactElement {
                         ]}
                       />
                     </PopoverPopup>
-                  </Popover>
+                  </PopoverRoot>
                 </span>
               )}
               {protections.length > 0 && (
-                <Magpie.Button
-                  size="sm"
-                  variant="ghost"
+                <Button
+                  size="xs"
+                  variant="tertiary"
                   icon={<ShieldCheckIcon />}
                   onClick={() => setRulesOpen(true)}
                 >
                   保护规则
-                </Magpie.Button>
+                </Button>
               )}
             </ListToolGroup>
           )
@@ -139,7 +145,7 @@ export function GovernancePanel(): ReactElement {
       <ListScrollBody>
         <div className="flex flex-col gap-7">
           {disabled > 0 ? (
-            <Magpie.Alert
+            <Alert
               tone="warning"
               title={<>{disabled} 个指标已停用</>}
               description="定义与当前数据不匹配。用到它们的视图暂时打不开，重新定义后恢复。"
@@ -148,8 +154,8 @@ export function GovernancePanel(): ReactElement {
 
           <SourceTable sources={rows} />
           {protections.length > 0 && (
-            <Magpie.Sheet title="数据源保护规则" open={rulesOpen} onOpenChange={setRulesOpen}>
-              <Magpie.SheetBody>
+            <Sheet title="数据源保护规则" open={rulesOpen} onOpenChange={setRulesOpen}>
+              <SheetBody>
                 <div className="flex flex-col gap-5">
                   {protections.map(({ rule, slices, sources }) => (
                     <div
@@ -170,8 +176,8 @@ export function GovernancePanel(): ReactElement {
                     </div>
                   ))}
                 </div>
-              </Magpie.SheetBody>
-            </Magpie.Sheet>
+              </SheetBody>
+            </Sheet>
           )}
           {releases.length > 0 ? (
             <Section title="历史发布">
@@ -225,9 +231,9 @@ function ReleaseList({
   current: string;
 }): ReactElement {
   return (
-    <Magpie.RowList ordered>
+    <RowList ordered>
       {releases.map((version) => (
-        <Magpie.Row
+        <Row
           key={version}
           inline
           control={
@@ -241,10 +247,10 @@ function ReleaseList({
         >
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
             <span className="wrap-anywhere text-primary">{version}</span>
-            {version === current && <Magpie.Tag>当前使用</Magpie.Tag>}
+            {version === current && <Tag>当前使用</Tag>}
           </div>
-        </Magpie.Row>
+        </Row>
       ))}
-    </Magpie.RowList>
+    </RowList>
   );
 }

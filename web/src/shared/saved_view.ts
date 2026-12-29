@@ -74,10 +74,6 @@ export function saveArtifactInput(runId: string, form: PinForm, presentation?: V
   };
 }
 
-/**
- * Derives the exact `SaveTarget` from the final effective pins that will be submitted (S1),
- * shared by both Save View and Pin to Board so planning and submission never drift.
- */
 export function saveTargetForPins(
   payload: CrystalBoxPayload,
   pins: Pick<PinForm, "logic_mode" | "vintage_mode" | "clock_mode" | "relative">,

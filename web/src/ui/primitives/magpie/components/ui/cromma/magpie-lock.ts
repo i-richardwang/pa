@@ -1,6 +1,6 @@
 // The cromma style's lock, written by Magpie's build: the release it is of, and the SHA-256 of each file it installs, by its place under the app's src/.
 
-export const VERSION = '0.10.0'
+export const VERSION = '0.10.0-pa.1'
 
 export const LOCK: Record<string, string> = {
   'components/ui/contract/action.ts': '1f99dbb1a557102c06f6a84ada9ecdc8cdfc0375514351d4589abcc9ccedb058',
@@ -45,7 +45,7 @@ export const LOCK: Record<string, string> = {
   'components/ui/contract/meter.ts': 'd7203c6ac9b7166fd70e462b963ca551b73a1e8140efc7350b64dc779e30245f',
   'components/ui/contract/motion.ts': '440d824248c4373c7ef6606276ce9d02d0af14d25f802f9301755d637a2fa0be',
   'components/ui/contract/number-field.ts': 'b0139232d29c1426e2a056743fd458f5c132a34ed26691752bd965cfe00e4e95',
-  'components/ui/contract/overlay.ts': '6bf9c1b852a8baf52639f5644be015c44841d35ac7fe82c65b7b74e0a95f07c5',
+  'components/ui/contract/overlay.ts': '8319201af525b45f36a3198f307fd2e437bfa5a21931e7b01e27367c0a950e79',
   'components/ui/contract/page.ts': '461252b734aab06d831938ae56a36354ed023ed54d16583e04be1d018e9a049e',
   'components/ui/contract/pagination-links.tsx': 'fc4b64324cc3ed90c74af27d42ad61d8c6493e5f385fbf20f8b13411565d892c',
   'components/ui/contract/pagination.ts': '0a270b3d9337e429ffacc492f6f5f7c3dbde3f7d72769f30924389ad25d71345',

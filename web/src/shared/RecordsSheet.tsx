@@ -20,7 +20,8 @@ import {
   EmptyPanel,
   Hint,
   Input,
-  Popover,
+  ScrollArea,
+  PopoverRoot,
   PopoverPopup,
   PopoverTrigger,
   SearchInput,
@@ -36,7 +37,7 @@ import {
   TableHeader,
   TableRow,
 } from "#/ui/index";
-import { ScrollArea } from "#/ui/primitives/scroll-area";
+
 import { LoadFailure } from "./LoadFailure";
 
 const PAGE_SIZE = 50;
@@ -148,13 +149,13 @@ function RecordsBody({
   const [term, setTerm] = useState("");
   const [sort, setSort] = useState<SortState<string>>(null);
   useEffect(() => {
-    if (search.trim() === term) return;
+    if (!active || search.trim() === term) return;
     const timer = setTimeout(() => {
       setOffset(0);
       setTerm(search.trim());
     }, 300);
     return () => clearTimeout(timer);
-  }, [search, term]);
+  }, [active, search, term]);
   const seqRef = useRef(0);
 
   const runId = target.payload.run_id;
@@ -333,7 +334,7 @@ function FieldPicker({
   const [query, setQuery] = useState("");
   const filtered = columns.filter((column) => matches(query, column.title));
   return (
-    <Popover
+    <PopoverRoot
       onOpenChange={(open) => {
         if (open) setQuery("");
       }}
@@ -394,7 +395,7 @@ function FieldPicker({
           </div>
         </ScrollArea>
       </PopoverPopup>
-    </Popover>
+    </PopoverRoot>
   );
 }
 

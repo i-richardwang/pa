@@ -2,7 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactElement, useEffect, useId, useRef, useState } from "react";
 import { parseAppErrorPayload } from "#/lib/errors";
 import { queryKeys, queryRoots } from "#/queries";
-import { Input, Magpie, PasswordInput } from "#/ui/index";
+import { Input, PasswordInput, Button, Field } from "#/ui/index";
 import { AuthFrame } from "./AuthFrame";
 import { resolveAuthErrorMessage } from "./auth_format";
 import { sanitizeRedirect } from "./redirect";
@@ -111,7 +111,7 @@ export function LoginPage({ redirect, searchStr, onNavigate }: LoginPageProps): 
   return (
     <AuthFrame title="登录">
       <form className="mt-6 flex flex-col" noValidate onSubmit={handleSubmit}>
-        <Magpie.Field
+        <Field
           className="pa-login-field"
           label="邮箱"
           validationMode="onSubmit"
@@ -129,8 +129,8 @@ export function LoginPage({ redirect, searchStr, onNavigate }: LoginPageProps): 
             type="email"
             value={email}
           />
-        </Magpie.Field>
-        <Magpie.Field
+        </Field>
+        <Field
           className="pa-login-field mt-4"
           label="密码"
           validationMode="onSubmit"
@@ -148,7 +148,7 @@ export function LoginPage({ redirect, searchStr, onNavigate }: LoginPageProps): 
             ref={passwordRef}
             value={password}
           />
-        </Magpie.Field>
+        </Field>
         <div className="flex min-h-7 items-center py-1">
           {error && !error.field ? (
             <p className="text-negative text-xs leading-5" id={errorId} role="alert">
@@ -156,7 +156,7 @@ export function LoginPage({ redirect, searchStr, onNavigate }: LoginPageProps): 
             </p>
           ) : null}
         </div>
-        <Magpie.Button
+        <Button
           className="w-full pointer-coarse:min-h-10"
           size="lg"
           loading={pending}
@@ -164,7 +164,7 @@ export function LoginPage({ redirect, searchStr, onNavigate }: LoginPageProps): 
           variant="primary"
         >
           登录
-        </Magpie.Button>
+        </Button>
       </form>
     </AuthFrame>
   );

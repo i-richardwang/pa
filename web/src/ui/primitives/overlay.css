@@ -44,9 +44,8 @@
   --cromma-overlay-away: calc(100% + 6px);
 }
 
-/* The page can be active again while its old panel is still leaving. */
-.cromma-overlay-card[data-ending-style] {
-  interactivity: inert;
+/* The panel is inert on close. Its scrim must also release the next press immediately. */
+:is(.cromma-overlay-viewport, .cromma-overlay-backdrop)[data-closed] {
   pointer-events: none;
 }
 

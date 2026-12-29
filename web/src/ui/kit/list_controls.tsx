@@ -39,16 +39,18 @@ export function ListControlBar({
 
 export function ListToolGroup({
   label,
+  variant,
   children,
   ref,
 }: {
   label: string;
+  variant: "quiet" | "framed";
   children: React.ReactNode;
   /** A popup can align to the whole group, including the rim around its trigger. */
   ref?: React.Ref<HTMLFieldSetElement>;
 }) {
   return (
-    <fieldset ref={ref} aria-label={label} data-slot="list-tool-group">
+    <fieldset ref={ref} aria-label={label} data-slot="list-tool-group" data-variant={variant}>
       <InToolGroup value>{children}</InToolGroup>
     </fieldset>
   );

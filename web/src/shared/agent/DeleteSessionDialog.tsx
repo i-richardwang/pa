@@ -1,8 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
-import { type ReactElement, useRef } from "react";
+import { type ReactElement, useLayoutEffect } from "react";
 import { errorText } from "#/lib/errors";
 import { agentSessionsQueryOptions, useDeleteAgentSessionMutation } from "#/queries";
-import { Magpie } from "#/ui/index";
+import { ConfirmDialog, useOverlayTarget } from "#/ui/index";
 import { useAgentCopilot } from "./copilot_context";
 
 /** Deletes a conversation for good, stopping whatever still runs in it. */
@@ -17,22 +17,22 @@ export function DeleteSessionDialog({
   const { forgetSession } = useAgentCopilot();
   const { mutate, isPending, error, reset } = useDeleteAgentSessionMutation();
   const { data: sessions } = useQuery({ ...agentSessionsQueryOptions, enabled: false });
-  // Kept while the dialog leaves, by when nothing is to be deleted any more.
-  const title = useRef<string>(undefined);
-  if (sessionId) title.current = sessions?.find((s) => s.id === sessionId)?.title;
-  const close = () => {
-    reset();
-    onClose();
-  };
+  const { shown: title, onClosed } = useOverlayTarget(
+    sessionId ? (sessions?.find((s) => s.id === sessionId)?.title ?? "") : null,
+  );
+  useLayoutEffect(() => {
+    if (sessionId) reset();
+  }, [sessionId, reset]);
   return (
-    <Magpie.ConfirmDialog
-      onOpenChange={(open) => !open && close()}
+    <ConfirmDialog
+      onOpenChange={(open) => !open && onClose()}
+      onClosed={onClosed}
       open={sessionId !== undefined}
       busy={isPending}
       title="删除这段对话？"
       description={
         <>
-          {title.current ? `「${title.current}」的` : ""}
+          {title ? `「${title}」的` : ""}
           问答记录将永久删除，无法恢复。已存下的视图和看板不受影响。
           {error ? (
             <span className="block text-negative text-xs" role="alert">
@@ -47,7 +47,7 @@ export function DeleteSessionDialog({
         mutate(sessionId, {
           onSuccess: () => {
             forgetSession(sessionId);
-            close();
+            onClose();
           },
         });
       }}

@@ -29,12 +29,14 @@ import {
   isComposingKey,
   CaretMenuItem,
   CaretMenu,
-  Magpie,
   Button,
   Menu,
   MenuItem,
   MenuPopup,
   MenuTrigger,
+  MenuSeparator,
+  Toolbar,
+  ToolbarButton,
 } from "#/ui/index";
 
 type Command = {
@@ -244,7 +246,7 @@ function BlockHandle({ editor, onView }: Props) {
               <MenuItem icon={<command.icon />} onClick={() => insert(command)}>
                 {command.name}
               </MenuItem>
-              {!command.apply && <Magpie.MenuSeparator />}
+              {!command.apply && <MenuSeparator />}
             </Fragment>
           ))}
         </MenuPopup>
@@ -279,9 +281,9 @@ function FormatBar({ editor }: Props) {
       options={{ offset: 8, flip: { padding: 12 }, shift: { padding: 12 } }}
       className="z-20"
     >
-      <Magpie.Toolbar aria-label="文字格式">
+      <Toolbar aria-label="文字格式">
         {marks.map(([mark, label, Icon], i) => (
-          <Magpie.ToolbarButton
+          <ToolbarButton
             key={mark}
             label={label}
             icon={<Icon aria-hidden />}
@@ -290,7 +292,7 @@ function FormatBar({ editor }: Props) {
             onClick={() => editor.chain().focus().toggleMark(mark).run()}
           />
         ))}
-      </Magpie.Toolbar>
+      </Toolbar>
     </BubbleMenu>
   );
 }

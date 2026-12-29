@@ -307,7 +307,7 @@ test("单指标分类图可在排行条、柱状图与折线图间自由切换�
 });
 
 async function openTablePicker(container: ParentNode) {
-  await click(labelled(container, "选择指标绘图"));
+  await click(button(await openMenu(container, "显示方式"), "选择指标绘图"));
   return popup("选择指标绘图");
 }
 
@@ -401,8 +401,9 @@ test("重算关闭绘图草稿和图层编辑，忙碌时两个入口都不能�
   expect(button(picker, "绘图").disabled).toBe(false);
   rerender(card(true));
   expect(popupOpen("选择指标绘图")).toBe(false);
-  await click(labelled(container, "选择指标绘图"));
+  await click(button(await openMenu(container, "显示方式"), "选择指标绘图"));
   expect(popupOpen("选择指标绘图")).toBe(false);
+  await pressEscape();
   rerender(card(false));
   expect(stage(container)).toBe("table");
   expect(button(await openTablePicker(container), "绘图").disabled).toBe(true);
@@ -1653,7 +1654,7 @@ test("对照折线 → 显示差值 → 分组对比，完好恢复为折线；�
   }
 });
 
-test("P2-1 UI · 全受保护双指标表不显示表格绘图入口与弹层图型切换", () => {
+test("全受保护双指标表不显示表格绘图入口与弹层图型切换", () => {
   const suppressedDual: CrystalBoxPayload = {
     ...pointCard,
     rows: pointCard.rows.map((r) => ({
@@ -1684,7 +1685,7 @@ test("P2-1 UI · 全受保护双指标表不显示表格绘图入口与弹层图
   savedView.unmount();
 });
 
-test("P2-2 UI · 默认双轴 bar + point 识别为组合图，切排行 → 柱状 → 组合图完整恢复", async () => {
+test("默认双轴 bar + point 识别为组合图，切排行 → 柱状 → 组合图完整恢复", async () => {
   const { container } = render(<CrystalBoxCard payload={pointCard} />);
   await presentation(container, "图表");
   const formAttr = () =>
@@ -1704,7 +1705,7 @@ test("P2-2 UI · 默认双轴 bar + point 识别为组合图，切排行 → 柱
   expect(labelled(container, "显示方式").textContent).toBe("组合图");
 });
 
-test("P1-1 & P1-3 & P1-5 UI · 预设折线进差值恢复、表格绘图不复活旧折线、表格保存不带 plot", async () => {
+test("预设折线进差值恢复、表格绘图不复活旧折线、表格保存不带 plot", async () => {
   const saved: (ViewPresentation | undefined)[] = [];
   const presetDualLine: CrystalBoxPayload = {
     ...pointCard,
@@ -1748,8 +1749,8 @@ test("P1-1 & P1-3 & P1-5 UI · 预设折线进差值恢复、表格绘图不复�
   expect(saved.at(-1)).toEqual({ default_view: "table" });
 });
 
-test("P2-1 & P2-3 UI · 全受保护显式双层图隐藏逐层柱线编辑；触屏二维矩阵菜单单选互斥且无重复透视表", async () => {
-  // P2-1: 全受保护显式双层 series，无论完整卡还是瓦片均不暴露可点击的逐层柱/线切换
+test("全受保护显式双层图隐藏逐层柱线编辑；触屏二维矩阵菜单单选互斥且无重复透视表", async () => {
+  // 全受保护显式双层 series，无论完整卡还是瓦片均不暴露可点击的逐层柱/线切换
   const suppressedSeries: CrystalBoxPayload = {
     ...pointCard,
     rows: pointCard.rows.map((r) => ({
@@ -1787,7 +1788,7 @@ test("P2-1 & P2-3 UI · 全受保护显式双层图隐藏逐层柱线编辑；�
     tileTools.remove();
   }
 
-  // P2-3: 二维交叉矩阵触屏瓦片菜单只有一个「透视表」且全局恰有一项 aria-checked="true"
+  // 二维交叉矩阵触屏瓦片菜单只有一个「透视表」且全局恰有一项 aria-checked="true"
   const crossMatrix: CrystalBoxPayload = {
     ...pointCard,
     columns: [

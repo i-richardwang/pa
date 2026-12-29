@@ -4,13 +4,14 @@ import {
   MAX_TREND_SERIES,
   type PresentationMode,
 } from "@pa/kernel/protocol";
-import { ChevronDown, Copy, Diff, SlidersHorizontal } from "lucide-react";
-import { useState } from "react";
+import { BarChart3, ChevronDown, Copy, Diff, SlidersHorizontal } from "lucide-react";
+import { type ReactNode, useContext, useState } from "react";
 import type {
   ReadingSession,
   StageAction,
   StagePresentation,
 } from "../compiler/stage_presentation.ts";
+import { CardToolbarKit } from "./CardToolbar.tsx";
 import { CardMenu, type MenuEntry } from "./CardMenu.tsx";
 import { CardPopup } from "./CardPopup.tsx";
 import {
@@ -20,6 +21,7 @@ import {
   ListNote,
   quietButton,
   SearchField,
+  pickerOptions,
 } from "./control_kit.tsx";
 import { IconButton } from "./IconButton.tsx";
 import { CHART_FORM_ICON, CHART_FORM_LABEL } from "./PlotEditor.tsx";
@@ -38,7 +40,7 @@ export interface ResultActions {
   display?: Stage;
 }
 
-export function viewVisual(presentation: StagePresentation): ViewVisual {
+function viewVisual(presentation: StagePresentation): ViewVisual {
   const form = presentation.activeForm ?? presentation.previewForm;
   if (form) return { form };
   return presentation.capabilities.kinds.includes("matrix") ? { form: "matrix" } : {};
@@ -115,7 +117,7 @@ export function SeriesPicker({
         onChange={setKeyword}
         className="mb-2"
       />
-      <div className="pa-fade-y max-h-56 space-y-0.5 overflow-y-auto">
+      <div data-searchable className={`${pickerOptions} max-h-56`}>
         {visible.map((item) => {
           const checked = selectedSeries.includes(item.key);
           return (
@@ -143,16 +145,38 @@ export function SeriesPicker({
   );
 }
 
+/** The workspace separates mode changes from options specific to the visible result. */
+export function WorkspaceModes({ display }: { display?: Stage }) {
+  const kit = useContext(CardToolbarKit);
+  if (!display || !kit || display.presentation.modes.length < 2) return null;
+  const { presentation, switchMode } = display;
+  const visual = viewVisual(presentation);
+  return (
+    <kit.Segmented
+      aria-label="结果视图"
+      value={presentation.mode}
+      options={presentation.modes.map((value) => {
+        const { icon: Icon, label } = viewOption(value, visual);
+        return { value, label, icon: <Icon /> };
+      })}
+      onValueChange={switchMode}
+    />
+  );
+}
+
 /** The same presentation menu serves a result, its full screen and its board tile. */
 export function StageSwitches({
   actions,
   compact = false,
   triggerRef,
+  plot,
 }: {
+  plot?: { panel: ReactNode; disabled: boolean };
   actions: ResultActions;
   compact?: boolean;
   triggerRef?: React.Ref<HTMLButtonElement>;
 }) {
+  const kit = useContext(CardToolbarKit);
   const onCopy = compact ? actions.copyTable : undefined;
   const copyButton = onCopy && (
     <IconButton label="复制表格" onClick={onCopy}>
@@ -163,6 +187,54 @@ export function StageSwitches({
   const { presentation, dispatch, switchMode } = actions.display;
   const { modes, mode, activeForm, availableForms, deltaToggle } = presentation;
   const visual = viewVisual(presentation);
+  if (kit && !compact) {
+    const forms = mode === "chart" ? formMenuEntries(availableForms, activeForm, dispatch) : [];
+    const current = forms.find((entry) => entry.checked);
+    return (
+      <>
+        {plot && (
+          <CardPopup
+            className={chipButton}
+            label="选择指标绘图"
+            trigger={
+              <>
+                <BarChart3 />
+                选列绘图
+              </>
+            }
+            disabled={plot.disabled}
+          >
+            {plot.panel}
+          </CardPopup>
+        )}
+        {forms.length > 1 && (
+          <CardMenu
+            triggerRef={triggerRef}
+            className={chipButton}
+            label="图表类型"
+            trigger={
+              <>
+                {current?.icon}
+                {current?.label ?? "图表类型"}
+                <ChevronDown />
+              </>
+            }
+            entries={forms}
+          />
+        )}
+        {deltaToggle && (
+          <button
+            type="button"
+            className={chipButton}
+            onClick={() => dispatch({ type: "toggle_delta" })}
+          >
+            <Diff />
+            {deltaToggle.label}
+          </button>
+        )}
+      </>
+    );
+  }
   const options = modes.flatMap((option) =>
     option === "chart" && availableForms.length
       ? formMenuEntries(availableForms, mode === "chart" ? activeForm : undefined, dispatch)
@@ -176,6 +248,7 @@ export function StageSwitches({
       icon: <Diff />,
       onSelect: () => dispatch({ type: "toggle_delta" }),
     });
+  if (plot) entries.push({ key: "plot", label: "选择指标绘图", icon: <BarChart3 />, ...plot });
   if (!entries.length) return copyButton ?? null;
   if (onCopy) entries.push({ key: "copy", label: "复制表格", icon: <Copy />, onSelect: onCopy });
   const current = options.find((entry) => entry.checked);
@@ -188,26 +261,11 @@ export function StageSwitches({
       label="显示方式"
       title={`显示方式 · ${title}`}
       align="end"
-      className={
-        compact
-          ? iconTrigger
-          : "inline-flex min-h-7 pointer-coarse:min-h-9 shrink-0 cursor-pointer items-center gap-1 rounded-full px-2 text-secondary text-xs hover:bg-trans-5 hover:text-primary aria-expanded:bg-trans-5 pa-focus [&_svg]:size-4"
-      }
+      className={iconTrigger}
       trigger={
         <>
-          <span
-            data-mode={mode}
-            data-form={visual.form}
-            className={compact ? "" : "inline-flex @max-xs:hidden"}
-          >
-            <Current />
-          </span>
-          {!compact && (
-            <>
-              {title}
-              <ChevronDown className="size-3!" />
-            </>
-          )}
+          <Current data-mode={mode} data-form={visual.form} />
+          {!compact && <span className="sr-only">{title}</span>}
         </>
       }
       entries={entries}

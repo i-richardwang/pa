@@ -28,6 +28,7 @@ export function AlertDialogPopup({
         data-slot="alert-dialog-viewport"
       >
         <AlertDialogPrimitive.Popup
+          render={(props, state) => <div {...props} inert={!state.open} />}
           className={cn(dialogPopupVariants({ variant: "form" }), "max-w-[400px]", className)}
           data-slot="alert-dialog-popup"
           {...props}

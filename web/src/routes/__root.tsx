@@ -1,3 +1,4 @@
+import { CardSearchInput } from "@pa/result-view";
 import type { QueryClient } from "@tanstack/react-query";
 import {
   createRootRouteWithContext,
@@ -7,7 +8,16 @@ import {
 } from "@tanstack/react-router";
 import type { ReactElement, ReactNode } from "react";
 import "#/styles/app.css";
-import { ErrorBoundary, Magpie, PageNotFound, ToastProvider, TooltipProvider } from "#/ui/index";
+import {
+  ErrorBoundary,
+  SearchInput,
+  PageNotFound,
+  ToastProvider,
+  TooltipProvider,
+  CHINESE,
+  SIDEBAR_SCRIPT,
+  UiScope,
+} from "#/ui/index";
 
 // 与 @pa/result-view theme_store.ts 同步：仅显式偏好写入 data-theme 与 colorScheme，
 // 跟随系统时清理 data-theme 并声明 light dark，既防深色首屏闪烁又不破坏 system 偏好检测。
@@ -45,17 +55,19 @@ function RootDocument({ children }: { children: ReactNode }): ReactElement {
   return (
     <html data-style="cromma" lang="zh-CN" suppressHydrationWarning>
       <head>
-        <ScriptOnce>{THEME_SCRIPT + Magpie.SIDEBAR_SCRIPT}</ScriptOnce>
+        <ScriptOnce>{THEME_SCRIPT + SIDEBAR_SCRIPT}</ScriptOnce>
         <HeadContent />
       </head>
       <body>
         <div className="isolate">
           <ErrorBoundary>
-            <Magpie.UiScope labels={Magpie.CHINESE}>
+            <UiScope labels={CHINESE}>
               <TooltipProvider timeout={300}>
-                <ToastProvider>{children}</ToastProvider>
+                <CardSearchInput value={SearchInput}>
+                  <ToastProvider>{children}</ToastProvider>
+                </CardSearchInput>
               </TooltipProvider>
-            </Magpie.UiScope>
+            </UiScope>
           </ErrorBoundary>
         </div>
         <Scripts />

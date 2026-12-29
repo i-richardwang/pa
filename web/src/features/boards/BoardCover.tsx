@@ -9,7 +9,7 @@ import {
 import type { MouseEvent, ReactElement } from "react";
 import { cn } from "#/lib/cn";
 import { BOARD_LAYOUT_LABELS } from "#/shared/labels";
-import { Magpie, MenuItem, RowMenu, TimeText } from "#/ui/index";
+import { Receipt, MenuItem, RowMenu, TimeText, CardLink, Tag } from "#/ui/index";
 import { tileGridStyle } from "./board_model";
 import { documentCover, documentSpan } from "./document_layout";
 
@@ -41,14 +41,14 @@ function BoardPreview({ board }: { board: BoardSummary }): ReactElement {
       aria-hidden="true"
       data-slot="board-preview"
       className={cn(
-        "pointer-events-none relative grid aspect-[2/1] max-h-52 min-h-36 w-full shrink-0 place-items-center overflow-hidden rounded-xl bg-trough [background-image:radial-gradient(var(--color-line)_0.8px,transparent_0.8px)] [background-size:12px_12px]",
+        "pointer-events-none relative grid aspect-[2/1] max-h-52 min-h-36 w-full shrink-0 place-items-center overflow-hidden bg-trough",
         report ? "text-chart-4" : "text-chart-1",
       )}
     >
       {tiles.length ? (
         <div
           className={cn(
-            "absolute inset-x-[12%] inset-y-[11%] grid min-h-0 rounded-lg border border-line bg-page p-1.5 shadow-control",
+            "absolute inset-x-[12%] inset-y-[11%] grid min-h-0 rounded-lg border border-line bg-page p-1.5",
             report ? "grid-cols-6 auto-rows-fr" : "grid-cols-12",
           )}
           style={
@@ -103,43 +103,51 @@ export function BoardCover({
   const contents = contentsOf(board);
   const Icon = boardLayout(board) === "document" ? FileTextIcon : LayoutDashboardIcon;
   return (
-    <Magpie.Card
-      description={board.description?.trim()}
-      title={
-        <Magpie.CardLink href={`/boards/${encodeURIComponent(board.id)}`} onClick={open}>
-          {board.title}
-        </Magpie.CardLink>
-      }
-    >
-      <BoardPreview board={board} />
-      <div className="mt-auto flex items-center gap-2">
-        <div className="min-w-0 flex-1 space-y-1">
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-            <span className="inline-flex items-center gap-1.5">
-              <Icon aria-hidden="true" className="size-3.5 text-secondary" />
-              {BOARD_LAYOUT_LABELS[boardLayout(board)]}
-            </span>
-
-            {contents && <span className="text-secondary tabular-nums">{contents}</span>}
-            {board.preset === "report" ? <Magpie.Tag>已定稿</Magpie.Tag> : null}
-            {board.has_drift ? <Magpie.Tag tone="warning">有更新</Magpie.Tag> : null}
-          </div>
-          <p className="text-micro text-secondary">
-            <span>{audienceOf(board)}</span>
-            <span aria-hidden="true"> · </span>
-            <span className="whitespace-nowrap tabular-nums">
-              <TimeText value={board.updated_at} /> 更新
-            </span>
+    <li className="relative min-w-0" data-slot="board-cover">
+      <Receipt heading={<BoardPreview board={board} />}>
+        <h3 className="line-clamp-2 text-heading font-medium wrap-anywhere">
+          <CardLink href={`/boards/${encodeURIComponent(board.id)}`} onClick={open}>
+            {board.title}
+          </CardLink>
+        </h3>
+        {board.description?.trim() && (
+          <p title={board.description} className="truncate text-secondary">
+            {board.description}
           </p>
+        )}
+        <div className="mt-auto flex items-center gap-2">
+          <div className="min-w-0 flex-1 space-y-1">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+              <span className="inline-flex items-center gap-1.5">
+                <Icon aria-hidden="true" className="size-3.5 text-secondary" />
+                {BOARD_LAYOUT_LABELS[boardLayout(board)]}
+              </span>
+
+              {contents && <span className="text-secondary tabular-nums">{contents}</span>}
+              {board.preset === "report" ? <Tag>已定稿</Tag> : null}
+              {board.has_drift ? <Tag tone="warning">有更新</Tag> : null}
+            </div>
+            <p className="text-micro text-secondary">
+              <span>{audienceOf(board)}</span>
+              <span aria-hidden="true"> · </span>
+              <span className="whitespace-nowrap tabular-nums">
+                <TimeText value={board.updated_at} /> 更新
+              </span>
+            </p>
+          </div>
+          {board.owner === "self" ? (
+            <RowMenu
+              className="relative -mr-1.5"
+              reveal="always"
+              label={`看板操作：${board.title}`}
+            >
+              <MenuItem onClick={onArchive} icon={<ArchiveIcon />}>
+                归档
+              </MenuItem>
+            </RowMenu>
+          ) : null}
         </div>
-        {board.owner === "self" ? (
-          <RowMenu className="relative -mr-1.5" reveal="always" label={`看板操作：${board.title}`}>
-            <MenuItem onClick={onArchive} icon={<ArchiveIcon />}>
-              归档
-            </MenuItem>
-          </RowMenu>
-        ) : null}
-      </div>
-    </Magpie.Card>
+      </Receipt>
+    </li>
   );
 }

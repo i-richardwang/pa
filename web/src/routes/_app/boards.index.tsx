@@ -1,13 +1,20 @@
-import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { createFileRoute, useNavigate, useLocation } from "@tanstack/react-router";
 import { useCallback, type ReactElement } from "react";
 import {
   BOARDS_TAB_TITLE,
   type BoardScope,
+  type BoardListPosition,
   BoardsListPage,
   BoardsPending,
   isBoardScope,
 } from "#/features/boards";
 import { boardsQueryOptions } from "#/queries";
+
+declare module "@tanstack/react-router" {
+  interface HistoryState {
+    boardList?: BoardListPosition;
+  }
+}
 
 type BoardsIndexSearch = { create?: boolean; scope?: BoardScope };
 
@@ -30,10 +37,14 @@ export const Route = createFileRoute("/_app/boards/")({
 function BoardsIndexRoute(): ReactElement {
   const { scope, create } = Route.useSearch();
   const navigate = useNavigate();
+  const position = useLocation({ select: (location) => location.state.boardList });
   return (
     <BoardsListPage
       create={create}
-      onNavigateBoard={(boardId) => void navigate({ to: "/boards/$boardId", params: { boardId } })}
+      position={position}
+      onNavigateBoard={(boardId, boardList) =>
+        void navigate({ to: "/boards/$boardId", params: { boardId }, state: { boardList } })
+      }
       onScopeChange={useCallback(
         (next: BoardScope) =>
           void navigate({

@@ -11,7 +11,7 @@ import {
   TERM_MEMBER_KIND_LABELS,
   type TermMemberKind,
 } from "#/shared/terms";
-import { Magpie, MetaList, SheetSection } from "#/ui/index";
+import { MetaList, SheetSection, Spinner } from "#/ui/index";
 import { assetLink, InlineLink, PageBody, type PageProps } from "./asset_page";
 import { QueryState } from "./QueryState";
 
@@ -51,7 +51,7 @@ export function TermPage({ id, open }: PageProps): ReactElement {
       {term.members.length > 0 && failed ? (
         <LoadFailure error={failed.error} retry={() => void failed.refetch()} />
       ) : term.members.length > 0 && (workspace.isPending || metrics.isPending) ? (
-        <Magpie.Spinner aria-label="正在读取关联内容" />
+        <Spinner aria-label="正在读取关联内容" />
       ) : null}
       {members.length > 0 ? (
         <SheetSection title="相关内容">

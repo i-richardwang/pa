@@ -4,12 +4,21 @@ import type { ReactElement } from "react";
 import { certificationRecordQueryOptions, usersQueryOptions } from "#/queries";
 import { CheckList } from "#/shared/CheckList";
 import { LoadFailure } from "#/shared/LoadFailure";
-import { useOverlaySession, Magpie, MetaList, SheetSection, TimeText } from "#/ui/index";
+import {
+  MetaList,
+  SheetSection,
+  TimeText,
+  Dialog,
+  DialogBody,
+  Skeleton,
+  Spinner,
+} from "#/ui/index";
 
 const MEMBER_NAMES = { page_size: 200 };
 
 /** What an official version was certified on, for administrators who ask to see it. */
 export function CertificationRecordDialog({
+  open,
   id,
   version,
   title,
@@ -17,6 +26,7 @@ export function CertificationRecordDialog({
   params,
   close,
 }: {
+  open: boolean;
   id: string;
   version: string;
   title: string;
@@ -24,14 +34,19 @@ export function CertificationRecordDialog({
   params: readonly ParamDef[];
   close: () => void;
 }): ReactElement {
-  const session = useOverlaySession(close);
-  const query = useQuery(certificationRecordQueryOptions(id, version));
+  const query = useQuery({ ...certificationRecordQueryOptions(id, version), enabled: open });
   const source = query.data;
   const record = source?.source === "certified" ? source.record : undefined;
-  const members = useQuery({ ...usersQueryOptions(MEMBER_NAMES), enabled: !!record });
+  const members = useQuery({ ...usersQueryOptions(MEMBER_NAMES), enabled: open && !!record });
   return (
-    <Magpie.Dialog title="认证记录" size="lg" description={title} {...session}>
-      <Magpie.DialogBody>
+    <Dialog
+      title="认证记录"
+      size="lg"
+      description={title}
+      open={open}
+      onOpenChange={(next) => !next && close()}
+    >
+      <DialogBody>
         {query.error ? (
           <LoadFailure error={query.error} retry={() => void query.refetch()} />
         ) : record ? (
@@ -42,7 +57,7 @@ export function CertificationRecordDialog({
                   {
                     label: "发布人",
                     value: members.isPending ? (
-                      <Magpie.Skeleton className="h-4 w-20" />
+                      <Skeleton className="h-4 w-20" />
                     ) : (
                       members.data?.users.find(({ id }) => id === record.certified_by)?.name ||
                       "未知"
@@ -64,10 +79,10 @@ export function CertificationRecordDialog({
           </p>
         ) : (
           <div className="grid place-items-center py-10">
-            <Magpie.Spinner size="lg" aria-label="正在读取认证记录" />
+            <Spinner size="lg" aria-label="正在读取认证记录" />
           </div>
         )}
-      </Magpie.DialogBody>
-    </Magpie.Dialog>
+      </DialogBody>
+    </Dialog>
   );
 }

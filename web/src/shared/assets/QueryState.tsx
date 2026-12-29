@@ -1,7 +1,7 @@
 import type { UseQueryResult } from "@tanstack/react-query";
 import type { ReactElement } from "react";
 import { LoadFailure } from "#/shared/LoadFailure";
-import { EmptyPanel, Magpie } from "#/ui/index";
+import { EmptyPanel, Spinner } from "#/ui/index";
 
 export type QueryProgress = Pick<UseQueryResult, "error" | "isPending" | "refetch">;
 
@@ -10,7 +10,7 @@ export function QueryState({ query }: { query: QueryProgress }): ReactElement {
   if (query.isPending)
     return (
       <div className="grid place-items-center py-16">
-        <Magpie.Spinner aria-label="正在读取" size="lg" />
+        <Spinner aria-label="正在读取" size="lg" />
       </div>
     );
   if (query.error) return <LoadFailure error={query.error} retry={() => void query.refetch()} />;

@@ -11,7 +11,6 @@ import {
 import { matchedDescription, matches } from "#/shared/catalog";
 import { LoadFailure } from "#/shared/LoadFailure";
 import {
-  Magpie,
   useOverlayTarget,
   ControlCell,
   EmptyPanel,
@@ -38,6 +37,7 @@ import {
   toastManager,
   toastMutationFailure,
   useSetTitlebarActions,
+  ConfirmDialog,
 } from "#/ui/index";
 import { AccessPackEditorSheet } from "./AccessPackEditorSheet";
 import { type AccessPackCatalogState, summarizeAccessPack } from "./access_packs_helpers";
@@ -56,10 +56,7 @@ export function AccessPacksPanel(): ReactElement {
   const governanceQuery = useQuery(governanceQueryOptions);
   const deleteMutation = useDeleteAccessPackMutation();
 
-  const [editor, setEditor] = useState<{ open: boolean; pack: AccessPack | null }>({
-    open: false,
-    pack: null,
-  });
+  const [editor, setEditor] = useState<{ pack: AccessPack | null } | null>(null);
   const [filter, setFilter] = useState<(typeof FILTERS)[number]["value"]>("all");
   const [keyword, setKeyword] = useState("");
   const [deleteTarget, setDeleteTarget] = useState<AccessPack | null>(null);
@@ -116,7 +113,7 @@ export function AccessPacksPanel(): ReactElement {
         <HeaderTextAction
           icon={<PlusIcon />}
           variant="primary"
-          onClick={() => setEditor({ open: true, pack: null })}
+          onClick={() => setEditor({ pack: null })}
         >
           新建权限包
         </HeaderTextAction>
@@ -150,7 +147,7 @@ export function AccessPacksPanel(): ReactElement {
         left={
           packsQuery.isPending || packs?.length ? (
             <>
-              <ListToolGroup label="权限包筛选">
+              <ListToolGroup variant="quiet" label="权限包筛选">
                 <ListControlCategory
                   aria-label="权限包筛选"
                   options={FILTERS}
@@ -220,7 +217,7 @@ export function AccessPacksPanel(): ReactElement {
               </TableHeader>
               <TableBody>
                 {rows.map(({ pack, summary }) => (
-                  <OpenRow key={pack.id} onOpen={() => setEditor({ open: true, pack })}>
+                  <OpenRow key={pack.id} onOpen={() => setEditor({ pack })}>
                     <TableCell>
                       <RowTitle
                         description={
@@ -280,10 +277,7 @@ export function AccessPacksPanel(): ReactElement {
                     </TableCell>
                     <ControlCell className="w-12 px-1.5">
                       <RowMenu label={`权限包操作：${pack.name}`}>
-                        <MenuItem
-                          onClick={() => setEditor({ open: true, pack })}
-                          icon={<PencilIcon />}
-                        >
+                        <MenuItem onClick={() => setEditor({ pack })} icon={<PencilIcon />}>
                           编辑
                         </MenuItem>
                         <PopupSection>
@@ -307,12 +301,12 @@ export function AccessPacksPanel(): ReactElement {
 
       <AccessPackEditorSheet
         catalogState={catalogState}
-        onOpenChange={(open) => setEditor((current) => ({ ...current, open }))}
-        open={editor.open}
-        pack={editor.pack}
+        onOpenChange={(open) => !open && setEditor(null)}
+        open={editor != null}
+        pack={editor?.pack ?? null}
       />
 
-      <Magpie.ConfirmDialog
+      <ConfirmDialog
         onClosed={onClosed}
         onOpenChange={(open) => {
           if (!open) setDeleteTarget(null);

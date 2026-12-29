@@ -4,7 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactElement, type ReactNode, useState } from "react";
 import { orgDirectoryQueryOptions, sessionQueryOptions } from "#/queries";
 import { TextIcon } from "lucide-react";
-import { Button, Magpie, isComposingKey, useCommittedText } from "#/ui/index";
+import { Button, isComposingKey, useCommittedText, Tag, Textarea } from "#/ui/index";
 import { cn } from "#/lib/cn";
 import { onlyOrgName, orgScopeSize } from "./board_model";
 
@@ -77,7 +77,8 @@ function HeadingField({
       className="relative block wrap-anywhere whitespace-pre-wrap after:invisible after:block after:content-[attr(data-replica)]"
       data-replica={`${input.value}\u200b`}
     >
-      <Magpie.Textarea
+      <Textarea
+        inline
         {...input}
         ref={title ? editor.titleRef : undefined}
         className="absolute inset-0 h-full w-full rounded-none border-0 bg-transparent p-0 [font:inherit] [color:inherit] [letter-spacing:inherit] focus:shadow-none"
@@ -150,8 +151,8 @@ export function BoardMasthead({
             "@max-sm/board:pr-7",
         )}
       >
-        {board.preset === "report" ? <Magpie.Tag>已定稿</Magpie.Tag> : null}
-        {board.archived ? <Magpie.Tag>已归档</Magpie.Tag> : null}
+        {board.preset === "report" ? <Tag>已定稿</Tag> : null}
+        {board.archived ? <Tag>已归档</Tag> : null}
         <p className="wrap-anywhere text-pretty text-caption text-secondary tabular-nums">
           {boardFacts(board, watermark, latest, granted, !!editor)}
         </p>

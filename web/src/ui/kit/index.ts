@@ -2,7 +2,6 @@ export * from "./caret_menu";
 export * from "./choice";
 export * from "./dialog_focus";
 export * from "./copy_button.tsx";
-export * from "./explained.tsx";
 export * from "./empty_panel.tsx";
 export * from "./error_boundary.tsx";
 export * from "./open_row.tsx";
@@ -26,3 +25,5 @@ export {
 } from "./list_controls";
 export * from "./overlay_session";
 export * from "./update_action";
+export * from "./receipt";
+export { QueryToolbar, QueryToolbarButton } from "./query_toolbar";

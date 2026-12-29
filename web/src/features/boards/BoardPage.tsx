@@ -40,11 +40,12 @@ import { useEscape } from "#/shared/use_escape";
 import {
   Button,
   DocumentColumn,
-  Magpie,
   toastManager,
   toastMutationFailure,
   useSetDetailCrumb,
   useSetTitlebarActions,
+  Empty,
+  Spinner,
 } from "#/ui/index";
 import { AddArtifactDialog } from "./AddArtifactDialog";
 import { ArchiveBoardDialog } from "./ArchiveBoardDialog";
@@ -167,7 +168,10 @@ function BoardCanvas({
   const editing = canEdit && mode === "edit";
   const presenting = mode === "present";
   const [overlay, setOverlay] = useState<Overlay | null>(null);
-  const close = useCallback(() => setOverlay(null), []);
+  const close = useCallback(
+    () => setOverlay((current) => (current === overlay ? null : current)),
+    [overlay],
+  );
   const closeUnless = (open: boolean) => {
     if (!open) close();
   };
@@ -313,6 +317,7 @@ function BoardCanvas({
     () =>
       draft && !editing ? null : editing ? (
         <EditingActions
+          empty={displayed.length === 0}
           doneButton={modeButton}
           saving={edits.pending}
           writing={!!draft}
@@ -354,6 +359,7 @@ function BoardCanvas({
     [
       editing,
       flow,
+      displayed.length,
       board.tiles.length,
       remember,
       draft,
@@ -451,9 +457,9 @@ function BoardCanvas({
         // A strip of its own: the board scrolls beneath it, never behind the button.
         <div className="sticky top-0 z-20 flex items-center justify-end gap-2 bg-page px-4 py-2">
           {flow && board.tiles.length > 0 && <BoardOutline root={root} />}
-          <Magpie.Button autoFocus icon={<MinimizeIcon />} onClick={read}>
+          <Button autoFocus icon={<MinimizeIcon />} onClick={read}>
             退出演示<span className="pointer-coarse:hidden"> · Esc</span>
-          </Magpie.Button>
+          </Button>
         </div>
       ) : null}
       <DocumentColumn className={cn("@container/board pb-16", flow && REPORT_COLUMN)}>
@@ -503,7 +509,7 @@ function BoardCanvas({
         ) : null}
 
         {displayed.length === 0 ? (
-          <Magpie.Empty
+          <Empty
             className="min-h-[40svh]"
             description={
               canEdit && !presenting ? "写下要讨论的问题，或插入一张数据视图。" : undefined
@@ -522,7 +528,7 @@ function BoardCanvas({
                 </Button>
               </div>
             ) : null}
-          </Magpie.Empty>
+          </Empty>
         ) : (
           <BoardGrid
             editing={editing && !draft}
@@ -537,7 +543,7 @@ function BoardCanvas({
             {(tile, tools) =>
               draft && tile.id === (current?.id ?? draftId) ? (
                 <TileFrame key={draftId} tile={tile} flow={flow} editing={null} title="文本">
-                  <Suspense fallback={<Magpie.Spinner />}>
+                  <Suspense fallback={<Spinner />}>
                     <BlockEditor
                       initial={draft.tile?.markdown_text ?? ""}
                       heading={!!draft.heading}

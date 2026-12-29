@@ -1,6 +1,6 @@
 import type { ReactElement } from "react";
 import { useArchiveBoardMutation } from "#/queries";
-import { Magpie, useOverlayTarget, toastManager, toastMutationFailure } from "#/ui/index";
+import { useOverlayTarget, toastManager, toastMutationFailure, ConfirmDialog } from "#/ui/index";
 
 /** Confirms before a board leaves the gallery: the console offers no way to restore it. */
 export function ArchiveBoardDialog({
@@ -26,7 +26,7 @@ export function ArchiveBoardDialog({
     });
   }
   return (
-    <Magpie.ConfirmDialog
+    <ConfirmDialog
       onClosed={onClosed}
       onOpenChange={(open) => !open && onClose()}
       open={board != null}

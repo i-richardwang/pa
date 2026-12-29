@@ -7,13 +7,13 @@ import { errorText } from "#/lib/errors";
 import { apiKeysQueryOptions, useCreateApiKeyMutation, useRevokeApiKeyMutation } from "#/queries";
 import { LoadFailure } from "#/shared/LoadFailure";
 import {
-  Magpie,
+  useOverlayDraft,
   useOverlayTarget,
   Button,
   CheckboxField,
   CopyButton,
-  Dialog,
-  DialogFooter,
+  DialogRoot,
+  DialogPopupFooter,
   DialogHeader,
   DialogPanel,
   DialogPopup,
@@ -27,6 +27,10 @@ import {
   ToggleGroupItem,
   toastManager,
   toastMutationFailure,
+  ConfirmDialog,
+  Field,
+  Select,
+  Tag,
 } from "#/ui/index";
 
 type ApiKeysDialogProps = {
@@ -52,6 +56,11 @@ const DEFAULT_EXPIRY_VALUE = "90";
 
 type IssuedKey = { key: string; name: string };
 
+type KeyStep =
+  | { kind: "list" }
+  | { kind: "create" }
+  | { kind: "issued"; issued: IssuedKey; saved: boolean };
+
 const STEP_TITLES = { list: "API 密钥", create: "新建 API 密钥", issued: "密钥已创建" };
 
 /** The longest name the key store takes. */
@@ -65,15 +74,14 @@ export function ApiKeysDialog({ open, onOpenChange }: ApiKeysDialogProps): React
   });
   const revokeMutation = useRevokeApiKeyMutation();
 
-  const [creating, setCreating] = useState(false);
-  const [issued, setIssued] = useState<IssuedKey | null>(null);
-  const [saved, setSaved] = useState(false);
+  const createMutation = useCreateApiKeyMutation();
+  const [page, setPage] = useOverlayDraft<KeyStep>(open, { kind: "list" });
+  const step = page.kind;
   const [revokeTarget, setRevokeTarget] = useState<ApiKey | null>(null);
   const { shown: revokingName, onClosed } = useOverlayTarget(revokeTarget?.name);
 
   const keys = keysQuery.data?.toSorted((a, b) => b.created_at.localeCompare(a.created_at));
-  const locked = issued !== null && !saved;
-  const step = issued ? "issued" : creating ? "create" : "list";
+  const locked = createMutation.isPending || (page.kind === "issued" && !page.saved);
 
   // The control that turned the step is gone with it, so the new heading takes the focus.
   const heading = useRef<HTMLHeadingElement>(null);
@@ -85,17 +93,16 @@ export function ApiKeysDialog({ open, onOpenChange }: ApiKeysDialogProps): React
   }, [step]);
 
   function showList(): void {
-    setCreating(false);
-    setIssued(null);
-    setSaved(false);
+    createMutation.reset();
+    setPage({ kind: "list" });
   }
 
   function handleConfirmRevoke(): void {
-    if (!revokeTarget) return;
+    if (!revokeTarget || revokeMutation.isPending) return;
     const target = revokeTarget;
-    setRevokeTarget(null);
     revokeMutation.mutate(target.id, {
       onSuccess: () => {
+        setRevokeTarget(null);
         toastManager.add({
           type: "success",
           title: `已吊销「${target.name || "未命名"}」`,
@@ -107,7 +114,7 @@ export function ApiKeysDialog({ open, onOpenChange }: ApiKeysDialogProps): React
 
   return (
     <>
-      <Dialog
+      <DialogRoot
         disablePointerDismissal={locked}
         onOpenChange={(next, details) => {
           if (!next && locked) {
@@ -121,21 +128,28 @@ export function ApiKeysDialog({ open, onOpenChange }: ApiKeysDialogProps): React
         }}
         open={open}
       >
-        <DialogPopup className="max-w-xl" showCloseButton={issued === null}>
+        <DialogPopup
+          className="max-w-xl"
+          showCloseButton={!createMutation.isPending && step !== "issued"}
+        >
           <DialogHeader>
             <DialogTitle className="outline-none" ref={heading} tabIndex={-1}>
               {STEP_TITLES[step]}
             </DialogTitle>
           </DialogHeader>
-          {issued ? (
+          {page.kind === "issued" ? (
             <IssuedKeyStep
-              issued={issued}
+              issued={page.issued}
               onDone={showList}
-              onSavedChange={setSaved}
-              saved={saved}
+              onSavedChange={(saved) => setPage({ ...page, saved })}
+              saved={page.saved}
             />
-          ) : creating ? (
-            <CreateKeyStep onCancel={showList} onIssued={setIssued} />
+          ) : step === "create" ? (
+            <CreateKeyStep
+              createMutation={createMutation}
+              onCancel={showList}
+              onIssued={(issued) => setPage({ kind: "issued", issued, saved: false })}
+            />
           ) : (
             <DialogPanel>
               <SheetSection>
@@ -143,7 +157,13 @@ export function ApiKeysDialog({ open, onOpenChange }: ApiKeysDialogProps): React
                   <p className="text-pretty text-secondary text-xs leading-5">
                     让 AI 客户端或脚本以你的权限访问 PA。
                   </p>
-                  <Button onClick={() => setCreating(true)} variant="primary">
+                  <Button
+                    onClick={() => {
+                      createMutation.reset();
+                      setPage({ kind: "create" });
+                    }}
+                    variant="primary"
+                  >
                     <PlusIcon aria-hidden="true" />
                     新建密钥
                   </Button>
@@ -174,9 +194,9 @@ export function ApiKeysDialog({ open, onOpenChange }: ApiKeysDialogProps): React
             </DialogPanel>
           )}
         </DialogPopup>
-      </Dialog>
+      </DialogRoot>
 
-      <Magpie.ConfirmDialog
+      <ConfirmDialog
         onClosed={onClosed}
         onOpenChange={(next) => {
           if (!next) setRevokeTarget(null);
@@ -224,7 +244,7 @@ function ApiKeyRow({
         </span>
       </div>
       {expired ? (
-        <Magpie.Tag tone="warning">已过期</Magpie.Tag>
+        <Tag tone="warning">已过期</Tag>
       ) : (
         <span className="shrink-0 text-secondary">
           {item.expires_at === null ? (
@@ -251,15 +271,16 @@ function ApiKeyRow({
 }
 
 function CreateKeyStep({
+  createMutation,
   onCancel,
   onIssued,
 }: {
+  createMutation: ReturnType<typeof useCreateApiKeyMutation>;
   onCancel: () => void;
   onIssued: (key: IssuedKey) => void;
 }): ReactElement {
   const [name, setName] = useState("");
   const [expiryValue, setExpiryValue] = useState(DEFAULT_EXPIRY_VALUE);
-  const createMutation = useCreateApiKeyMutation();
 
   function handleSubmit(event: FormEvent<HTMLFormElement>): void {
     event.preventDefault();
@@ -277,12 +298,10 @@ function CreateKeyStep({
   return (
     <Form className="contents" onSubmit={handleSubmit}>
       <DialogPanel className="grid gap-4">
-        <Magpie.Field
-          label="名称"
-          validate={(value) => (String(value).trim() ? null : "请填写名称")}
-        >
+        <Field label="名称" validate={(value) => (String(value).trim() ? null : "请填写名称")}>
           <Input
             autoFocus
+            readOnly={createMutation.isPending}
             id="api-key-name"
             maxLength={MAX_NAME_LENGTH}
             onChange={(event) => {
@@ -292,26 +311,27 @@ function CreateKeyStep({
             placeholder="如：桌面端"
             value={name}
           />
-        </Magpie.Field>
-        <Magpie.Field label="有效期">
-          <Magpie.Select
+        </Field>
+        <Field label="有效期">
+          <Select
+            disabled={createMutation.isPending}
             options={EXPIRY_OPTIONS}
             onValueChange={(value) => {
               if (typeof value === "string") setExpiryValue(value);
             }}
             value={expiryValue}
           />
-        </Magpie.Field>
+        </Field>
       </DialogPanel>
       <FormError>{errorText(createMutation.error)}</FormError>
-      <DialogFooter>
-        <Button onClick={onCancel} variant="tertiary">
+      <DialogPopupFooter>
+        <Button disabled={createMutation.isPending} onClick={onCancel} variant="tertiary">
           取消
         </Button>
         <Button loading={createMutation.isPending} type="submit" variant="primary">
           创建密钥
         </Button>
-      </DialogFooter>
+      </DialogPopupFooter>
     </Form>
   );
 }
@@ -345,7 +365,7 @@ function IssuedKeyStep({
           <ClientSetup apiKey={issued.key} />
         </SheetSection>
       </DialogPanel>
-      <DialogFooter className="flex-col gap-4 sm:justify-between">
+      <DialogPopupFooter className="flex-col gap-4 sm:justify-between">
         <CheckboxField
           checked={saved}
           className="text-xs"
@@ -355,7 +375,7 @@ function IssuedKeyStep({
         <Button disabled={!saved} onClick={onDone} variant="primary">
           完成
         </Button>
-      </DialogFooter>
+      </DialogPopupFooter>
     </>
   );
 }

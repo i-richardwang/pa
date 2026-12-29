@@ -27,6 +27,14 @@ const PREVIEW_ROWS = 5;
 
 const isNumeric = (c: OutputColumn) => c.role === "measure";
 
+// Rebind the frozen cells on regrouping while keeping keyboard focus on the scroll pane.
+function positionTable(grid: HTMLDivElement | null) {
+  const pane = grid?.parentElement;
+  if (!pane) return;
+  pane.scrollLeft = pane.scrollTop = 0;
+  return columnPosition(pane);
+}
+
 /** Keep a short qualifier together when the dimension name wraps. */
 function DimensionTitle({ title }: { title: string }) {
   const start = title.indexOf("（");
@@ -172,13 +180,15 @@ export function TableStage({
   return (
     <>
       <section
-        ref={columnPosition}
-        key={`${columns[0]?.column.key}:${compared}:${Boolean(overallRow)}`}
         data-stage="table"
         aria-label="结果表格"
         className={`@container pa-focus ${scrollPane(fill)}`}
       >
-        <div className="grid w-max min-w-full">
+        <div
+          ref={positionTable}
+          key={`${columns[0]?.column.key}:${compared}:${Boolean(overallRow)}`}
+          className="grid w-max min-w-full"
+        >
           <table className="col-start-1 row-start-1 w-full border-separate border-spacing-0 text-xs leading-5 tabular-nums">
             <thead className="sticky top-0 z-20 bg-surface-primary">
               {compared && (

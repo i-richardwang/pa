@@ -28,6 +28,7 @@ export interface Mention {
   kind: MentionKind | "card";
   id: string;
   title: string;
+  detail?: string;
   /** Of a metric, the version meant; the current one without it. */
   version?: string;
 }
@@ -38,6 +39,8 @@ export const mentionKey = ({ kind, id, version }: Mention): string =>
 
 /** What the page on screen shows, by handle; the server reads it again under the caller's grant. */
 export interface PageContext {
+  source?: symbol;
+  detail?: string;
   label: string;
   board_id?: string;
   unit_id?: string;
@@ -49,12 +52,14 @@ export interface PageContext {
 export function pageReference(page?: PageContext): Mention | undefined {
   if (!page) return;
   const title = page.label;
-  if (page.run_id) return { kind: "card", id: page.run_id, title };
+  if (page.run_id)
+    return { kind: "card", id: page.run_id, title, ...(page.detail && { detail: page.detail }) };
   if (page.unit_id) return { kind: "metric", id: page.unit_id, version: page.unit_version, title };
   if (page.board_id) return { kind: "board", id: page.board_id, title };
 }
 
 interface Draft {
+  autoSource?: symbol;
   text: string;
   mentions: readonly Mention[];
   removed: readonly string[];
@@ -68,6 +73,7 @@ function attach(draft: Draft, mention: Mention): Draft {
     return draft;
   return {
     ...draft,
+    autoSource: undefined,
     mentions: [...draft.mentions, mention],
     removed: draft.removed.filter((k) => k !== key),
   };
@@ -157,6 +163,11 @@ export interface AgentCopilot {
 const CopilotContext = createContext<AgentCopilot | null>(null);
 const PageRegistry = createContext<(page: PageContext | undefined) => void>(() => {});
 
+export function useOpenCopilot() {
+  const copilot = use(CopilotContext);
+  return copilot?.enabled ? copilot.openCopilot : undefined;
+}
+
 export function useCardQuestion() {
   const copilot = use(CopilotContext);
   if (!copilot?.enabled) return undefined;
@@ -176,12 +187,12 @@ export function useAgentCopilot(): AgentCopilot {
 /** Names what the page shows to the agent for as long as it is on screen. */
 export function useRegisterPageContext(page: PageContext | undefined): void {
   const register = use(PageRegistry);
-  const { label, board_id, unit_id, unit_version, run_id } = page ?? {};
+  const { label, board_id, unit_id, unit_version, run_id, source, detail } = page ?? {};
   useLayoutEffect(() => {
     if (label === undefined) return;
-    register({ label, board_id, unit_id, unit_version, run_id });
+    register({ label, board_id, unit_id, unit_version, run_id, source, detail });
     return () => register(undefined);
-  }, [register, label, board_id, unit_id, unit_version, run_id]);
+  }, [register, label, board_id, unit_id, unit_version, run_id, source, detail]);
 }
 
 export function AgentCopilotProvider({
@@ -243,6 +254,20 @@ export function AgentCopilotProvider({
       return prev === next ? all : new Map(all).set(id, next);
     });
   }, []);
+  // Only an untouched, automatically attached reference follows an in-place edit.
+  useLayoutEffect(() => {
+    const ref = pageReference(page);
+    if (!page?.source || !ref || !open || asking) return;
+    update(key, (d) =>
+      d.autoSource === page.source &&
+      !d.text &&
+      d.mentions.length === 1 &&
+      d.mentions[0]?.id !== ref.id &&
+      !d.removed.includes(mentionKey(ref))
+        ? { ...d, mentions: [ref] }
+        : d,
+    );
+  }, [page, open, asking, key, update]);
   const setFailure = useCallback(
     (id: string, failure?: string) => update(id, (d) => ({ ...d, failure })),
     [update],
@@ -253,15 +278,15 @@ export function AgentCopilotProvider({
   const forgotten = useRef(new Set<string>());
   const sendToken = useRef(0);
   const subscription = useRef<AbortController>(undefined);
-  const selected = useRef({ slot, chatId, onChatChange });
+  const selected = useRef({ slot, chatId, onChatChange, asking });
   useLayoutEffect(() => {
-    selected.current = { slot, chatId, onChatChange };
+    selected.current = { slot, chatId, onChatChange, asking };
     const id = pendingRedirect.current;
     if (id) {
       pendingRedirect.current = undefined;
       onChatChange?.(id, true);
     }
-  }, [slot, chatId, onChatChange]);
+  }, [slot, chatId, onChatChange, asking]);
   useEffect(() => {
     alive.current = true;
     return () => {
@@ -415,13 +440,9 @@ export function AgentCopilotProvider({
   const selectSession = useCallback((id: string | undefined) => {
     const active = selected.current;
     if (id === undefined && active.slot.sessionId === undefined) {
+      // Only detach an in-flight first turn. An idle new conversation owns the unsent draft.
+      if (active.asking?.key !== NEW_KEY || active.asking.seq !== active.slot.seq) return;
       newSeq.current += 1;
-      setDrafts((all) => {
-        if (!all.has(NEW_KEY)) return all;
-        const next = new Map(all);
-        next.delete(NEW_KEY);
-        return next;
-      });
       setSlot(slotFor(undefined, newSeq.current));
       return;
     }
@@ -438,7 +459,9 @@ export function AgentCopilotProvider({
     const ref = pageReference(page);
     if (ref)
       update(key, (d) =>
-        !d.text && !d.mentions.length && !d.removed.includes(mentionKey(ref)) ? attach(d, ref) : d,
+        !d.text && !d.mentions.length && !d.removed.includes(mentionKey(ref))
+          ? { ...attach(d, ref), autoSource: page?.source }
+          : d,
       );
     setOpen(true);
     focusComposer();
@@ -541,7 +564,7 @@ export function AgentCopilotProvider({
       );
     },
     draft: draft.text,
-    setDraft: (text) => update(key, (d) => ({ ...d, text })),
+    setDraft: (text) => update(key, (d) => ({ ...d, text, autoSource: undefined })),
     mentions: draft.mentions,
     addMention: (mention) => update(key, (d) => attach(d, mention)),
     removeMention: (mention) =>

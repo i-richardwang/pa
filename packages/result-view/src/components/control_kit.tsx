@@ -1,12 +1,14 @@
-import { Check, ChevronDown, Search, X } from "lucide-react";
+import { ArrowLeft, Check, ChevronDown, Search, X } from "lucide-react";
 import {
   type ComponentType,
   createContext,
   type ReactNode,
   useContext,
   useEffect,
+  useLayoutEffect,
   useRef,
 } from "react";
+import { CardEditorSheet } from "./CardToolbar.tsx";
 import { CardPopup } from "./CardPopup.tsx";
 
 /** What the card is set to, one condition at a time: quiet text that answers a pointer. */
@@ -15,6 +17,37 @@ export const chip =
 export const chipButton = `${chip} cursor-pointer not-aria-disabled:enabled:hover:bg-trans-5 aria-expanded:bg-trans-5 disabled:cursor-default disabled:opacity-50 aria-disabled:cursor-wait aria-disabled:opacity-60 pa-focus`;
 /** Marks a condition the reader can change; one that is only stated goes without. */
 export const conditionFrame = "focus-within:bg-trans-5 hover:bg-trans-5";
+
+export function PanelBack({
+  label,
+  title,
+  onBack,
+}: {
+  label: string;
+  title: string;
+  onBack: () => void;
+}) {
+  const ref = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    ref.current?.focus({ preventScroll: true });
+  }, []);
+  return (
+    <button
+      ref={ref}
+      type="button"
+      aria-label={`返回${label}`}
+      className="pa-focus mb-1 inline-flex min-h-7 w-fit cursor-pointer items-center gap-1 rounded-md px-1.5 text-secondary text-xs hover:bg-trans-5 pointer-coarse:min-h-9"
+      onClick={onBack}
+    >
+      <ArrowLeft className="size-3.5" />
+      {title}
+    </button>
+  );
+}
+
+export const QueryActionRef = createContext<React.RefObject<HTMLButtonElement | null> | undefined>(
+  undefined,
+);
 
 export function ClearCondition({
   label,
@@ -25,14 +58,18 @@ export function ClearCondition({
   disabled?: boolean;
   onClear: () => void;
 }) {
+  const action = useContext(QueryActionRef);
   return (
     <button
       type="button"
       disabled={disabled}
       aria-label={label}
       title={label}
-      onClick={onClear}
-      className="mr-1 grid size-5 shrink-0 cursor-pointer place-items-center rounded-md text-tertiary hover:bg-trans-5 hover:text-primary disabled:cursor-default disabled:opacity-50 pa-focus"
+      onClick={() => {
+        action?.current?.focus({ preventScroll: true });
+        onClear();
+      }}
+      className="pa-condition-clear pa-focus"
     >
       <X className="size-3" />
     </button>
@@ -42,13 +79,16 @@ export function ClearCondition({
 /** A short word about the text it stands beside. */
 export const tag =
   "inline-flex h-[18px] max-w-full shrink-0 items-center rounded-sm bg-trans-5 px-1.5 text-2xs text-secondary";
+export const pickerOptions = "pa-picker-options pa-fade-y space-y-0.5 overflow-y-auto";
+export const pickerIcon =
+  "pa-picker-icon grid size-5 shrink-0 cursor-pointer place-items-center rounded-sm hover:text-primary pa-focus";
 export const menuItem =
-  "flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs text-primary hover:bg-trans-5 disabled:cursor-default disabled:opacity-45 pa-focus";
+  "pa-picker-item flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs text-primary hover:bg-trans-5 disabled:cursor-default disabled:opacity-45 pa-focus";
 export const field =
-  "w-full min-w-0 rounded-md border border-trans-10 bg-surface-primary px-2 py-1.5 text-xs text-primary placeholder:text-tertiary pa-focus aria-invalid:border-negative";
+  "pa-picker-field w-full min-w-0 rounded-md border border-trans-10 bg-surface-primary px-2 py-1.5 text-xs text-primary placeholder:text-tertiary pa-focus aria-invalid:border-negative";
 export const primaryButton = "pa-action-key pa-focus";
 export const quietButton =
-  "cursor-pointer rounded-full px-2 py-1 text-xs text-secondary enabled:hover:bg-trans-5 enabled:hover:text-primary disabled:cursor-default disabled:opacity-50 pa-focus";
+  "pa-picker-action cursor-pointer rounded-full px-2 py-1 text-xs text-secondary enabled:hover:bg-trans-5 enabled:hover:text-primary disabled:cursor-default disabled:opacity-50 pa-focus";
 /** An icon that opens a popup or a menu. */
 export const iconTrigger = "pa-icon-key pa-focus";
 
@@ -132,7 +172,7 @@ export function SearchField({
 
 /** Stands in for the rows of a list that has none to show, and says which kind of none it is. */
 export function ListNote({ children }: { children: ReactNode }) {
-  return <p className="py-3 text-center text-2xs text-secondary">{children}</p>;
+  return <p className="pa-picker-note py-3 text-center text-2xs text-secondary">{children}</p>;
 }
 
 /** A chip that opens a popup: icon, what it controls, and the value it currently holds. */
@@ -171,39 +211,46 @@ export function ControlPopup({
   useEffect(() => {
     if (open && disabled) close.current(false);
   }, [open, disabled]);
+  const Sheet = useContext(CardEditorSheet);
+  const className = `${chipButton} min-w-0 text-left ${plain ? "" : conditionFrame}`;
+  const title = plain && !value ? label : undefined;
+  const trigger = (
+    <>
+      {icon}
+      <span
+        className={
+          hideLabel === "narrow"
+            ? "sr-only @sm:not-sr-only @sm:truncate"
+            : hideLabel
+              ? "sr-only"
+              : "truncate"
+        }
+      >
+        {label}
+      </span>
+      {value && (
+        <span
+          className={`pa-query-value wrap-anywhere py-1 tabular-nums ${compactValue ? "@max-sm:sr-only" : ""}`}
+        >
+          {value}
+        </span>
+      )}
+      {!plain && (
+        <ChevronDown aria-hidden="true" className="pa-query-chevron size-3! text-tertiary" />
+      )}
+    </>
+  );
   return (
     <CardPopup
+      sheet={Sheet}
       open={open && !disabled}
       onOpenChange={onOpenChange}
       disabled={disabled}
       wide={wide}
-      className={`${chipButton} min-w-0 text-left ${plain ? "" : conditionFrame}`}
+      className={className}
       label={popupLabel}
-      title={plain && !value ? label : undefined}
-      trigger={
-        <>
-          {icon}
-          <span
-            className={
-              hideLabel === "narrow"
-                ? "sr-only @sm:not-sr-only @sm:truncate"
-                : hideLabel
-                  ? "sr-only"
-                  : "truncate"
-            }
-          >
-            {label}
-          </span>
-          {value && (
-            <span
-              className={`wrap-anywhere py-1 tabular-nums ${compactValue ? "@max-sm:sr-only" : ""}`}
-            >
-              {value}
-            </span>
-          )}
-          {!plain && <ChevronDown aria-hidden="true" className="size-3! text-tertiary" />}
-        </>
-      }
+      title={title}
+      trigger={trigger}
     >
       {children}
     </CardPopup>
@@ -290,7 +337,7 @@ export function CheckRow({
 
 export function PopupFooter({ note, children }: { note?: ReactNode; children: ReactNode }) {
   return (
-    <div className="mt-2 flex items-center justify-between gap-2 border-trans-10 border-t pt-2">
+    <div className="pa-picker-footer mt-2 flex items-center justify-between gap-2 border-trans-10 border-t pt-2">
       <span className="min-w-0 text-2xs text-secondary">{note}</span>
       <div className="flex shrink-0 items-center gap-1.5">{children}</div>
     </div>

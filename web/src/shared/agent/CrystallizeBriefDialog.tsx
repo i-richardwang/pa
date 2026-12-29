@@ -25,14 +25,19 @@ import {
   ChoiceCards,
   ChoiceLine,
   type ChoiceOption,
-  Magpie,
   Checkbox,
-  useOverlaySession,
   DialogClose,
   Input,
   Textarea,
   TextMarkdown,
   toastManager,
+  Alert,
+  Button,
+  Dialog,
+  DialogBody,
+  DialogFooter,
+  DialogForm,
+  Field,
 } from "#/ui/index";
 import { type BriefPiece, briefSections } from "./brief_board";
 
@@ -135,15 +140,15 @@ function PieceRow({
               <TextMarkdown className="text-xs leading-5 wrap-anywhere" md={piece.markdown} />
             )}
             {(expanded || clipped || text !== piece.markdown.trim()) && (
-              <Magpie.Button
+              <Button
                 aria-expanded={expanded}
-                size="sm"
-                variant="ghost"
+                size="xs"
+                variant="tertiary"
                 type="button"
                 onClick={() => setExpanded(!expanded)}
               >
                 {expanded ? "收起正文" : "展开查看完整正文"}
-              </Magpie.Button>
+              </Button>
             )}
           </>
         )}
@@ -157,20 +162,32 @@ function PieceRow({
 
 /** Turns the answers of a conversation into a board of its own: cards as saved views, prose as text. */
 export function CrystallizeBriefDialog({
-  onClosed,
+  open,
+  onClose,
   ...form
 }: {
-  onClosed: () => void;
+  open: boolean;
+  onClose: () => void;
   sessionId: string;
   title: string;
   turns: readonly AgentTurnView[];
   onOpenBoard: (boardId: string) => void;
 }): ReactElement {
-  const session = useOverlaySession(onClosed);
+  const crystallize = useCrystallizeBriefMutation();
+  const { reset } = crystallize;
+  useLayoutEffect(() => {
+    if (open) reset();
+  }, [open, reset]);
   return (
-    <Magpie.Dialog title="存为看板" size="lg" {...session}>
-      <CrystallizeBriefForm {...form} onDone={() => session.onOpenChange(false)} />
-    </Magpie.Dialog>
+    <Dialog
+      title="整理为看板或报告"
+      size="lg"
+      open={open}
+      onOpenChange={(next) => !next && onClose()}
+      busy={crystallize.isPending}
+    >
+      <CrystallizeBriefForm {...form} onDone={onClose} crystallize={crystallize} />
+    </Dialog>
   );
 }
 
@@ -180,14 +197,15 @@ function CrystallizeBriefForm({
   turns,
   onOpenBoard,
   onDone,
+  crystallize,
 }: {
   sessionId: string;
   title: string;
   turns: readonly AgentTurnView[];
   onOpenBoard: (boardId: string) => void;
   onDone: () => void;
+  crystallize: ReturnType<typeof useCrystallizeBriefMutation>;
 }): ReactElement {
-  const crystallize = useCrystallizeBriefMutation();
   const sections = useMemo(() => briefSections(turns), [turns]);
   const [title, setTitle] = useState(sessionTitle);
   const [description, setDescription] = useState("");
@@ -237,11 +255,11 @@ function CrystallizeBriefForm({
   }
 
   return (
-    <Magpie.DialogForm onSubmit={submit}>
-      <Magpie.DialogBody>
+    <DialogForm onSubmit={submit}>
+      <DialogBody>
         <div className="grid gap-4">
-          {failure ? <Magpie.Alert tone="danger" title={failure} role="alert" /> : null}
-          <Magpie.Field label="名称">
+          {failure ? <Alert tone="danger" title={failure} role="alert" /> : null}
+          <Field label="名称">
             <Input
               maxLength={200}
               pattern=".*\S.*"
@@ -250,8 +268,8 @@ function CrystallizeBriefForm({
               required
               value={title}
             />
-          </Magpie.Field>
-          <Magpie.Field label="说明（可选）">
+          </Field>
+          <Field label="说明（可选）">
             <Textarea
               className="[&_textarea]:min-h-10"
               maxLength={2000}
@@ -259,7 +277,7 @@ function CrystallizeBriefForm({
               rows={2}
               value={description}
             />
-          </Magpie.Field>
+          </Field>
           <BoardLayoutChoice value={layout} onChange={setLayout} />
           <ChoiceCards
             label="更新方式"
@@ -274,7 +292,7 @@ function CrystallizeBriefForm({
             value={visibility}
           />
           {sharesText ? (
-            <Magpie.Alert
+            <Alert
               tone="warning"
               role="alert"
               title="选中的正文会按原文向所有查看者展示，不会按查看者的组织或数据权限裁剪。请确认不含越权数据。"
@@ -328,13 +346,15 @@ function CrystallizeBriefForm({
             ))}
           </div>
         </div>
-      </Magpie.DialogBody>
-      <Magpie.DialogFooter>
-        <DialogClose render={<Magpie.Button disabled={busy} variant="ghost" />}>取消</DialogClose>
-        <Magpie.Button disabled={items.length === 0} loading={busy} type="submit" variant="primary">
-          存为看板
-        </Magpie.Button>
-      </Magpie.DialogFooter>
-    </Magpie.DialogForm>
+      </DialogBody>
+      <DialogFooter>
+        <DialogClose disabled={busy} render={<Button variant="tertiary" />}>
+          取消
+        </DialogClose>
+        <Button unavailable={items.length === 0} loading={busy} type="submit" variant="primary">
+          {layout === "document" ? "存为报告" : "存为看板"}
+        </Button>
+      </DialogFooter>
+    </DialogForm>
   );
 }

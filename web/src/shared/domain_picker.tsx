@@ -1,6 +1,6 @@
 import { ListFilterIcon, XIcon } from "lucide-react";
 import { useRef } from "react";
-import { ListControlCategory, Magpie } from "#/ui/index";
+import { ListControlCategory, Button } from "#/ui/index";
 
 export const ALL_DOMAINS = "";
 
@@ -33,8 +33,8 @@ export function useDomainPicker(
     ) : null;
   const chip =
     compact && active ? (
-      <Magpie.Button
-        size="sm"
+      <Button
+        size="xs"
         variant="secondary"
         icon={<XIcon />}
         iconPosition="end"
@@ -46,7 +46,7 @@ export function useDomainPicker(
         }}
       >
         <span className="truncate">{value}</span>
-      </Magpie.Button>
+      </Button>
     ) : null;
   return { control, chip, narrowing: { value, active, clear } };
 }

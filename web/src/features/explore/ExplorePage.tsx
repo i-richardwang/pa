@@ -10,8 +10,8 @@ import { ViewsTab } from "./ViewsTab";
 import { useViewList } from "./use_view_list";
 import { SavedViewsTab, type Owner } from "./SavedViewsTab";
 import {
+  useObjectOverlay,
   DocumentColumn,
-  Magpie,
   Menu,
   MenuItem,
   MenuTrigger,
@@ -24,8 +24,11 @@ import {
   useSetTitlebarTabs,
   useSetTitlebarTitle,
   useSetTitlebarActions,
+  Button,
+  IconButton,
+  Spinner,
 } from "#/ui/index";
-import { CheckIcon, HistoryIcon, ArrowLeftIcon, PlusIcon } from "lucide-react";
+import { HistoryIcon, ChevronLeftIcon, PlusIcon } from "lucide-react";
 import { MetricPicker, CATALOG_START } from "./MetricPicker";
 import {
   certifiable,
@@ -38,42 +41,32 @@ import { LiveCard } from "#/shared/LiveCard";
 import { LoadFailure } from "#/shared/LoadFailure";
 import { PageFailure } from "#/shared/PageFailure";
 import { PinsLine } from "./PinsLine";
-import { PinToBoardDialog } from "./PinToBoardDialog";
-import { SaveArtifactDialog } from "./SaveArtifactDialog";
+import { PinToBoardDialog } from "#/shared/PinToBoardDialog";
+import { SaveArtifactDialog } from "#/shared/SaveArtifactDialog";
 import { SaveMetricDialog } from "./SaveMetricDialog";
 import { useStableActions } from "./use_stable_actions";
-import { useExploreCards } from "./use_explore_cards";
-type CardDialog =
-  | {
-      token: number;
-      kind: "save" | "board";
-      addressKey: string;
-      visitId: number;
-      runId: string;
-      saveSource: SaveSource;
-    }
-  | {
-      token: number;
-      kind: "certify" | "save_metric";
-      addressKey: string;
-      visitId: number;
-      runId: string;
-    };
+import { type ExploreEntry, useExploreCards } from "./use_explore_cards";
+
+type CardDialog = { entry: ExploreEntry; addressKey: string } & (
+  | { kind: "save" | "board"; saveSource: SaveSource }
+  | { kind: "certify" | "save_metric" }
+);
 
 export function ExplorePage({
   search,
   returnTab,
+  origin,
   onSearchChange,
   onNavigate,
 }: {
   search: ExploreSearch;
   returnTab?: "saved";
+  origin?: { label: string; href: string };
   onSearchChange: ChangeExploreSearch;
   onNavigate: (href: string) => void;
 }): ReactElement {
   const session = useQuery(sessionQueryOptions);
   const isAdmin = session.data?.principal?.role === "admin";
-  const dialogTokens = useRef(0);
   const [cardDialog, setCardDialog] = useState<CardDialog | null>(null);
   const [catalogOpen, setCatalogOpen] = useState(false);
   const [catalog, setCatalog] = useState(CATALOG_START);
@@ -99,6 +92,21 @@ export function ExplorePage({
   const card = current?.visit.payload;
   const result = useRef<HTMLElement>(null);
   const lineage = current?.lineage;
+  const [pastTitle, setPastTitle] = useState(false);
+  useEffect(() => {
+    const root = lineage !== undefined ? result.current : null;
+    const title = root?.querySelector("article header h2");
+    setPastTitle(false);
+    if (!root || !title || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        if (entry) setPastTitle(entry.boundingClientRect.bottom <= (entry.rootBounds?.top ?? 0));
+      },
+      { root },
+    );
+    observer.observe(title);
+    return () => observer.disconnect();
+  }, [lineage]);
   useEffect(() => {
     // Row activations remove their own focus target. Never interrupt a dialog or the assistant.
     if (inspecting && lineage !== undefined && document.activeElement === document.body)
@@ -106,21 +114,41 @@ export function ExplorePage({
   }, [inspecting, lineage]);
   const extractable = card ? extractableMetric(card) : undefined;
   const publishable = isAdmin && card && certifiable(card) ? cardCalls(card)[0] : undefined;
+  const source = useMemo(() => (lineage === undefined ? undefined : Symbol()), [lineage]);
+  const recent = cards.recent;
+  const [openingRecent, setOpeningRecent] = useState(false);
+  const alternatives = useMemo(
+    () => recent.filter((item) => item.run_id !== card?.run_id),
+    [recent, card?.run_id],
+  );
   useRegisterPageContext(
-    cards.settled && card ? { label: `卡片「${card.title}」`, run_id: card.run_id } : undefined,
+    cards.settled && card
+      ? {
+          label: `卡片「${card.title}」`,
+          run_id: card.run_id,
+          source,
+          detail: recent.find((item) => item.run_id === card.run_id)?.detail,
+        }
+      : undefined,
   );
 
   usePageTitle(inspecting ? card?.title : undefined);
   const on = useStableActions({
     leave: () =>
-      cards.leave(returnTab === "saved" || lastTab.current === "saved" ? { tab: "saved" } : {}),
+      origin
+        ? onNavigate(origin.href)
+        : cards.leave(returnTab === "saved" || lastTab.current === "saved" ? { tab: "saved" } : {}),
     openRun: cards.openRun,
     changeTab: (next: string) => onSearchChange(next === "saved" ? { tab: "saved" } : {}),
   });
+  const [displaySlot, setDisplaySlot] = useState<HTMLDivElement | null>(null);
+  const [zoomSlot, setZoomSlot] = useState<HTMLDivElement | null>(null);
   useSetTitlebarTabs(
     useMemo(
       () =>
-        inspecting ? null : (
+        inspecting ? (
+          <div ref={setDisplaySlot} data-slot="workspace-display" />
+        ) : (
           <TextTabs value={tab} onValueChange={on.changeTab}>
             <TextTabsList aria-label="视图范围" placement="titlebar">
               <TextTab value="official" {...tabProps("official")}>
@@ -141,40 +169,36 @@ export function ExplorePage({
         inspecting ? (
           <>
             <HeaderTextAction
-              icon={<ArrowLeftIcon />}
+              icon={<ChevronLeftIcon />}
               variant="ghost"
               onClick={on.leave}
-              aria-label="返回探索"
+              aria-label={`返回${origin?.label ?? "探索"}`}
             >
-              探索
+              {origin?.label ?? "探索"}
             </HeaderTextAction>
-            {card && <h1 className="sr-only">{card.title}</h1>}
+            {card && <h1 className={pastTitle ? "pa-result-crumb" : "sr-only"}>{card.title}</h1>}
           </>
         ) : null,
-      [inspecting, card, on],
+      [inspecting, card, on, origin, pastTitle],
     ),
   );
-  const recent = cards.recent;
   useSetTitlebarActions(
     useMemo(
       () => (
         <>
-          {inspecting && recent.length > 0 && (
-            <Menu>
-              <MenuTrigger
-                render={
-                  <HeaderTextAction
-                    compact
-                    variant="ghost"
-                    icon={<HistoryIcon />}
-                    aria-label="最近打开"
-                    title="最近打开"
-                  />
-                }
-              >
-                最近打开
-              </MenuTrigger>
+          {inspecting && <div ref={setZoomSlot} data-slot="workspace-zoom" />}
+          {alternatives.length > 0 && (
+            <Menu
+              onOpenChange={(open, details) => {
+                // After navigation the new result (or a quick return to the list) owns focus.
+                const navigating = !open && details.reason === "item-press";
+                setOpeningRecent(navigating);
+                if (navigating) result.current?.focus({ preventScroll: true });
+              }}
+            >
+              <MenuTrigger render={<IconButton label="最近打开" icon={<HistoryIcon />} />} />
               <MenuPopup
+                finalFocus={!openingRecent}
                 align="end"
                 aria-label="最近打开"
                 width="large"
@@ -182,12 +206,8 @@ export function ExplorePage({
                 collisionPadding={12}
                 className="max-w-[calc(100vw-24px)]"
               >
-                {recent.map(({ run_id, title, detail }) => (
-                  <MenuItem
-                    key={run_id}
-                    aria-current={run_id === card?.run_id || undefined}
-                    onClick={() => on.openRun(run_id)}
-                  >
+                {alternatives.map(({ run_id, title, detail }) => (
+                  <MenuItem key={run_id} onClick={() => on.openRun(run_id)}>
                     <span className="flex min-w-0 items-center gap-3">
                       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                         <span className="truncate font-medium" title={title}>
@@ -200,59 +220,50 @@ export function ExplorePage({
                           {detail}
                         </span>
                       </span>
-                      {run_id === card?.run_id && (
-                        <CheckIcon aria-hidden className="size-4 shrink-0" />
-                      )}
                     </span>
                   </MenuItem>
                 ))}
               </MenuPopup>
             </Menu>
           )}
-          <HeaderTextAction
-            compact={inspecting}
-            variant="primary"
-            icon={<PlusIcon />}
-            aria-label="选择指标分析"
-            title="选择指标分析"
-            onClick={() => setCatalogOpen(true)}
-          >
-            选择指标分析
-          </HeaderTextAction>
+          {(!inspecting || (!current && cards.failure != null)) && (
+            <HeaderTextAction
+              variant={tab === "saved" ? "ghost" : "primary"}
+              icon={<PlusIcon />}
+              aria-label="选择指标分析"
+              title="选择指标分析"
+              onClick={() => setCatalogOpen(true)}
+            >
+              选择指标分析
+            </HeaderTextAction>
+          )}
         </>
       ),
-      [inspecting, recent, card, on],
+      [inspecting, alternatives, current, cards.failure, on, tab, openingRecent],
     ),
   );
   const pins = current?.pins;
-  const activeCardDialog =
-    cards.settled &&
-    current &&
-    card &&
-    cardDialog !== null &&
-    cardDialog.addressKey === cards.addressKey &&
-    cardDialog.visitId === current.visitId &&
-    cardDialog.runId === card.run_id
-      ? cardDialog
+  const original = current?.original;
+  const { shown, overlay } = useObjectOverlay(cardDialog, () =>
+    setCardDialog((current) => (current === cardDialog ? null : current)),
+  );
+  // A new visit invalidates even a closing dialog, including revisits of the same run.
+  const subject =
+    cards.settled && current && cards.addressKey
+      ? { entry: current, addressKey: cards.addressKey }
       : null;
-
-  useEffect(() => {
-    if (cardDialog && !activeCardDialog) setCardDialog(null);
-  }, [cardDialog, activeCardDialog]);
-
-  const closeCardDialog = (token: number) =>
-    setCardDialog((cur) => (cur?.token === token ? null : cur));
-  const keepIn = (name: "save" | "board") => (saveSource: SaveSource) => {
-    if (!cards.settled || !cards.addressKey || !current || !card) return;
-    setCardDialog({
-      token: ++dialogTokens.current,
-      kind: name,
-      addressKey: cards.addressKey,
-      visitId: current.visitId,
-      runId: card.run_id,
-      saveSource,
-    });
-  };
+  const displayed =
+    subject && shown?.entry === subject.entry && shown.addressKey === subject.addressKey
+      ? shown
+      : null;
+  if (shown && !displayed) {
+    if (cardDialog) setCardDialog(null);
+    overlay.onClosed();
+  }
+  const keepIn = (kind: "save" | "board") =>
+    subject
+      ? (saveSource: SaveSource) => setCardDialog({ ...subject, kind, saveSource })
+      : undefined;
   const openBoard = (id: string) => onNavigate(`/boards/${encodeURIComponent(id)}`);
   return (
     <>
@@ -273,18 +284,34 @@ export function ExplorePage({
             ) : (
               <PageFailure
                 error={cards.failure}
-                leave={{ label: "返回视图列表", onClick: on.leave }}
+                leave={{ label: `返回${origin?.label ?? "探索"}`, onClick: on.leave }}
                 noun="这张卡片"
                 retry={cards.retry}
               />
             )}
             {card && pins ? (
               <div className="-mb-2 flex min-w-0 items-center">
-                <PinsLine card={card} pins={pins} />
+                {original && card.run_id !== original.run ? (
+                  <div className="flex items-center gap-2 text-caption text-ink-2">
+                    临时调整
+                    <Button
+                      variant="tertiary"
+                      size="xs"
+                      disabled={cards.opening}
+                      onClick={() => cards.start({ kind: "artifact", id: original.artifact })}
+                    >
+                      回到原视图
+                    </Button>
+                  </div>
+                ) : (
+                  <PinsLine card={card} pins={pins} />
+                )}
               </div>
             ) : null}
             {current ? (
               <LiveCard
+                displaySlot={displaySlot}
+                zoomSlot={zoomSlot}
                 busy={cards.opening}
                 linkedCell={
                   cards.settled &&
@@ -299,37 +326,23 @@ export function ExplorePage({
                     : undefined
                 }
                 onCertify={
-                  publishable && cards.settled && cards.addressKey
-                    ? () =>
-                        setCardDialog({
-                          token: ++dialogTokens.current,
-                          kind: "certify",
-                          addressKey: cards.addressKey!,
-                          visitId: current.visitId,
-                          runId: current.visit.payload.run_id,
-                        })
+                  publishable && subject
+                    ? () => setCardDialog({ ...subject, kind: "certify" })
                     : undefined
                 }
-                onPinToBoard={cards.settled ? keepIn("board") : undefined}
+                onPinToBoard={keepIn("board")}
                 onSaveMetric={
-                  extractable && cards.settled && cards.addressKey
-                    ? () =>
-                        setCardDialog({
-                          token: ++dialogTokens.current,
-                          kind: "save_metric",
-                          addressKey: cards.addressKey!,
-                          visitId: current.visitId,
-                          runId: current.visit.payload.run_id,
-                        })
+                  extractable && subject
+                    ? () => setCardDialog({ ...subject, kind: "save_metric" })
                     : undefined
                 }
-                onSaveView={cards.settled ? keepIn("save") : undefined}
+                onSaveView={keepIn("save")}
                 onVisitChange={cards.amend}
                 visit={current.visit}
               />
             ) : !cards.failure ? (
               <div className="m-auto">
-                <Magpie.Spinner aria-label="正在打开卡片" size="lg" />
+                <Spinner aria-label="正在打开卡片" size="lg" />
               </div>
             ) : null}
           </DocumentColumn>
@@ -346,37 +359,29 @@ export function ExplorePage({
         state={catalog}
         onState={setCatalog}
       />
-      {card && activeCardDialog?.kind === "save" && (
-        <SaveArtifactDialog
-          key={`dialog-${activeCardDialog.token}`}
-          onClosed={() => closeCardDialog(activeCardDialog.token)}
-          payload={card}
-          saveSource={activeCardDialog.saveSource}
-        />
+      {card && displayed?.kind === "save" && (
+        <SaveArtifactDialog overlay={overlay} payload={card} saveSource={displayed.saveSource} />
       )}
-      {card && activeCardDialog?.kind === "board" && (
+      {card && displayed?.kind === "board" && (
         <PinToBoardDialog
-          key={`dialog-${activeCardDialog.token}`}
-          onClosed={() => closeCardDialog(activeCardDialog.token)}
+          overlay={overlay}
           onOpenBoard={openBoard}
           payload={card}
-          saveSource={activeCardDialog.saveSource}
+          saveSource={displayed.saveSource}
         />
       )}
-      {card && extractable && activeCardDialog?.kind === "save_metric" && (
+      {card && extractable && displayed?.kind === "save_metric" && (
         <SaveMetricDialog
-          key={`dialog-${activeCardDialog.token}`}
           defaultTitle={extractable.title}
-          onClosed={() => closeCardDialog(activeCardDialog.token)}
+          overlay={overlay}
           onSaved={cards.openSavedMetric}
           payload={card}
         />
       )}
-      {card && publishable && activeCardDialog?.kind === "certify" && (
+      {card && publishable && displayed?.kind === "certify" && (
         <CertifyDialog
-          key={`dialog-${activeCardDialog.token}`}
           card={card}
-          onClosed={() => closeCardDialog(activeCardDialog.token)}
+          overlay={overlay}
           personal={{
             id: publishable.unit_id,
             version: publishable.version,

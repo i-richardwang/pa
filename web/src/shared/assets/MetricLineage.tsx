@@ -10,7 +10,14 @@ import {
   ArrowUpRight,
 } from "lucide-react";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Button, Dialog, DialogHeader, DialogPopup, DialogTitle, SheetSection } from "#/ui/index";
+import {
+  Button,
+  DialogRoot,
+  DialogHeader,
+  DialogPopup,
+  DialogTitle,
+  SheetSection,
+} from "#/ui/index";
 import {
   type Lineage,
   type LineageNode,
@@ -269,7 +276,7 @@ export function MetricLineage({
       }
     >
       <Canvas graph={graph} versions={versions} onOpen={visit} />
-      <Dialog open={expanded} onOpenChange={setExpanded}>
+      <DialogRoot open={expanded} onOpenChange={setExpanded}>
         <DialogPopup
           variant="stage"
           initialFocus={heading}
@@ -284,7 +291,7 @@ export function MetricLineage({
             <Canvas graph={graph} versions={versions} onOpen={visit} />
           </div>
         </DialogPopup>
-      </Dialog>
+      </DialogRoot>
     </SheetSection>
   );
 }

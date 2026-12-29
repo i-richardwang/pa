@@ -10,7 +10,17 @@ import { type ReactElement, useState } from "react";
 import { cn } from "#/lib/cn";
 import { errorText } from "#/lib/errors";
 import { useDismissProposalMutation, useExecuteProposalMutation } from "#/queries";
-import { Button, Hint, Input, Magpie, Textarea } from "#/ui/index";
+import {
+  Button,
+  Hint,
+  Input,
+  Textarea,
+  Field,
+  TORN,
+  TORN_PIECE,
+  Tag,
+  TornPieces,
+} from "#/ui/index";
 import type { BriefHost } from "./brief_host";
 import { ProposalChange, wordingOf } from "./ProposalChange";
 
@@ -94,16 +104,16 @@ export function ProposalCard({
     <section
       aria-label={`提案 · ${title}`}
       className={cn(
-        settled ? "rounded-2xl border border-hairline" : Magpie.TORN,
+        settled ? "rounded-2xl border border-hairline" : TORN,
         (status === "dismissed" || status === "expired") && "text-secondary",
       )}
       data-proposal={status}
     >
-      <Magpie.TornPieces>
+      <TornPieces>
         <div
           className={cn(
             "flex min-w-0 flex-col gap-3 p-4",
-            !settled && Magpie.TORN_PIECE,
+            !settled && TORN_PIECE,
             destructive && !settled && "border-negative-strong/20",
           )}
         >
@@ -123,7 +133,7 @@ export function ProposalCard({
                 {executing ? "正在执行" : "正在忽略"}
               </span>
             ) : (
-              <Magpie.Tag tone={destructive ? "danger" : "warning"}>待确认</Magpie.Tag>
+              <Tag tone={destructive ? "danger" : "warning"}>待确认</Tag>
             )}
           </header>
           {pending && changed ? (
@@ -140,9 +150,9 @@ export function ProposalCard({
                   value: edited[field] ?? original?.[field] ?? "",
                 };
                 return (
-                  <Magpie.Field label={label} key={field}>
+                  <Field label={label} key={field}>
                     {field === "title" ? <Input {...text} /> : <Textarea {...text} rows={2} />}
-                  </Magpie.Field>
+                  </Field>
                 );
               })
             : null}
@@ -169,7 +179,7 @@ export function ProposalCard({
         {!settled && (
           <footer
             className={cn(
-              Magpie.TORN_PIECE,
+              TORN_PIECE,
               "flex flex-wrap items-center justify-end gap-2 px-4 py-3",
               destructive && "border-negative-strong/20",
             )}
@@ -215,7 +225,7 @@ export function ProposalCard({
             </Button>
           </footer>
         )}
-      </Magpie.TornPieces>
+      </TornPieces>
     </section>
   );
 }

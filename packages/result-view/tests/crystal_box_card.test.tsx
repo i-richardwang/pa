@@ -729,8 +729,8 @@ test("分组控件：整行单选立即切换，交叉分组按选择顺序应�
   const controls = labelled(fixed.container, "查询控件");
   expect(controls.textContent).not.toContain("分组");
   await click(pill(fixed.container, "调整查询"));
-  expect(popup("添加条件").textContent).toContain("筛选");
-  expect(popup("添加条件").textContent).not.toContain("分组");
+  expect(popup("调整查询").textContent).toContain("筛选");
+  expect(popup("调整查询").textContent).not.toContain("分组");
   expect(fixed.container.querySelector('button[title^="下钻查看"]')).toBeNull();
 });
 
@@ -956,7 +956,7 @@ test("排名与前 N 项：选列、方向和数量一次提交，非法数量�
     />,
   );
   await click(pill(single.container, "调整查询"));
-  expect(popup("添加条件").textContent).not.toContain("排名");
+  expect(popup("调整查询").textContent).not.toContain("排名");
 });
 
 test("增减指标：调序、移除与搜索添加后整组提交为 metrics", async () => {
@@ -1070,7 +1070,7 @@ test("组织范围：勾选组织与逐级展开的部门后显式应用，清�
   // No directory, no narrowing control.
   const none = render(<CrystalBoxCard payload={pointCard} host={recorder().host} />);
   await click(pill(none.container, "调整查询"));
-  expect(popup("添加条件").textContent).not.toContain("组织范围");
+  expect(popup("调整查询").textContent).not.toContain("组织范围");
 });
 
 test("组织层级下钻：点分组名进入下一级并钉住上级，返回按钮原路还原", async () => {

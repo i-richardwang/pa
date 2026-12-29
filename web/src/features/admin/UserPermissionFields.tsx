@@ -15,11 +15,17 @@ import {
   Button,
   CheckboxField,
   Hint,
-  Magpie,
   MetaList,
   SearchInput,
   OrgTree,
   SheetSection,
+  Alert,
+  Field,
+  IconButton,
+  Popover,
+  Segmented,
+  Select,
+  Spinner,
 } from "#/ui/index";
 import { type AccessPackDisplaySummary, summarizeAccessPack } from "./access_packs_helpers";
 import { USER_ROLE_OPTIONS, type UserRole } from "./users_guard";
@@ -51,8 +57,8 @@ export function RoleSelect({
   disabled?: boolean;
 }): ReactElement {
   return (
-    <Magpie.Field label="角色">
-      <Magpie.Select
+    <Field label="角色">
+      <Select
         disabled={disabled}
         options={USER_ROLE_OPTIONS}
         onValueChange={(next) => {
@@ -60,7 +66,7 @@ export function RoleSelect({
         }}
         value={role}
       />
-    </Magpie.Field>
+    </Field>
   );
 }
 
@@ -90,10 +96,10 @@ function PackInfo({
   const label = `「${pack.name}」的说明`;
   const allDetails = summary && summary.drilldownCount === summary.sourceCount;
   return (
-    <Magpie.Popover
+    <Popover
       align="end"
       aria-label={label}
-      trigger={<Magpie.IconButton icon={<InfoIcon />} label={label} />}
+      trigger={<IconButton icon={<InfoIcon />} label={label} />}
     >
       <div className="grid gap-2">
         <p className="font-medium wrap-anywhere">{pack.name}</p>
@@ -115,7 +121,7 @@ function PackInfo({
           <Hint>{summary ? "未授权任何表" : "数据表范围待核对"}</Hint>
         )}
       </div>
-    </Magpie.Popover>
+    </Popover>
   );
 }
 
@@ -184,7 +190,7 @@ export function AccessFields({
         {role === "admin" ? (
           <Hint>管理员仅拥有系统管理与官方指标认证权限。查看业务数据仍需组织范围和权限包。</Hint>
         ) : null}
-        <Magpie.Segmented
+        <Segmented
           block
           aria-label="组织范围"
           options={ORG_SCOPE_MODE_OPTIONS}
@@ -233,10 +239,10 @@ export function AccessFields({
         {packsError ? (
           <LoadFailure error={packsError} retry={() => void onRefreshPacks?.()} />
         ) : !packsLoaded ? (
-          <Magpie.Spinner aria-label="正在读取数据权限包" />
+          <Spinner aria-label="正在读取数据权限包" />
         ) : null}
         {unknownPackIds.length > 0 ? (
-          <Magpie.Alert
+          <Alert
             tone="warning"
             title="有权限包不在当前列表中"
             description={
@@ -274,7 +280,7 @@ export function AccessFields({
                 刷新权限包列表
               </Button>
             ) : null}
-          </Magpie.Alert>
+          </Alert>
         ) : null}
         {packsLoaded && packs.length === 0 && unknownPackIds.length === 0 ? (
           <Hint>暂无数据权限包，请先在「数据权限包」中创建。</Hint>
@@ -343,7 +349,7 @@ export function AccessFields({
                 适用范围为{scope.text}。{packIds.length > 1 && "同一字段取各权限包中最高的权限。"}
               </Hint>
               {unsupportedSources?.length ? (
-                <Magpie.Alert
+                <Alert
                   tone="warning"
                   title="部分数据表仅支持按组织授权"
                   description={

@@ -166,7 +166,7 @@ export function pageMeasure(pathname: string) {
   return "list";
 }
 
-export function visibleNavGroups(isAdmin: boolean, agentEnabled = false): NavGroup[] {
+function visibleNavGroups(isAdmin: boolean, agentEnabled = false): NavGroup[] {
   return SHELL_NAV_GROUPS.map((group) => ({
     ...group,
     items: group.items.filter(

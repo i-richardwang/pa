@@ -9,6 +9,7 @@ import {
   type ReactElement,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -25,14 +26,10 @@ import {
 import {
   Button,
   Dialog,
-  useOverlaySession,
+  type OverlayControl,
   DialogClose,
-  DialogDescription,
   DialogFooter,
-  DialogHeader,
-  DialogPanel,
-  DialogPopup,
-  DialogTitle,
+  DialogBody,
   Form,
   Hint,
   Input,
@@ -40,7 +37,8 @@ import {
   SheetSection,
   Textarea,
   toastManager,
-  Magpie,
+  Alert,
+  Field,
 } from "#/ui/index";
 import { CertifyChecks } from "./CertifyChecks";
 import { CheckList } from "./CheckList";
@@ -70,49 +68,50 @@ type CertifyProps = {
  * computes now, so the definition comes first and only its name and evidence are up for entry.
  */
 export function CertifyDialog({
-  onClosed,
+  overlay,
   personal,
   card,
 }: CertifyProps & {
-  onClosed: () => void;
+  overlay: OverlayControl;
 }): ReactElement {
-  const heading = useRef<HTMLHeadingElement>(null);
-  const session = useOverlaySession(onClosed);
+  const publish = useCertifyMetricMutation();
+  const { reset } = publish;
+  useLayoutEffect(() => {
+    if (overlay.open) reset();
+  }, [overlay.open, reset]);
   return (
     <Dialog
-      open={session.open}
-      onOpenChange={session.onOpenChange}
-      onOpenChangeComplete={(next) => {
-        if (!next) onClosed();
-      }}
+      {...overlay}
+      title="发布为官方指标"
+      description="发布后，有权限的成员都能在指标字典里使用它。"
+      size="lg"
+      busy={publish.isPending}
+      disablePointerDismissal
     >
-      <DialogPopup className="sm:max-w-2xl" initialFocus={heading}>
-        <DialogHeader>
-          <DialogTitle className="outline-none" ref={heading} tabIndex={-1}>
-            发布为官方指标
-          </DialogTitle>
-          <DialogDescription>发布后，有权限的成员都能在指标字典里使用它。</DialogDescription>
-        </DialogHeader>
-
-        <CertifyBody
-          card={card}
-          key={`${personal.id}@${personal.version}`}
-          onDone={() => session.onOpenChange(false)}
-          personal={personal}
-        />
-      </DialogPopup>
+      <CertifyBody
+        card={card}
+        key={`${personal.id}@${personal.version}`}
+        publish={publish}
+        onDone={() => overlay.onOpenChange(false)}
+        personal={personal}
+      />
     </Dialog>
   );
 }
 
-function CertifyBody(props: CertifyProps & { onDone: () => void }): ReactElement {
+type Certification = CertifyProps & {
+  publish: ReturnType<typeof useCertifyMetricMutation>;
+  onDone: () => void;
+};
+
+function CertifyBody(props: Certification): ReactElement {
   const { id, version } = props.personal;
   const { data, error, refetch } = useQuery(inspectMetricQueryOptions(id, version));
   if (error)
     return (
-      <DialogPanel>
+      <DialogBody>
         <LoadFailure error={error} retry={() => void refetch()} />
-      </DialogPanel>
+      </DialogBody>
     );
   if (data) return <CertifyForm {...props} metric={data} />;
   return <LoadingMark className="pt-6 pb-16" />;
@@ -140,10 +139,10 @@ function CertifyForm({
   },
   card,
   onDone,
-}: CertifyProps & { metric: MetricInspection; onDone: () => void }): ReactElement {
+  publish,
+}: Certification & { metric: MetricInspection }): ReactElement {
   const copilot = useAgentCopilot();
   const fieldId = useId();
-  const publish = useCertifyMetricMutation();
   const units = useQuery(certifiedUnitsQueryOptions);
   const { params, supports_group_by: grouping } = metric;
   const bound = card && cardCalls(card)[0]?.bound_args;
@@ -287,11 +286,11 @@ function CertifyForm({
 
   return (
     <Form className="contents" onSubmit={(event) => void handleSubmit(event)}>
-      <DialogPanel>
+      <DialogBody>
         {error || rejection ? (
           <SheetSection>
             <div ref={refusal} className="scroll-my-6">
-              <Magpie.Alert
+              <Alert
                 tone="danger"
                 title="尚未发布"
                 role="alert"
@@ -329,24 +328,24 @@ function CertifyForm({
         )}
         <SheetSection title="发布设置">
           <div className="grid gap-3 sm:grid-cols-3">
-            <Magpie.Field label="名称" className="sm:col-span-2">
+            <Field label="名称" className="sm:col-span-2">
               <Input
                 id={`${fieldId}-title`}
                 maxLength={200}
                 onChange={(event) => setTitle(event.target.value)}
                 value={title}
               />
-            </Magpie.Field>
-            <Magpie.Field label="业务域">
+            </Field>
+            <Field label="业务域">
               <MetricDomainInput
                 id={`${fieldId}-domain`}
                 units={units.data}
                 value={domain}
                 onChange={setDomain}
               />
-            </Magpie.Field>
+            </Field>
           </div>
-          <Magpie.Field label="说明（可选）">
+          <Field label="说明（可选）">
             <Textarea
               id={`${fieldId}-description`}
               maxLength={2000}
@@ -354,9 +353,9 @@ function CertifyForm({
               rows={2}
               value={description}
             />
-          </Magpie.Field>
+          </Field>
           <div className="grid gap-3 sm:grid-cols-3">
-            <Magpie.Field label="业务标识" className="sm:col-span-2">
+            <Field label="业务标识" className="sm:col-span-2">
               <Input
                 aria-describedby={`${fieldId}-id-note`}
                 aria-invalid={(unitId !== "" && !validId) || taken ? true : undefined}
@@ -366,15 +365,15 @@ function CertifyForm({
                 spellCheck={false}
                 value={unitId}
               />
-            </Magpie.Field>
-            <Magpie.Field label="版本">
+            </Field>
+            <Field label="版本">
               <Input
                 id={`${fieldId}-version`}
                 maxLength={40}
                 onChange={(event) => setVersion(event.target.value)}
                 value={version}
               />
-            </Magpie.Field>
+            </Field>
           </div>
           <div className="-mt-1.5 flex min-h-7 flex-wrap items-center gap-x-2">
             <Hint
@@ -413,7 +412,7 @@ function CertifyForm({
           ) : preview.error ? (
             <LoadFailure error={preview.error} retry={() => void preview.refetch()} />
           ) : preview.data && !preview.data.ok ? (
-            <Magpie.Alert
+            <Alert
               tone="warning"
               title="暂时算不出留底数值"
               description={
@@ -463,14 +462,16 @@ function CertifyForm({
           onDrafts={setDrafts}
           refused={refusedChecks(refusals)}
         />
-      </DialogPanel>
+      </DialogBody>
       <DialogFooter>
         {blocker ? (
           <Hint className="max-sm:order-last sm:mr-auto" id={`${fieldId}-blocker`} role="status">
             {blocker}
           </Hint>
         ) : null}
-        <DialogClose render={<Button variant="tertiary" />}>取消</DialogClose>
+        <DialogClose disabled={publish.isPending} render={<Button variant="tertiary" />}>
+          取消
+        </DialogClose>
         <Button
           aria-describedby={blocker ? `${fieldId}-blocker` : undefined}
           disabled={!!blocker}

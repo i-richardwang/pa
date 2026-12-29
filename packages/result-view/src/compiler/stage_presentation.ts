@@ -1826,17 +1826,6 @@ export function reduceSession(
 // 4. Pure Target-Driven Save Projection (`planSavePresentation`)
 // ============================================================================
 
-/** Convenience snapshot for standalone callers without an active reading session. */
-export function saveSourceForPayload(
-  payload: CrystalBoxPayload,
-  session: ReadingSession = emptySession(),
-): SaveSource {
-  return {
-    ...interpret(createPresentationContext(payload), session).saveSource,
-    businessComparison: !!payload.view_spec.compare_to,
-  };
-}
-
 /** Extracts the default presentation from a `SavePlan` (`undefined` means inherit). */
 export function defaultPresentationOf(plan: SavePlan): ViewPresentation | undefined {
   if (plan.kind === "inherit") return undefined;

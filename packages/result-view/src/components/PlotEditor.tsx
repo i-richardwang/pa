@@ -23,14 +23,7 @@ import {
   type StageAction,
 } from "../compiler/stage_presentation.ts";
 import { CardPopup } from "./CardPopup.tsx";
-import {
-  CheckRow,
-  chipButton,
-  menuItem,
-  PopupFooter,
-  primaryButton,
-  quietButton,
-} from "./control_kit.tsx";
+import { CheckRow, menuItem, PopupFooter, primaryButton, quietButton } from "./control_kit.tsx";
 
 export const CHART_FORM_LABEL: Record<ChartForm, string> = {
   rank: "排行条",
@@ -49,7 +42,7 @@ export const CHART_FORM_ICON: Record<ChartForm, typeof BarChart3> = {
 };
 
 /** Compact bar/line switch for a series layer inside the plot editor popup. */
-export function MarkSwitch({
+function MarkSwitch({
   mark,
   onChange,
   measureName,
@@ -277,8 +270,6 @@ function MeasureChoices({
   );
 }
 
-const PLOT_LABEL = "选择指标绘图";
-
 interface TablePlotProps {
   payload: CrystalBoxPayload;
   state: ReadingSession;
@@ -287,26 +278,13 @@ interface TablePlotProps {
   dispatch: (action: Extract<StageAction, { type: "plot_columns" }>) => void;
 }
 
-export function TablePlotPicker(props: TablePlotProps) {
-  return (
-    <CardPopup
-      disabled={props.disabled}
-      label={PLOT_LABEL}
-      title={PLOT_LABEL}
-      className={`${chipButton} @max-sm:justify-center @max-sm:w-7 pointer-coarse:@max-sm:w-9`}
-      trigger={
-        <>
-          <BarChart3 aria-hidden="true" />
-          <span className="@max-sm:sr-only">{PLOT_LABEL}</span>
-        </>
-      }
-    >
-      <TablePlotSelection {...props} />
-    </CardPopup>
-  );
-}
-
-function TablePlotSelection({ payload, state, control, disabled, dispatch }: TablePlotProps) {
+export function TablePlotSelection({
+  payload,
+  state,
+  control,
+  disabled,
+  dispatch,
+}: TablePlotProps) {
   const single = control.selection === "single";
   const [keys, setKeys] = useState<string[]>([]);
   const action = { type: "plot_columns" as const, keys };

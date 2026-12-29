@@ -8,13 +8,13 @@ import { agentSessionsQueryOptions } from "#/queries";
 import {
   isComposingKey,
   Button,
-  Magpie,
   SearchInput,
-  Popover,
+  PopoverRoot,
   PopoverPopup,
   PopoverTrigger,
   ScrollArea,
   TimeText,
+  Spinner,
 } from "#/ui/index";
 import { useAgentCopilot } from "./copilot_context";
 import { DeleteSessionDialog } from "./DeleteSessionDialog";
@@ -61,7 +61,7 @@ export function SessionSwitcher({
   const [deleting, setDeleting] = useState<string>();
   return (
     <>
-      <Popover onOpenChange={show} open={open}>
+      <PopoverRoot onOpenChange={show} open={open}>
         <PopoverTrigger
           render={
             <Button
@@ -161,7 +161,7 @@ export function SessionSwitcher({
           ) : (
             <div className="px-4 py-3 text-secondary text-xs">
               {sessions.isPending ? (
-                <Magpie.Spinner aria-label="正在读取对话列表" size="sm" />
+                <Spinner aria-label="正在读取对话列表" size="sm" />
               ) : sessions.error ? (
                 <p role="alert">{errorText(sessions.error)}</p>
               ) : (
@@ -170,7 +170,7 @@ export function SessionSwitcher({
             </div>
           )}
         </PopoverPopup>
-      </Popover>
+      </PopoverRoot>
       <DeleteSessionDialog onClose={() => setDeleting(undefined)} sessionId={deleting} />
     </>
   );

@@ -147,6 +147,7 @@ export function ReadingActions({
 }
 
 export function EditingActions({
+  empty,
   onAddView,
   onAddText,
   onDone,
@@ -155,6 +156,7 @@ export function EditingActions({
   writing,
 }: {
   doneButton: Ref<HTMLButtonElement>;
+  empty: boolean;
   saving: boolean;
   writing: boolean;
   onAddView: () => void;
@@ -163,18 +165,22 @@ export function EditingActions({
 }): ReactElement {
   return (
     <div className="flex items-center gap-1">
-      <TitlebarAction
-        disabled={saving || writing}
-        icon={<PlusIcon aria-hidden="true" />}
-        label="添加视图"
-        onClick={onAddView}
-      />
-      <TitlebarAction
-        disabled={saving || writing}
-        icon={<TypeIcon aria-hidden="true" />}
-        label="添加文本"
-        onClick={onAddText}
-      />
+      {!empty && (
+        <>
+          <TitlebarAction
+            disabled={saving || writing}
+            icon={<PlusIcon aria-hidden="true" />}
+            label="添加视图"
+            onClick={onAddView}
+          />
+          <TitlebarAction
+            disabled={saving || writing}
+            icon={<TypeIcon aria-hidden="true" />}
+            label="添加文本"
+            onClick={onAddText}
+          />
+        </>
+      )}
       <HeaderTextAction
         className="mx-1"
         ref={doneButton}

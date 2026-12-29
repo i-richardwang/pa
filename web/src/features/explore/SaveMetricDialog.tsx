@@ -9,43 +9,58 @@ import {
   useDefineMetricMutation,
   useOpenCardMutation,
 } from "#/queries";
-import { useOverlaySession, Magpie, DialogClose, Input, Textarea, toastManager } from "#/ui/index";
+import {
+  type OverlayControl,
+  DialogClose,
+  Input,
+  Textarea,
+  toastManager,
+  Alert,
+  Button,
+  Dialog,
+  DialogBody,
+  DialogFooter,
+  DialogForm,
+  Field,
+} from "#/ui/index";
 import { savedMetricLaunch } from "./explore_model";
 
 /** Saves a card's single run-local metric into "My Metrics" so it can be reused or certified. */
 export function SaveMetricDialog({
   payload,
   defaultTitle,
-  onClosed,
+  overlay,
   onSaved,
 }: {
   payload: CrystalBoxPayload;
   defaultTitle: string;
-  onClosed: () => void;
+  overlay: OverlayControl;
   onSaved: (next: CrystalBoxPayload) => void;
 }): ReactElement {
-  const session = useOverlaySession(onClosed);
   return (
-    <Magpie.Dialog title="存为个人指标" size="lg" {...session}>
+    <Dialog title="存为个人指标" size="lg" {...overlay}>
       <SaveMetricForm
+        open={overlay.open}
         defaultTitle={defaultTitle}
         onDone={(next) => {
-          session.onOpenChange(false);
+          overlay.onOpenChange(false);
           onSaved(next);
         }}
         payload={payload}
       />
-    </Magpie.Dialog>
+    </Dialog>
   );
 }
 
 function SaveMetricForm({
+  open,
   payload,
   defaultTitle,
   onDone,
 }: {
   payload: CrystalBoxPayload;
   defaultTitle: string;
+  open: boolean;
   onDone: (next: CrystalBoxPayload) => void;
 }): ReactElement {
   const defineMetric = useDefineMetricMutation();
@@ -53,7 +68,9 @@ function SaveMetricForm({
   const client = useQueryClient();
   const openCard = useOpenCardMutation();
   const request = useRef<AbortController | null>(null);
-  useLayoutEffect(() => () => request.current?.abort(), []);
+  useLayoutEffect(() => {
+    if (open) return () => request.current?.abort();
+  }, [open]);
 
   const [title, setTitle] = useState(defaultTitle);
   const [domain, setDomain] = useState("");
@@ -70,7 +87,7 @@ function SaveMetricForm({
   async function handleSubmit(event: FormEvent): Promise<void> {
     event.preventDefault();
     const trimmedTitle = title.trim();
-    if (!trimmedTitle || request.current) return;
+    if (!open || !trimmedTitle || request.current) return;
     const controller = new AbortController();
     request.current = controller;
     const { signal } = controller;
@@ -112,17 +129,17 @@ function SaveMetricForm({
   }
 
   return (
-    <Magpie.DialogForm onSubmit={(event) => void handleSubmit(event)}>
-      <Magpie.DialogBody>
+    <DialogForm onSubmit={(event) => void handleSubmit(event)}>
+      <DialogBody>
         <div className="grid gap-4">
-          {error ? <Magpie.Alert tone="danger" title={error} role="alert" /> : null}
+          {error ? <Alert tone="danger" title={error} role="alert" /> : null}
           {defineMetric.data ? (
             <p>
               已存为个人指标「{defineMetric.data.title}」{submitting ? "，正在打开…" : "。"}
             </p>
           ) : (
             <>
-              <Magpie.Field label="名称">
+              <Field label="名称">
                 <Input
                   disabled={submitting}
                   maxLength={200}
@@ -133,8 +150,8 @@ function SaveMetricForm({
                   required
                   value={title}
                 />
-              </Magpie.Field>
-              <Magpie.Field label="业务域（可选）">
+              </Field>
+              <Field label="业务域（可选）">
                 <MetricDomainInput
                   units={units.data}
                   value={domain}
@@ -144,8 +161,8 @@ function SaveMetricForm({
                     setDomain(name);
                   }}
                 />
-              </Magpie.Field>
-              <Magpie.Field label="说明（可选）">
+              </Field>
+              <Field label="说明（可选）">
                 <Textarea
                   className="[&_textarea]:min-h-10"
                   disabled={submitting}
@@ -157,26 +174,27 @@ function SaveMetricForm({
                   rows={2}
                   value={description}
                 />
-              </Magpie.Field>
+              </Field>
             </>
           )}
         </div>
-      </Magpie.DialogBody>
-      <Magpie.DialogFooter>
+      </DialogBody>
+      <DialogFooter>
         <DialogClose
-          render={<Magpie.Button disabled={submitting && !defineMetric.data} variant="ghost" />}
+          disabled={submitting && !defineMetric.data}
+          render={<Button variant="tertiary" />}
         >
           {defineMetric.data ? "返回原卡片" : "取消"}
         </DialogClose>
-        <Magpie.Button
-          disabled={!title.trim() || submitting}
+        <Button
+          unavailable={!title.trim() || submitting}
           loading={submitting}
           type="submit"
           variant="primary"
         >
           {defineMetric.data ? (submitting ? "正在打开" : "重新打开") : "存为个人指标"}
-        </Magpie.Button>
-      </Magpie.DialogFooter>
-    </Magpie.DialogForm>
+        </Button>
+      </DialogFooter>
+    </DialogForm>
   );
 }

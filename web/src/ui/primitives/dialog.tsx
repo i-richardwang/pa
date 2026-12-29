@@ -2,14 +2,26 @@ import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
 import { mergeProps } from "@base-ui/react/merge-props";
 import { useRender } from "@base-ui/react/use-render";
 import { cva, type VariantProps } from "class-variance-authority";
-import type React from "react";
+import { usePopupSession } from "@pa/result-view";
+import { Fragment, type ComponentProps } from "react";
+import { Dialog as StandardDialog } from "./magpie/components/ui/index";
 import { cn } from "#/lib/cn";
 import { CloseButton } from "./magpie/components/ui/cromma/close-button";
 import { ScrollArea } from "#/ui/primitives/scroll-area";
 
 import { innermostEscape } from "./magpie/components/ui/contract/overlay";
 
-export const Dialog: typeof DialogPrimitive.Root = ({ onOpenChange, ...props }) => (
+// Keep the moving portal and its focus trail. Only a new opening replaces the draft.
+export function Dialog({ children, ...props }: ComponentProps<typeof StandardDialog>) {
+  const session = usePopupSession(props.open);
+  return (
+    <StandardDialog {...props}>
+      <Fragment key={session}>{children}</Fragment>
+    </StandardDialog>
+  );
+}
+
+export const DialogRoot: typeof DialogPrimitive.Root = ({ onOpenChange, ...props }) => (
   <DialogPrimitive.Root {...props} onOpenChange={innermostEscape(onOpenChange)} />
 );
 
@@ -71,6 +83,7 @@ export function DialogPopup({
         data-slot="dialog-viewport"
       >
         <DialogPrimitive.Popup
+          render={(props, state) => <div {...props} inert={!state.open} />}
           className={cn(dialogPopupVariants({ variant }), className)}
           data-slot="dialog-popup"
           {...props}
@@ -136,19 +149,6 @@ export function DialogTitle({
         className,
       )}
       data-slot="dialog-title"
-      {...props}
-    />
-  );
-}
-
-export function DialogDescription({
-  className,
-  ...props
-}: DialogPrimitive.Description.Props): React.ReactElement {
-  return (
-    <DialogPrimitive.Description
-      className={cn("text-secondary text-xs leading-5", className)}
-      data-slot="dialog-description"
       {...props}
     />
   );

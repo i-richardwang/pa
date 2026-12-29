@@ -4,15 +4,17 @@ import { cn } from "#/lib/cn";
 import * as Magpie from "#/ui/primitives/magpie/components/ui/index";
 export function Section({
   title,
+  description,
   action,
   children,
 }: {
   title: string;
+  description?: string;
   action?: React.ReactNode;
   children: React.ReactNode;
 }) {
   return (
-    <Magpie.Section title={title} actions={action}>
+    <Magpie.Section title={title} description={description} actions={action}>
       {children}
     </Magpie.Section>
   );

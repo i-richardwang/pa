@@ -1,14 +1,14 @@
 import type { ArtifactView } from "@pa/server/console-protocol";
 import { useQuery } from "@tanstack/react-query";
-import { type ReactElement, useState } from "react";
+import type { ReactElement } from "react";
 import { artifactDriftOptions, useAssetMutation, useUpgradeArtifactMutation } from "#/queries";
 import { VISIBILITY_OPTIONS } from "#/shared/choice_options";
 import { DriftInspector } from "#/shared/DriftInspector";
 import { DriftUpgradeActions, type UpgradeTarget } from "#/shared/DriftUpgradeActions";
 import {
   ChoiceLine,
-  Magpie,
-  useOverlaySession,
+  useOverlayDraft,
+  type OverlayControl,
   DialogClose,
   Hint,
   Input,
@@ -19,19 +19,24 @@ import {
   SheetTitle,
   toastManager,
   toastMutationFailure,
+  Button,
+  Dialog,
+  DialogBody,
+  DialogFooter,
+  DialogForm,
+  Field,
 } from "#/ui/index";
 import { QueryState } from "#/shared/assets/QueryState";
 
 export function SavedViewEditor({
   artifact,
-  close,
+  overlay,
 }: {
   artifact: ArtifactView;
-  close: () => void;
+  overlay: OverlayControl;
 }): ReactElement {
-  const session = useOverlaySession(close);
-  const [title, setTitle] = useState(artifact.title);
-  const [visibility, setVisibility] = useState(artifact.visibility);
+  const [title, setTitle] = useOverlayDraft(overlay.open, artifact.title);
+  const [visibility, setVisibility] = useOverlayDraft(overlay.open, artifact.visibility);
   const change = useAssetMutation();
   const save = () =>
     change.mutate(
@@ -40,23 +45,23 @@ export function SavedViewEditor({
         patch: { title: title.trim(), visibility },
       },
       {
-        onSuccess: () => session.onOpenChange(false),
+        onSuccess: () => overlay.onOpenChange(false),
         onError: (reason) => toastMutationFailure("保存失败", reason),
       },
     );
   return (
-    <Magpie.Dialog busy={change.isPending} title="编辑视图" {...session}>
-      <Magpie.DialogForm
+    <Dialog busy={change.isPending} title="编辑视图" {...overlay}>
+      <DialogForm
         onSubmit={(event) => {
           event.preventDefault();
-          if (title.trim() && !change.isPending) save();
+          if (overlay.open && title.trim() && !change.isPending) save();
         }}
       >
-        <Magpie.DialogBody>
+        <DialogBody>
           <div className="flex flex-col gap-4" inert={change.isPending}>
-            <Magpie.Field label="名称">
+            <Field label="名称">
               <Input maxLength={200} onChange={(e) => setTitle(e.target.value)} value={title} />
-            </Magpie.Field>
+            </Field>
             <ChoiceLine
               label="谁能看"
               onChange={setVisibility}
@@ -64,50 +69,52 @@ export function SavedViewEditor({
               value={visibility}
             />
           </div>
-        </Magpie.DialogBody>
-        <Magpie.DialogFooter>
-          <DialogClose disabled={change.isPending} render={<Magpie.Button variant="ghost" />}>
+        </DialogBody>
+        <DialogFooter>
+          <DialogClose disabled={change.isPending} render={<Button variant="tertiary" />}>
             取消
           </DialogClose>
-          <Magpie.Button
-            disabled={!title.trim()}
+          <Button
+            unavailable={!title.trim()}
             loading={change.isPending}
             type="submit"
             variant="primary"
           >
             保存
-          </Magpie.Button>
-        </Magpie.DialogFooter>
-      </Magpie.DialogForm>
-    </Magpie.Dialog>
+          </Button>
+        </DialogFooter>
+      </DialogForm>
+    </Dialog>
   );
 }
 
 /** A saved view against the latest logic and data; its owner may move either lagging pin or both. */
 export function SavedViewDriftSheet({
   artifact,
-  close,
+  overlay,
 }: {
   artifact: ArtifactView;
-  close: () => void;
+  overlay: OverlayControl;
 }): ReactElement {
-  const session = useOverlaySession(close);
-  const compare = useQuery(artifactDriftOptions(artifact.id));
+  const compare = useQuery({ ...artifactDriftOptions(artifact.id), enabled: overlay.open });
   const change = useUpgradeArtifactMutation();
-  const upgrade = (target: UpgradeTarget) =>
+  const upgrade = (target: UpgradeTarget) => {
+    if (!overlay.open || change.isPending) return;
     change.mutate(
       { id: artifact.id, target },
       {
         onError: (reason) => toastMutationFailure("升级失败", reason),
         onSuccess: () => {
           toastManager.add({ type: "success", title: `已升级「${artifact.title}」` });
-          session.onOpenChange(false);
+          overlay.onOpenChange(false);
         },
       },
     );
+  };
   return (
     <Sheet
-      {...session}
+      busy={change.isPending}
+      {...overlay}
       header={
         <SheetHeader>
           <SheetTitle>版本对比</SheetTitle>

@@ -86,7 +86,7 @@ describe("零权限包管理员控制面完全解耦测试", () => {
   let GovernancePanel: typeof import("./GovernancePanel").GovernancePanel;
   let TermEditorDialog: typeof import("./TermEditorDialog").TermEditorDialog;
   let TermsAdminPanel: typeof import("./TermsAdminPanel").TermsAdminPanel;
-  let Magpie: typeof import("#/ui/index").Magpie;
+  let ui: typeof import("#/ui/index");
   let AuditEntries: typeof import("./AuditEntries").AuditEntries;
   let AuditMissing: typeof import("./AuditMissing").AuditMissing;
   let EditAuthorizationSheet: typeof import("./UserEditorDialog").EditAuthorizationSheet;
@@ -178,7 +178,7 @@ describe("零权限包管理员控制面完全解耦测试", () => {
     ({ GovernancePanel } = await import("./GovernancePanel"));
     ({ TermEditorDialog } = await import("./TermEditorDialog"));
     ({ TermsAdminPanel } = await import("./TermsAdminPanel"));
-    ({ Magpie } = await import("#/ui/index"));
+    ui = await import("#/ui/index");
     ({ AuditEntries } = await import("./AuditEntries"));
     ({ AuditMissing } = await import("./AuditMissing"));
     ({ EditAuthorizationSheet } = await import("./UserEditorDialog"));
@@ -205,7 +205,7 @@ describe("零权限包管理员控制面完全解耦测试", () => {
     });
     return rtl.render(
       <QueryClientProvider client={client}>
-        <Magpie.UiScope labels={Magpie.CHINESE}>{node}</Magpie.UiScope>
+        <ui.UiScope labels={ui.CHINESE}>{node}</ui.UiScope>
       </QueryClientProvider>,
     );
   }

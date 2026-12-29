@@ -344,10 +344,13 @@ const controls = (scope: ParentNode) =>
   Array.from(scope.querySelectorAll<HTMLButtonElement>('[aria-label="查询控件"] button'));
 /** Whether the view is set to something of this name, so that a chip of its own shows it. */
 export const hasPill = (scope: ParentNode, label: string) =>
-  controls(scope).some((b) => b.querySelector("span")?.textContent === label);
+  label === "调整查询"
+    ? !!scope.querySelector('button[aria-label="调整查询"]')
+    : controls(scope).some((b) => b.querySelector("span")?.textContent === label);
 
 /** A control chip, found by the name it gives before its value. */
 export const pill = (scope: ParentNode, label: string) => {
+  if (label === "调整查询") return labelled(scope, label) as HTMLButtonElement;
   const found = controls(scope).find((b) => b.querySelector("span")?.textContent === label);
   if (!found) throw new Error(`pill ${label} not found`);
   return found;
@@ -394,7 +397,7 @@ export async function openPill(scope: ParentNode, label: string, popupLabel: str
   if (hasPill(scope, label)) await click(pill(scope, label));
   else {
     await click(pill(scope, "调整查询"));
-    await click(button(popup("添加条件"), label));
+    await click(button(popup("调整查询"), label));
   }
   return popup(popupLabel);
 }

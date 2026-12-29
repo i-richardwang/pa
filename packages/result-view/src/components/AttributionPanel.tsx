@@ -19,8 +19,8 @@ import {
   type Scalar,
   ORTHOGONAL_DIMENSIONS_NOTE,
 } from "@pa/kernel/protocol";
-import { ChevronDown, Filter, LockKeyhole } from "lucide-react";
-import { useEffectEvent, useId, useLayoutEffect, useState } from "react";
+import { ChevronDown, Filter, LockKeyhole, X } from "lucide-react";
+import { type ReactNode, useEffectEvent, useId, useLayoutEffect, useRef, useState } from "react";
 import type { AttributionRequest, CardHost } from "../card_host.ts";
 import { CardMenu } from "./CardMenu.tsx";
 import { chipButton, quietButton, tag } from "./control_kit.tsx";
@@ -522,5 +522,56 @@ export function AttributionPanel(props: PanelProps) {
       )}
       {options.length > 1 && <p className="text-secondary">{ORTHOGONAL_DIMENSIONS_NOTE}</p>}
     </div>
+  );
+}
+
+export function AttributionSection({
+  id,
+  embedded,
+  onClose,
+  children,
+}: {
+  id: string;
+  embedded: boolean;
+  onClose: () => void;
+  children: ReactNode;
+}) {
+  const panel = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    const node = panel.current;
+    if (embedded || !node?.scrollIntoView) return;
+    const frame = requestAnimationFrame(() => {
+      const top = node.getBoundingClientRect().top;
+      if (top > window.innerHeight * 0.6 || top < 0) node.scrollIntoView({ block: "start" });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [embedded]);
+  return (
+    <section
+      ref={panel}
+      id={id}
+      aria-label="归因拆解"
+      data-attribution="panel"
+      className="min-w-0 shrink-0 scroll-mt-4 space-y-2 text-xs"
+    >
+      {embedded ? (
+        <button type="button" className={quietButton} onClick={onClose}>
+          返回主卡
+        </button>
+      ) : (
+        <div className="flex items-center justify-between">
+          <h3 className="font-medium text-sm text-primary">归因拆解</h3>
+          <button
+            type="button"
+            aria-label="关闭归因拆解"
+            onClick={onClose}
+            className="pa-focus grid size-8 cursor-pointer place-items-center rounded-full text-secondary hover:bg-trans-5 pointer-coarse:size-10"
+          >
+            <X className="size-4" />
+          </button>
+        </div>
+      )}
+      {children}
+    </section>
   );
 }

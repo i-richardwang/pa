@@ -117,7 +117,11 @@ export function AppShell({
           (primaryModifier ? !event.shiftKey : !event.altKey) &&
           (item.withinEditable || !isEditableTarget(event.target)),
       );
-      if (!shortcut) return;
+      if (
+        !shortcut ||
+        (shortcut.id === "toggle_sidebar" && window.matchMedia("(width < 768px)").matches)
+      )
+        return;
       event.preventDefault();
       switch (shortcut.id) {
         case "command_palette":

@@ -1,6 +1,6 @@
 import type { ReactElement } from "react";
 import { errorText, normalizeAppError } from "#/lib/errors";
-import { Button, Magpie } from "#/ui/index";
+import { Button, Alert } from "#/ui/index";
 
 /** Whether the same request may succeed later: not while the request itself or its rights are wrong. */
 export const mayPass = (error: unknown): boolean => {
@@ -19,12 +19,12 @@ export function LoadFailure({
   const message = errorText(error);
   if (!message) return null;
   return (
-    <Magpie.Alert tone="danger" title={message} role="alert">
+    <Alert tone="danger" title={message} role="alert">
       {mayPass(error) ? (
         <Button onClick={retry} size="xs" variant="tertiary">
           重试
         </Button>
       ) : null}
-    </Magpie.Alert>
+    </Alert>
   );
 }
