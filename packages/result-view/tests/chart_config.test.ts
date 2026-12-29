@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test } from "bun:test";
 import { focusedColor } from "../src/chart_config.ts";
 import { CHART_CHROME, CHART_SERIES } from "../src/design_tokens.ts";
 import { FLOW_CHART_HEIGHT, scrollPane } from "../src/scene.ts";

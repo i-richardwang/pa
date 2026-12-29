@@ -1,5 +1,5 @@
 import { strict as assert } from "node:assert";
-import { test } from "node:test";
+import { test } from "bun:test";
 import {
   compileHybridUnit,
   type CrystalBoxPayload,
@@ -1555,7 +1555,7 @@ test("latest and drift never promote a local call's private A@2 over the display
   }));
 
 test("extraction checks persisted bindings, scope, role and bans inside the write transaction", async () => {
-  const authDb = await openSqlite(":memory:");
+  const authDb = openSqlite(":memory:");
   try {
     await migrateDatabase(authDb, "server/src/storage/auth_migrations");
     await withKernel(

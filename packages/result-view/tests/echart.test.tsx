@@ -1,3 +1,4 @@
+// @vitest-environment happy-dom
 import { expect, spyOn, test } from "bun:test";
 import { act, cleanup, fireEvent, render, renderHtml } from "./_dom.ts";
 import * as echarts from "echarts/core";
@@ -597,7 +598,7 @@ test("宽屏 EChartSurface 消费动态 labelClickTitle：悬停分类轴标签�
   } finally {
     surface.on = originalOn;
     measured.mockRestore();
-    await cleanup();
+    cleanup();
   }
 });
 
@@ -615,7 +616,6 @@ test("固定的读数随图表缩放，仍停在它所读的位置旁；尺寸�
 
 test("首次绘制只提交一次整图；聚焦与失焦各补一次补丁，不重建", async () => {
   const drawn: { full: boolean }[] = [];
-  render(<span />);
   const probe = echarts.init(null, null, { renderer: "svg", ssr: true, width: 10, height: 10 });
   const surface = Object.getPrototypeOf(probe) as { setOption: (...args: unknown[]) => void };
   probe.dispose();
@@ -636,7 +636,7 @@ test("首次绘制只提交一次整图；聚焦与失焦各补一次补丁，�
     expect(drawn).toEqual([{ full: true }, { full: false }, { full: false }]);
   } finally {
     surface.setOption = original;
-    await cleanup();
+    cleanup();
   }
 });
 

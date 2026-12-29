@@ -6,7 +6,7 @@ import {
   KernelAgentService,
 } from "./agent/index.ts";
 import { readConfig, type Config } from "./config.ts";
-import { type Accounts, createAuthentication, openAuth } from "./core/auth.ts";
+import { createAuthentication, openAuth } from "./core/auth.ts";
 import { createPlatformServices } from "./core/services.ts";
 import { writeBriefBoard } from "./kernel/brief_board.ts";
 import { KernelBoardService } from "./kernel/boards.ts";
@@ -14,8 +14,13 @@ import { ExportTicketStore } from "./kernel/export_tickets.ts";
 import { deriveWidgetSecret } from "./kernel/mcp.ts";
 import { KernelService } from "./kernel/service.ts";
 import { type ExportDeps, sharedToolSurface } from "./kernel/tools.ts";
+import { DEFAULT_SETTLE_TIMEOUT_MS, shutdownError, within } from "./platform/lifecycle.ts";
 import { migrateDatabase } from "./storage/migrator.ts";
 import { openSqlite } from "./storage/sqlite.ts";
+
+interface CloseOptions {
+  settleTimeoutMs?: number;
+}
 
 /**
  * The single-kernel runtime: one `KernelService` over the configured semantic package, its boards,
@@ -24,22 +29,16 @@ import { openSqlite } from "./storage/sqlite.ts";
  */
 export async function openRuntime(config: Config = readConfig()) {
   configureProtocolLocale();
-  const db = await openSqlite(join(config.serverDataDir, "app.db"));
-  let kernel: KernelService | undefined,
-    accounts: Accounts | undefined,
-    agent: KernelAgentService | undefined;
-  async function close() {
-    try {
-      await agent?.close();
-      kernel?.close();
-    } finally {
-      accounts?.db.close();
-      db.close();
-    }
-  }
+  // Startup failures and shutdown release the same handles in reverse acquisition order.
+  const resources = new AsyncDisposableStack();
+  const db = openSqlite(join(config.serverDataDir, "app.db"));
+  resources.defer(() => db.close());
   try {
     await migrateDatabase(db);
-    accounts = config.authSecret ? await openAuth(config, undefined, { appDb: db }) : undefined;
+    const accounts = config.authSecret
+      ? await openAuth(config, undefined, { appDb: db })
+      : undefined;
+    if (accounts) resources.defer(() => accounts.db.close());
     const live = await KernelService.open({
       authDb: accounts?.db,
       db,
@@ -50,28 +49,40 @@ export async function openRuntime(config: Config = readConfig()) {
       queryTimeoutMs: config.queryTimeoutMs,
       maxConcurrentQueries: config.maxConcurrentQueries,
     });
-    kernel = live;
+    resources.defer(() => live.close());
 
     const governance = live.catalog.governance();
     const exports: ExportDeps = { baseUrl: config.baseUrl, tickets: new ExportTicketStore() };
     const platforms = createPlatformServices(db, governance, accounts, live.audit, exports.tickets);
     const boards = new KernelBoardService({ db, kernel: live });
     const identity = createAuthentication(config, db, governance, accounts?.auth);
-    if (config.agent)
-      agent = new KernelAgentService({
-        surface: sharedToolSurface({ kernel: live, boards, terms: platforms.terms, exports }),
-        provider: createOpenAiCompatibleProvider(config.agent),
-        db,
-        agentContext: (p) => live.cards.agentContext(p),
-        writeBoard: (p, board, envelope) => writeBriefBoard(live, boards, p, board, envelope),
-        audit: live.audit,
-        resolvePrincipal: identity.resolvePrincipal,
-        maxSteps: config.agent.maxSteps,
-        limits: contextLimits(config.agent.contextWindow),
-        concurrency: config.agent.concurrency,
-      });
+    const agent = config.agent
+      ? new KernelAgentService({
+          lifecycle: live.lifecycle,
+          surface: sharedToolSurface({ kernel: live, boards, terms: platforms.terms, exports }),
+          provider: createOpenAiCompatibleProvider(config.agent),
+          db,
+          agentContext: (p) => live.cards.agentContext(p),
+          writeBoard: (p, board, envelope) => writeBriefBoard(live, boards, p, board, envelope),
+          audit: live.audit,
+          resolvePrincipal: identity.resolvePrincipal,
+          maxSteps: config.agent.maxSteps,
+          limits: contextLimits(config.agent.contextWindow),
+          concurrency: config.agent.concurrency,
+        })
+      : undefined;
+    let closing: Promise<void> | undefined;
+    async function shutdown(timeoutMs: number) {
+      const drained = live.lifecycle.drain(timeoutMs);
+      try {
+        await within(Promise.all([drained, agent?.close()]), timeoutMs);
+      } finally {
+        await resources.disposeAsync();
+      }
+    }
     return {
       db,
+      lifecycle: live.lifecycle,
       config,
       kernel: live,
       widgetSecret: deriveWidgetSecret(config.authSecret),
@@ -81,16 +92,21 @@ export async function openRuntime(config: Config = readConfig()) {
       auth: accounts?.auth,
       identity,
       ...platforms,
-      close,
+      close({ settleTimeoutMs = DEFAULT_SETTLE_TIMEOUT_MS }: CloseOptions = {}) {
+        closing ??= shutdown(settleTimeoutMs);
+        return closing;
+      },
     };
   } catch (e) {
-    await close();
+    await resources.disposeAsync();
     throw e;
   }
 }
 export type Runtime = Awaited<ReturnType<typeof openRuntime>>;
 let shared: Promise<Runtime> | undefined;
+let closing: Promise<void> | undefined;
 export function getSharedRuntime(): Promise<Runtime> {
+  if (closing) return Promise.reject(shutdownError());
   if (!shared) {
     const pending = openRuntime();
     shared = pending;
@@ -101,8 +117,20 @@ export function getSharedRuntime(): Promise<Runtime> {
   return shared;
 }
 
-export async function closeSharedRuntime() {
-  const prior = shared;
-  shared = undefined;
-  if (prior) await (await prior).close();
+export function closeSharedRuntime(options?: CloseOptions): Promise<void> {
+  if (!closing) {
+    const timeoutMs = options?.settleTimeoutMs ?? DEFAULT_SETTLE_TIMEOUT_MS;
+    const deadline = performance.now() + timeoutMs;
+    closing = shared
+      ? within(
+          shared.then(
+            (runtime) =>
+              runtime.close({ settleTimeoutMs: Math.max(0, deadline - performance.now()) }),
+            () => {},
+          ),
+          timeoutMs,
+        )
+      : Promise.resolve();
+  }
+  return closing;
 }

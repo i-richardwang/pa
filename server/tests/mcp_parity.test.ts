@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test } from "bun:test";
 import { InMemoryTransport } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { localAdmin } from "../src/core/auth.ts";

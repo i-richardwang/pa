@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { test } from "node:test";
+import { test } from "bun:test";
 import type { KernelService } from "../src/kernel/service.ts";
 import { createKernelToolSurface } from "../src/kernel/tools.ts";
 import type { Principal } from "../src/platform/principal.ts";

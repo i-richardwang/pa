@@ -8,21 +8,17 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
       - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.4.4
       - uses: astral-sh/setup-uv@v7
       - run: bun ci
       - run: bun audit
       - run: echo "PA_DEMO_DATA_DIR=$(mktemp -d)" >> "$GITHUB_ENV"
       - run: PA_SEMANTIC_DATA_DIR="$PA_DEMO_DATA_DIR" uv run demo/generate_demo_data.py
+        env:
+          PA_DEMO_AS_OF_MONTH: "2026-11"
       - run: bun run check
       - run: bun run validate-package demo --data-dir "$PA_DEMO_DATA_DIR"
-      - run: node server/dist/cli/validate_package.js demo --data-dir "$PA_DEMO_DATA_DIR"
-      - run: bunx playwright-core install --with-deps chromium
+      - run: bun --bun playwright-core install --with-deps chromium
       - run: bun run test:e2e
       - run: bash scripts/smoke_container.sh
       - if: always()

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test } from "bun:test";
 import { cardGrouping, columnDefinition } from "@pa/kernel";
 import type { KernelService } from "../src/kernel/service.ts";
 import type { CardResult } from "../src/kernel/inputs.ts";

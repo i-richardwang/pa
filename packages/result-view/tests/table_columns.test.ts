@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test } from "bun:test";
 import type { CrystalBoxPayload, KernelCell, OutputColumn } from "@pa/kernel/protocol";
 import { tableColumns } from "../src/compiler/table_columns.ts";
 

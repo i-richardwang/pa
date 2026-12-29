@@ -4,7 +4,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { test } from "bun:test";
 import { DuckDBInstance } from "@duckdb/node-api";
 import { resolveCliPackIds } from "../src/cli/create_user.ts";
 import { readConfig } from "../src/config.ts";
@@ -423,7 +423,7 @@ async function withAccessFixture(
   );
   await symlink(join("versions", "v1"), join(dataDir, "current"));
 
-  const db = await openSqlite(":memory:");
+  const db = openSqlite(":memory:");
   const accounts = await openAuth(
     readConfig({
       PA_AUTH_SECRET: randomBytes(32).toString("hex"),
@@ -442,7 +442,7 @@ async function withAccessFixture(
     );
     await fn({ dir, webDir, db, service, services, accounts });
   } finally {
-    service?.close();
+    await service?.close();
     accounts.db.close();
     db.close();
     await rm(dir, { recursive: true, force: true });
@@ -1303,7 +1303,7 @@ test("9. migration 0025 preserves legacy audit sensitivity_tags_json separately 
   const upTo24 = files.filter((n) => Number(n.slice(0, 4)) <= 24);
   assert.equal(upTo24.length, 24);
 
-  const db = await openSqlite(":memory:");
+  const db = openSqlite(":memory:");
   try {
     db.exec(
       "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL)",
@@ -1583,7 +1583,7 @@ test("10. server-side audit resolution resolves titles for zero-pack admin inclu
       const serialized = JSON.stringify([overview, exported]);
       assert.doesNotMatch(serialized, /绝密个人指标|成员私密视图|成员私密看板|已归档共享看板/);
     } finally {
-      service.close();
+      await service.close();
     }
   }));
 

@@ -1,13 +1,13 @@
+import { Database } from "bun:sqlite";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import {
   cp,
   mkdir,
-  mkdtemp,
+  mkdtempDisposable,
   readdir,
   readFile,
   rename,
-  rm,
   symlink,
   writeFile,
 } from "node:fs/promises";
@@ -20,7 +20,7 @@ import { KernelService } from "../src/kernel/service.ts";
 import type { KernelServiceOptions } from "../src/kernel/inputs.ts";
 import { upsertAccessPack } from "../src/storage/access_packs.ts";
 import { migrateDatabase } from "../src/storage/migrator.ts";
-import { openSqlite, type SqliteDatabase } from "../src/storage/sqlite.ts";
+import { configureSqlite, openSqlite, type SqliteDatabase } from "../src/storage/sqlite.ts";
 
 type Person = {
   id: string;
@@ -671,6 +671,32 @@ export async function seal(publicationDir: string, manifest?: object): Promise<v
   await writeFile(path, JSON.stringify({ ...base, files }));
 }
 
+async function migratedSchema() {
+  using db = openSqlite(":memory:");
+  await migrateDatabase(db);
+  return db.serialize();
+}
+
+let schema: ReturnType<typeof migratedSchema> | undefined;
+
+export async function fixtureDatabase() {
+  schema ??= migratedSchema();
+  // SQLite 序列化只保留库内容，外键检查等连接设置必须重新应用。
+  return configureSqlite(Database.deserialize(await schema));
+}
+
+async function defaultTables() {
+  await using dir = await mkdtempDisposable(join(tmpdir(), "pa-kernel-tables-"));
+  await writeParquet(dir.path);
+  const files = [];
+  for (const name of await readdir(dir.path)) {
+    files.push({ name, bytes: await readFile(join(dir.path, name)) });
+  }
+  return files;
+}
+
+let tables: ReturnType<typeof defaultTables> | undefined;
+
 export interface KernelFixture {
   db: SqliteDatabase;
   service: KernelService;
@@ -691,8 +717,6 @@ export interface PublishExtra {
   policy?: unknown;
 }
 
-/**
- * Runs `fn` against a fresh package, publication, SQLite database and kernel service. */
 export async function withKernel(
   fn: (fx: KernelFixture) => Promise<void>,
   options: Pick<
@@ -705,7 +729,8 @@ export async function withKernel(
     | "maxQueuedQueries"
   > = {},
 ): Promise<void> {
-  const dir = await mkdtemp(join(tmpdir(), "pa-kernel-runtime-"));
+  await using tmp = await mkdtempDisposable(join(tmpdir(), "pa-kernel-runtime-"));
+  const dir = tmp.path;
   const packageDir = join(dir, "package");
   const dataDir = join(dir, "data");
   const webDir = join(dir, "web");
@@ -720,7 +745,14 @@ export async function withKernel(
   const publish = async (vintage: string, extra: PublishExtra = {}) => {
     const versionDir = join(dataDir, "versions", vintage);
     await mkdir(versionDir, { recursive: true });
-    await writeParquet(versionDir, extra.watermarks);
+    if (extra.watermarks) {
+      await writeParquet(versionDir, extra.watermarks);
+    } else {
+      tables ??= defaultTables();
+      for (const { name, bytes } of await tables) {
+        await writeFile(join(versionDir, name), bytes);
+      }
+    }
     await seal(versionDir, MANIFEST(vintage, extra.watermarks));
     if (extra.catalog) {
       const snapshot = join(versionDir, "package");
@@ -738,22 +770,13 @@ export async function withKernel(
     await rename(next, join(dataDir, "current"));
   };
   await publish(VINTAGE_1);
-  const db = await openSqlite(":memory:");
-  let service: KernelService | undefined;
+  using db = await fixtureDatabase();
+  seedFixtureAccessPacks(db);
+  const service = await KernelService.open({ db, packageDir, dataDir, ...options });
   try {
-    await migrateDatabase(db);
-    seedFixtureAccessPacks(db);
-    service = await KernelService.open({
-      db,
-      packageDir,
-      dataDir,
-      ...options,
-    });
     await fn({ db, service, dir, webDir, publish });
   } finally {
-    service?.close();
-    db.close();
-    await rm(dir, { recursive: true, force: true });
+    await service.close();
   }
 }
 

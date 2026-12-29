@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
-import { after, describe, test } from "node:test";
+import { afterAll, describe, test } from "bun:test";
 import { compileHybridUnit, formatHybridUnit } from "../src/engine/hybrid.ts";
 import { diffDefinitions } from "../src/engine/diff.ts";
 import { unfold, UnitRegistry } from "../src/engine/lifecycle.ts";
@@ -37,7 +37,7 @@ import {
 } from "./fixture.ts";
 
 const fx = await buildFixture();
-after(() => fx.cleanup());
+afterAll(() => fx.cleanup());
 
 const NOV: ClockSpec = { kind: "point", at: "2026-11" };
 

@@ -1,11 +1,12 @@
+// @vitest-environment happy-dom
 import { afterAll, afterEach, beforeAll, describe, expect, mock, test } from "bun:test";
+import * as rtl from "../../../tests/query_dom";
 import { resolve } from "node:path";
 import type { KernelOrgDirectoryView, OrgScope } from "@pa/kernel/protocol";
 import type { BoardTileView, BoardView } from "@pa/server/console-protocol";
 import type { Editor } from "@tiptap/core";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cardOf, comparedCardOf } from "../../../tests/agent_harness";
-import { installHappyDom } from "../../../tests/happy_dom";
 import { AppClientError } from "#/lib/errors";
 import { type BoardViewport, EMPTY_VIEWPORT, type TileInput } from "./board_model";
 
@@ -50,8 +51,6 @@ describe("看板编辑", () => {
   const exploreFnPath = resolve(import.meta.dir, "../../functions/analysis.ts");
   const sessionFnPath = resolve(import.meta.dir, "../../functions/session.ts");
   const originals = new Map<string, Record<string, unknown>>();
-  let teardown: () => Promise<void>;
-  let rtl: typeof import("@testing-library/react/pure");
   let ui: typeof import("#/ui/index");
   let BoardPage: typeof import("./BoardPage").BoardPage;
   let stored: BoardView;
@@ -141,14 +140,11 @@ describe("看板编辑", () => {
         return stored;
       },
     }));
-    teardown = installHappyDom();
-    rtl = await import("@testing-library/react/pure");
     ui = await import("#/ui/index");
     ({ BoardPage } = await import("./BoardPage"));
   });
 
   afterEach(() => {
-    rtl.cleanup();
     saves = [];
     refusal = null;
     orgScope = null;
@@ -161,9 +157,8 @@ describe("看板编辑", () => {
     runTile.mockClear();
   });
 
-  afterAll(async () => {
+  afterAll(() => {
     for (const [path, exports] of originals) mock.module(path, () => exports);
-    await teardown();
   });
 
   async function openBoard(
@@ -1146,6 +1141,7 @@ describe("看板编辑", () => {
     expect(view.queryByRole("link", { name: "增长" })).toBeNull();
 
     await press("button", "编辑文本");
+    await view.findByRole("button", { name: "保存" });
     await press("button", "保存");
     expect(saves[0]!.patch.tiles[0]).not.toHaveProperty("authored_publication_version");
     expect(view.getByText(STALE)).toBeTruthy();

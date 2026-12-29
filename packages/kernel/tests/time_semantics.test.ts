@@ -1,6 +1,6 @@
 import { compareSql } from "./reference_check.ts";
 import assert from "node:assert/strict";
-import { after, describe, test } from "node:test";
+import { afterAll, describe, test } from "bun:test";
 import { DuckDBInstance } from "@duckdb/node-api";
 import { compileHybridUnit } from "../src/engine/hybrid.ts";
 import { defineCatalog } from "../src/engine/catalog.ts";
@@ -16,7 +16,7 @@ import type { AnalysisViewer } from "../src/engine/types.ts";
 import { manifestOf, plain } from "./fixture.ts";
 
 const instance = await DuckDBInstance.create(":memory:", { threads: "1" });
-after(() => instance.closeSync());
+afterAll(() => instance.closeSync());
 {
   const conn = await instance.connect();
   await conn.run(

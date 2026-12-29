@@ -18,6 +18,7 @@ import {
 import { KernelStore } from "../kernel/store.ts";
 import { buildAdminCatalogSources } from "../platform/access.ts";
 import type { GovernanceDirectory } from "../platform/governance.ts";
+import { RuntimeLifecycle } from "../platform/lifecycle.ts";
 import { resolveInside } from "../platform/resolve_inside.ts";
 import { migrateDatabase } from "../storage/migrator.ts";
 import { openSqlite, type SqliteDatabase } from "../storage/sqlite.ts";
@@ -36,7 +37,7 @@ export async function withAccounts<T>(
 ) {
   configureProtocolLocale();
   const config = readConfig();
-  const db = await openSqlite(join(config.serverDataDir, "app.db"));
+  const db = openSqlite(join(config.serverDataDir, "app.db"));
   try {
     await migrateDatabase(db);
     const publication = await resolveInside(config.dataDir, "current").catch((error) => {
@@ -95,7 +96,12 @@ export async function withAccounts<T>(
     };
     const accounts = await openAuth(config);
     try {
-      const audit = new AuditService(new KernelStore(db), () => new Date(), accounts.db);
+      const audit = new AuditService(
+        new KernelStore(db),
+        () => new Date(),
+        new RuntimeLifecycle(),
+        accounts.db,
+      );
       return await fn({
         auth: accounts.auth,
         authMode: accounts.login.mode,

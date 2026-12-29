@@ -1,17 +1,11 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { builtinModules } from "node:module";
-import { dirname, posix, relative, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { posix, relative, resolve } from "node:path";
 import { parse } from "@babel/parser";
-import traverseModule, { type NodePath } from "@babel/traverse";
+import traverse, { type NodePath } from "@babel/traverse";
 import type * as t from "@babel/types";
 
-const traverse =
-  typeof traverseModule === "function"
-    ? traverseModule
-    : (traverseModule as unknown as { default: typeof traverseModule }).default;
-
-const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const REPO_ROOT = resolve(import.meta.dirname, "..");
 const TEST_FILE_RE = /\.(?:test|spec)\.[cm]?[jt]sx?$/;
 const SOURCE_EXTENSIONS = ["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"];
 const DECL_FILE_RE = /\.d\.[cm]?tsx?$/;

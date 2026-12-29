@@ -1,10 +1,9 @@
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
-import type { SqliteDatabase } from "./sqlite.ts";
+import { type SqliteDatabase, transaction } from "./sqlite.ts";
 export async function migrateDatabase(
   db: SqliteDatabase,
-  directory = fileURLToPath(new URL("./migrations/", import.meta.url)),
+  directory = join(import.meta.dirname, "migrations"),
 ) {
   const names = (await readdir(directory)).filter((n) => n.endsWith(".sql")).sort();
   if (!names.length) throw new Error("Empty migration directory");
@@ -15,8 +14,7 @@ export async function migrateDatabase(
       return { version: i + 1, name, sql: await readFile(join(directory, name), "utf8") };
     }),
   );
-  db.exec("BEGIN IMMEDIATE");
-  try {
+  return transaction(db, () => {
     db.exec(
       "CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY,name TEXT NOT NULL,applied_at TEXT NOT NULL)",
     );
@@ -35,10 +33,6 @@ export async function migrateDatabase(
         new Date().toISOString(),
       );
     }
-    db.exec("COMMIT");
     return pending.map((m) => m.version);
-  } catch (e) {
-    db.exec("ROLLBACK");
-    throw e;
-  }
+  });
 }

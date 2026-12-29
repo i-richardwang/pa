@@ -17,7 +17,7 @@ PA_SMTP_FROM=pa@example.test
 ```
 
 - 允许多个域名时用逗号分隔。只接受完整域名，子域名单独列出。域名只限制可开通和可投递的地址，不授予成员资格。
-- 邮件网关需要认证时同时设置 `PA_SMTP_USER` 和 `PA_SMTP_PASSWORD`，匿名中继则同时留空。465 使用隐式 TLS，其他端口要求 STARTTLS。使用私有 CA 时将证书加入服务进程的信任链，Node 启动前可设置 `NODE_EXTRA_CA_CERTS` 指向容器或主机内的 PEM 文件。
+- 邮件网关需要认证时同时设置 `PA_SMTP_USER` 和 `PA_SMTP_PASSWORD`，匿名中继则同时留空。465 使用隐式 TLS，其他端口要求 STARTTLS。使用私有 CA 时将证书加入服务进程的信任链，启动前可设置 `NODE_EXTRA_CA_CERTS` 指向容器或主机内的 PEM 文件。
 - 缺少认证密钥、邮箱域名或必要的发信配置时，邮箱模式拒绝启动。请使用 HTTPS 提供服务。代理后部署按实际网络配置 `PA_TRUSTED_PROXIES`，以便区分来源地址。
 
 在仓库根目录创建首位管理员。将示例邮箱替换为管理员个人能收信的工作地址，保存命令输出的成员 ID。
@@ -29,7 +29,7 @@ bun run user:create admin@example.test Administrator admin
 Docker Compose 部署时先构建镜像，改用以下命令开户。
 
 ```sh
-docker compose run --rm server node server/dist/cli/create_user.js admin@example.test Administrator admin
+docker compose run --rm server bun run user:create admin@example.test Administrator admin
 ```
 
 然后按 README 启动服务，在「成员与权限」添加同事。管理员也需显式分配数据权限包才能读取业务数据。若要使用虚构 Demo 的全部数据，可在开户前执行 `bun run seed:demo --packs-only`，并在上述开户命令末尾加 `--all-packs`。正式部署请按实际需要授权。
@@ -68,6 +68,6 @@ Docker Compose 部署使用同一状态卷执行更正。
 
 ```sh
 docker compose stop server
-docker compose run --rm server node server/dist/cli/correct_email.js "$MEMBER_ID" "$CURRENT_EMAIL" "$NEW_EMAIL"
+docker compose run --rm server bun run user:correct-email "$MEMBER_ID" "$CURRENT_EMAIL" "$NEW_EMAIL"
 docker compose up -d server
 ```

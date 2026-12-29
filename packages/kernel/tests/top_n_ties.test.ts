@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { after, test } from "node:test";
+import { afterAll, test } from "bun:test";
 import { DuckDBInstance } from "@duckdb/node-api";
 import { defineCatalog } from "../src/engine/catalog.ts";
 import { executeUnit } from "../src/engine/executor.ts";
@@ -10,7 +10,7 @@ import { VIEWERS } from "./fixture.ts";
 
 const GROUPS = 400;
 const instance = await DuckDBInstance.create(":memory:");
-after(() => instance.closeSync());
+afterAll(() => instance.closeSync());
 const conn = await instance.connect();
 try {
   // The same rows in opposite physical orders: every group ties at one person a month.

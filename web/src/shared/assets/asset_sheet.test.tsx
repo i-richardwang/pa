@@ -1,4 +1,6 @@
+// @vitest-environment happy-dom
 import { afterAll, afterEach, beforeAll, describe, expect, mock, test } from "bun:test";
+import * as rtl from "../../../tests/query_dom";
 import { resolve } from "node:path";
 import type { Definition } from "@pa/kernel/protocol";
 import type {
@@ -10,7 +12,6 @@ import type {
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useState } from "react";
 import { cityDiff, countOf, ratioOf } from "../../../tests/definitions";
-import { installHappyDom } from "../../../tests/happy_dom";
 import { metricLineage, traceLineage } from "./lineage_model";
 import type { AgentCopilot } from "#/shared/agent/copilot_context";
 import type { AssetPage, UnitsNavigation } from "./units_model";
@@ -145,8 +146,6 @@ describe("字典详情抽屉", () => {
   let record: CertificationSource;
   /** Every version of a metric that was opened, in order. */
   let inspected: [string, string | undefined][] = [];
-  let teardown: () => Promise<void>;
-  let rtl: typeof import("@testing-library/react/pure");
   let AssetSheet: typeof import("./AssetSheet").AssetSheet;
   let agent: typeof import("#/shared/agent/copilot_context");
   let copilot: AgentCopilot;
@@ -200,24 +199,20 @@ describe("字典详情抽屉", () => {
       ...originalSession,
       getSessionFn: async () => ({ principal: { role } }),
     }));
-    teardown = installHappyDom();
-    rtl = await import("@testing-library/react/pure");
     ({ AssetSheet } = await import("./AssetSheet"));
     agent = await import("#/shared/agent/copilot_context");
   });
 
   afterEach(() => {
-    rtl.cleanup();
     extra = {};
     inspected = [];
     left = [];
     role = "user";
   });
 
-  afterAll(async () => {
+  afterAll(() => {
     mock.module(exploreFnPath, () => original);
     mock.module(sessionFnPath, () => originalSession);
-    await teardown();
   });
 
   function Details({ root }: { root: AssetPage }) {

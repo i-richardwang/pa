@@ -3,7 +3,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, test } from "node:test";
+import { describe, test } from "bun:test";
 import { DuckDBInstance } from "@duckdb/node-api";
 import { defineCatalog, parsePolicy, stampPhysicalTypes } from "@pa/kernel";
 import {
@@ -872,7 +872,7 @@ test("directories without selectable retain active ancestors and tolerate an emp
 
 test("authoritative org directory preserves containers, filters archived & sensitive nodes, trims paths, resolves archived card labels, and supports lookup", async () => {
   const fx = await setupPublication(VALID_ORG_UNITS);
-  const db = await openSqlite(":memory:");
+  const db = openSqlite(":memory:");
   let service: KernelService | undefined;
   try {
     await migrateDatabase(db);
@@ -1091,7 +1091,7 @@ test("authoritative org directory preserves containers, filters archived & sensi
       ["D10", "D11"],
     );
   } finally {
-    service?.close();
+    await service?.close();
     db.close();
     await rm(fx.dir, { recursive: true, force: true });
   }
@@ -1344,7 +1344,7 @@ test("P0-1: sensitive or archived representative orgs are never re-exposed throu
     }),
   ];
   const fx = await setupPublication(rows);
-  const db = await openSqlite(":memory:");
+  const db = openSqlite(":memory:");
   let service: KernelService | undefined;
   try {
     await migrateDatabase(db);
@@ -1417,7 +1417,7 @@ test("P0-1: sensitive or archived representative orgs are never re-exposed throu
     assert.ok(!adminDir.organizations.includes("已归档事业部"));
     assert.doesNotMatch(JSON.stringify(adminDir), /已归档事业部/);
   } finally {
-    service?.close();
+    await service?.close();
     db.close();
     await rm(fx.dir, { recursive: true, force: true });
   }
@@ -1677,7 +1677,7 @@ test("P1-1: historical publication without org_units.parquet or catalog snapshot
   );
   await symlink(join("versions", "v1"), join(dataDir, "current"));
 
-  const db = await openSqlite(":memory:");
+  const db = openSqlite(":memory:");
   let service: KernelService | undefined;
   try {
     await migrateDatabase(db);
@@ -1791,7 +1791,7 @@ test("P1-1: historical publication without org_units.parquet or catalog snapshot
       checkDuck.closeSync();
     }
   } finally {
-    service?.close();
+    await service?.close();
     db.close();
     await rm(dir, { recursive: true, force: true });
   }
@@ -1799,7 +1799,7 @@ test("P1-1: historical publication without org_units.parquet or catalog snapshot
 
 test("P1-2 & P1-8: validateOrgSelection rejects represents_org in department_ids, user_service validates against full admin directory & packIds, and CLI rejects invalid publications", async () => {
   const fx = await setupPublication(VALID_ORG_UNITS);
-  const db = await openSqlite(":memory:");
+  const db = openSqlite(":memory:");
   let service: KernelService | undefined;
   try {
     await migrateDatabase(db);
@@ -1960,7 +1960,7 @@ test("P1-2 & P1-8: validateOrgSelection rejects represents_org in department_ids
       accounts.db.close();
     }
   } finally {
-    service?.close();
+    await service?.close();
     db.close();
     await rm(fx.dir, { recursive: true, force: true });
   }
@@ -2131,7 +2131,7 @@ test("P1-6: standalone policy tightening strict_slice_keys trims both org_hierar
     }),
   );
 
-  const db = await openSqlite(":memory:");
+  const db = openSqlite(":memory:");
   let service: KernelService | undefined;
   try {
     await migrateDatabase(db);
@@ -2156,7 +2156,7 @@ test("P1-6: standalone policy tightening strict_slice_keys trims both org_hierar
       assert.equal(run.payload.controls?.hierarchies, undefined);
     }
   } finally {
-    service?.close();
+    await service?.close();
     db.close();
     await rm(dir, { recursive: true, force: true });
   }
@@ -2164,7 +2164,7 @@ test("P1-6: standalone policy tightening strict_slice_keys trims both org_hierar
 
 test("P1-2 board viewport saveArtifact: rejects newly added represents_org or archived department_ids while preserving inherited legacy clauses", async () => {
   const fx = await setupPublication(VALID_ORG_UNITS);
-  const db = await openSqlite(":memory:");
+  const db = openSqlite(":memory:");
   let service: KernelService | undefined;
   try {
     await migrateDatabase(db);
@@ -2278,7 +2278,7 @@ test("P1-2 board viewport saveArtifact: rejects newly added represents_org or ar
     });
     assert.deepEqual(resavedLegacy.view_spec.org_scope, legacySpec.org_scope);
   } finally {
-    service?.close();
+    await service?.close();
     db.close();
     await rm(fx.dir, { recursive: true, force: true });
   }
@@ -2402,7 +2402,7 @@ test("P1-8 atomic governance snapshot: publication switch changing sources and o
   );
   await symlink(join("versions", "v1"), join(dataDir, "current"));
 
-  const db = await openSqlite(":memory:");
+  const db = openSqlite(":memory:");
   let service: KernelService | undefined;
   let accounts: Awaited<ReturnType<typeof openAuth>> | undefined;
   try {
@@ -2469,7 +2469,7 @@ test("P1-8 atomic governance snapshot: publication switch changing sources and o
     assert.deepEqual(v2Analyst.packIds, [v2Pack.id]);
   } finally {
     accounts?.db.close();
-    service?.close();
+    await service?.close();
     db.close();
     await rm(dir, { recursive: true, force: true });
   }

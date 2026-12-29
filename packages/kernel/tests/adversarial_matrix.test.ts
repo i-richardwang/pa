@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
-import { after, describe, test } from "node:test";
+import { afterAll, describe, test } from "bun:test";
 import { defineCatalog, parseManifest } from "../src/engine/catalog.ts";
 import { executeUnit } from "../src/engine/executor.ts";
 import { parseExpr } from "../src/engine/expr_parser.ts";
@@ -13,7 +13,7 @@ import type { AnalysisViewer } from "../src/engine/types.ts";
 import { buildFixture, clock, pq, unit, VIEWERS } from "./fixture.ts";
 
 const fx = await buildFixture();
-after(() => fx.cleanup());
+afterAll(() => fx.cleanup());
 
 // Governed sources with k > 0: D10 has 5 people but one P6 and one rated person, D11 has 2 people,
 // D20 has 4. The k=10 training source holds 15 trainees in D10 and 3 in D20.

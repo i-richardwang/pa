@@ -1,9 +1,10 @@
+// @vitest-environment happy-dom
 import { afterAll, afterEach, beforeAll, describe, expect, mock, spyOn, test } from "bun:test";
+import * as rtl from "../../../tests/query_dom";
 import { resolve } from "node:path";
 import type { AccessPack, AdminUser, PrincipalView } from "@pa/server/console-protocol";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useState } from "react";
-import { installHappyDom } from "../../../tests/happy_dom";
 
 const ADMIN_PRINCIPAL: PrincipalView = {
   userId: "u_admin",
@@ -37,8 +38,6 @@ const PACK_CREATED_BY_B: AccessPack = {
 describe("成员开通与授权", () => {
   const adminFnPath = resolve(import.meta.dir, "../../functions/admin.ts");
   let originalAdminExports: Record<string, unknown>;
-  let teardown: () => Promise<void>;
-  let rtl: typeof import("@testing-library/react/pure");
   let EditAuthorizationSheet: typeof import("./UserEditorDialog").EditAuthorizationSheet;
   let CreateUserDialog: typeof import("./UserEditorDialog").CreateUserDialog;
   let RevokeCredentialsDialog: typeof import("./UserActionDialogs").RevokeCredentialsDialog;
@@ -67,20 +66,16 @@ describe("成员开通与授权", () => {
       },
     }));
 
-    teardown = installHappyDom();
-    rtl = await import("@testing-library/react/pure");
     ({ CreateUserDialog, EditAuthorizationSheet } = await import("./UserEditorDialog"));
     ({ RevokeCredentialsDialog } = await import("./UserActionDialogs"));
   });
 
   afterEach(() => {
-    rtl.cleanup();
     submittedPayloads = [];
   });
 
-  afterAll(async () => {
+  afterAll(() => {
     mock.module(adminFnPath, () => originalAdminExports);
-    await teardown();
   });
 
   function renderQuery(node: React.ReactElement) {

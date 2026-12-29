@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { test } from "node:test";
+import { test } from "bun:test";
 import { CHART_DARK_COLORS } from "../src/chart_config.ts";
 import { seriesColorAt } from "../src/compiler/crystal_chart.ts";
 

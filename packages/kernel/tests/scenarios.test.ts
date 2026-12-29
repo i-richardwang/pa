@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { after, describe, test } from "node:test";
+import { afterAll, describe, test } from "bun:test";
 import { derivedDiff } from "../src/engine/diff.ts";
 import { UnitRegistry } from "../src/engine/lifecycle.ts";
 import { executeUnit, type ExecutionResult } from "../src/engine/executor.ts";
@@ -27,7 +27,7 @@ import {
 } from "./fixture.ts";
 
 const fx = await buildFixture();
-after(() => fx.cleanup());
+afterAll(() => fx.cleanup());
 const P = {
   snap: pq(fx.paths.staff_snapshot),
   term: pq(fx.paths.terminations),

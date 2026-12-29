@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { after, test } from "node:test";
+import { afterAll, test } from "bun:test";
 import { DuckDBInstance } from "@duckdb/node-api";
 import { defineCatalog } from "../src/engine/catalog.ts";
 import { compileGraph } from "../src/engine/compiler.ts";
@@ -14,7 +14,7 @@ import { VIEWERS } from "./fixture.ts";
 
 const ROWS = 240;
 const instance = await DuckDBInstance.create(":memory:");
-after(() => instance.closeSync());
+afterAll(() => instance.closeSync());
 const conn = await instance.connect();
 try {
   // The same rows in opposite physical orders: forty rows of a group share each day.

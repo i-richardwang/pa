@@ -31,7 +31,7 @@ import {
   Spinner,
 } from "#/ui/index";
 import { HistoryIcon, ChevronLeftIcon, PlusIcon } from "lucide-react";
-import { MetricPicker, CATALOG_START } from "./MetricPicker";
+import { MetricPicker, CATALOG_START, type PickerStatus } from "./MetricPicker";
 import {
   certifiable,
   extractableMetric,
@@ -99,7 +99,7 @@ export function ExplorePage({
   const session = useQuery(sessionQueryOptions);
   const isAdmin = session.data?.principal?.role === "admin";
   const [cardDialog, setCardDialog] = useState<CardDialog | null>(null);
-  const [catalogOpen, setCatalogOpen] = useState(false);
+  const [picker, setPicker] = useState<PickerStatus>("closed");
   const [catalog, setCatalog] = useState(CATALOG_START);
   const cards = useExploreCards({ search, onSearchChange });
   const tab = search.tab === "saved" ? "saved" : "official";
@@ -141,9 +141,14 @@ export function ExplorePage({
   }, [lineage]);
   useEffect(() => {
     // Row activations remove their own focus target. Never interrupt a dialog or the assistant.
-    if (inspecting && lineage !== undefined && document.activeElement === document.body)
+    if (
+      picker === "closed" &&
+      inspecting &&
+      lineage !== undefined &&
+      document.activeElement === document.body
+    )
       result.current?.focus({ preventScroll: true });
-  }, [inspecting, lineage]);
+  }, [inspecting, lineage, picker]);
   const extractable = card ? extractableMetric(card) : undefined;
   const publishable = isAdmin && card && certifiable(card) ? cardCalls(card)[0] : undefined;
   const source = useMemo(() => (lineage === undefined ? undefined : Symbol()), [lineage]);
@@ -264,7 +269,7 @@ export function ExplorePage({
               icon={<PlusIcon />}
               aria-label="选择指标分析"
               title="选择指标分析"
-              onClick={() => setCatalogOpen(true)}
+              onClick={() => setPicker("open")}
             >
               选择指标分析
             </HeaderTextAction>
@@ -383,8 +388,8 @@ export function ExplorePage({
         <ViewsTab navigation={navigation} list={official} />
       )}
       <MetricPicker
-        open={catalogOpen}
-        onOpenChange={setCatalogOpen}
+        status={picker}
+        onStatus={setPicker}
         onOpen={cards.start}
         state={catalog}
         onState={setCatalog}

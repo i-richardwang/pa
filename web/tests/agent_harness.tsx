@@ -20,7 +20,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ComponentProps, ReactNode } from "react";
 import type { AgentTurnRequest } from "../src/lib/agent_stream";
 import { UNTOLD } from "./definitions";
-import { installHappyDom } from "./happy_dom";
+import * as rtl from "./query_dom";
 
 export const headcountRecipe: CanonicalHybridUnit = {
   id: "headcount",
@@ -290,12 +290,6 @@ export async function agentHarness() {
     );
   for (const path of served) mock.module(path, () => answering(path));
 
-  const uninstall = installHappyDom();
-  // Every popup measures itself; happy-dom lays nothing out, so nothing scrolls either.
-  Object.assign(Element.prototype, { scrollIntoView: () => {}, getAnimations: () => [] });
-  Object.assign(globalThis, { CSS: { escape: (text: string) => text } });
-  const rtl = await import("@testing-library/react/pure");
-
   mock.module(stream, () => ({
     ...originals.get(stream),
     startAgentTurn: async (input: AgentTurnRequest) => {
@@ -384,9 +378,8 @@ export async function agentHarness() {
         followed: [],
       });
     },
-    close: async () => {
+    close: () => {
       for (const [path, exports] of originals) mock.module(path, () => exports);
-      await uninstall();
     },
   };
 }

@@ -1,10 +1,9 @@
-import { afterEach, expect, test } from "bun:test";
+// @vitest-environment happy-dom
+import { expect, test } from "bun:test";
 import { contextualTitle, type CrystalBoxPayload, resultContext } from "@pa/kernel/protocol";
 import { CrystalBoxCard } from "../src/components/CrystalBoxCard.tsx";
 import { asTable, pointCard, trend } from "./_card.ts";
-import { cleanup, render } from "./_dom.ts";
-
-afterEach(cleanup);
+import { render } from "./_dom.ts";
 
 const filter = { column: "employment_type", op: "eq", value: "正式员工" } as const;
 const scoped: CrystalBoxPayload = {

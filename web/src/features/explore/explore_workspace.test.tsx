@@ -1,3 +1,4 @@
+// @vitest-environment happy-dom
 import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
 import { StrictMode, useState } from "react";
 import { agentHarness, cardOf } from "../../../tests/agent_harness";
@@ -288,7 +289,9 @@ test("目录在侧边打开：勾选在收起后保留，组合查看后目录�
     { id: "headcount", title: "在职人数", domain: "人员规模" },
     { id: "leave_rate", title: "离职率", domain: "人员流动" },
   ];
-  harness.server.answers.queryCardFn = () => ({ payload: cardOf("run_both"), pins: null });
+  const card = cardOf("run_both");
+  card.view_spec.metrics.push({ unit_id: "leave_rate", version: "1" });
+  harness.server.answers.runQueryFn = () => card;
   const { press, view, click } = await openExplore({});
   await press("选择指标分析");
   await click(view.getByRole("checkbox", { name: "勾选组合指标 在职人数" }));
@@ -297,8 +300,90 @@ test("目录在侧边打开：勾选在收起后保留，组合查看后目录�
   await click(view.getByRole("checkbox", { name: "勾选组合指标 离职率" }));
   await press("组合查看（2 项）");
   expect(address).toEqual({ metrics: "headcount,leave_rate" });
+  expect(harness.called("runQueryFn")).toEqual([
+    { metrics: [{ unit_id: "headcount" }, { unit_id: "leave_rate" }] },
+  ]);
   expect(view.queryByRole("region", { name: "指标目录" })).toBeNull();
-  expect(view.getByRole("region", { name: "探索结果" })).toBeTruthy();
+  const result = view.getByRole("region", { name: "探索结果" });
+  expect(
+    harness.rtl.within(result).getByRole("heading", { level: 2, name: "卡片 run_both" }),
+  ).toBeTruthy();
+  expect(document.activeElement).toBe(result);
+});
+
+async function selectBeforeNavigation() {
+  harness.server.answers.listCertifiedUnitsFn = () => [
+    { id: "headcount", title: "在职人数", domain: "人员规模" },
+  ];
+  harness.server.answers.runQueryFn = () => cardOf("run_selected");
+  // Hold the route change so the trigger is still on screen when the drawer closes.
+  let next: ExploreSearch = {};
+  const explore = (search: ExploreSearch) => (
+    <modules.ShellChrome>
+      <modules.ExplorePage
+        search={search}
+        onSearchChange={(update) => {
+          next = update;
+        }}
+        onNavigate={() => {}}
+      />
+    </modules.ShellChrome>
+  );
+  const page = await harness.mount(explore({}));
+  const trigger = page.view.getByRole("button", { name: "选择指标分析" });
+  trigger.focus();
+  await page.click(trigger);
+  const popup = page.view.getByRole("dialog", { name: "选择指标分析" });
+  const started = Promise.withResolvers<void>();
+  const exit = Promise.withResolvers<void>();
+  Object.defineProperty(popup, "getAnimations", {
+    value() {
+      started.resolve();
+      return [{ finished: exit.promise }];
+    },
+  });
+  await page.press("在职人数");
+  await started.promise;
+  expect(next).toEqual({ unit: "headcount" });
+  expect(popup.isConnected).toBe(true);
+  expect(popup.hasAttribute("data-ending-style")).toBe(true);
+  return {
+    view: page.view,
+    trigger,
+    popup,
+    navigate: () => page.show(explore(next)),
+    reopen: () => page.click(trigger),
+    finish: () => harness.rtl.act(async () => exit.resolve()),
+  };
+}
+
+test("选中指标后退出动画完成，焦点交给新卡片", async () => {
+  const { view, popup, trigger, finish, navigate } = await selectBeforeNavigation();
+  await finish();
+  expect(popup.isConnected).toBe(false);
+  expect(trigger.isConnected).toBe(true);
+  expect(document.activeElement).not.toBe(trigger);
+  await navigate();
+  const result = view.getByRole("region", { name: "探索结果" });
+  expect(
+    harness.rtl.within(result).getByRole("heading", { name: "卡片 run_selected" }),
+  ).toBeTruthy();
+  expect(document.activeElement).toBe(result);
+});
+
+test("选中指标后在退出动画结束前重开目录，Escape 将焦点还给本次触发按钮", async () => {
+  const { view, popup, trigger, finish, reopen } = await selectBeforeNavigation();
+  trigger.focus();
+  await reopen();
+  await finish();
+  expect(view.getByRole("dialog", { name: "选择指标分析" })).toBe(popup);
+  const input = view.getByRole("searchbox", { name: "搜索指标" });
+  input.focus();
+  await harness.rtl.act(async () => {
+    harness.rtl.fireEvent.keyDown(input, { key: "Escape" });
+  });
+  await harness.rtl.waitFor(() => expect(popup.isConnected).toBe(false));
+  expect(document.activeElement).toBe(trigger);
 });
 
 test("探索首页按行打开视图，定义通过菜单阅读", async () => {

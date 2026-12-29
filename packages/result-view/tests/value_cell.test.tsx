@@ -1,3 +1,4 @@
+// @vitest-environment happy-dom
 import { expect, test } from "bun:test";
 import { renderHtml } from "./_dom.ts";
 import { formatMeasureValue, type OutputColumn, sharedDecimals } from "@pa/kernel/protocol";

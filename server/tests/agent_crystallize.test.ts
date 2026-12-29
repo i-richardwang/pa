@@ -1,5 +1,5 @@
 import { strict as assert } from "node:assert";
-import { test } from "node:test";
+import { test } from "bun:test";
 import { AgentRequestError, type KernelAgentService } from "../src/agent/index.ts";
 import type { AgentTurnView, BoardView } from "../src/protocol/index.ts";
 import type { SqliteDatabase } from "../src/storage/sqlite.ts";

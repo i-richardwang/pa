@@ -86,6 +86,7 @@ export function agentFor(
 ) {
   const boards = new KernelBoardService({ db, kernel: service });
   return new KernelAgentService({
+    lifecycle: service.lifecycle,
     surface: createKernelToolSurface({ kernel: service }),
     provider,
     db,

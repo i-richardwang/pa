@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test } from "bun:test";
 import { encodeCsv, escapeCsvFormula } from "../src/protocol/csv.ts";
 
 test("CSV quotes multiline cells and neutralizes formulas without changing negative numbers", () => {

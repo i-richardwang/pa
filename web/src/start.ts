@@ -23,7 +23,7 @@ const requireSession = createMiddleware().server(
     const runtime = await getSharedRuntime();
     if (runtime.auth) {
       try {
-        await browserSession(runtime.identity, request.headers);
+        await runtime.lifecycle.run(() => browserSession(runtime.identity, request.headers));
       } catch (error) {
         if (!(error instanceof UnauthorizedError)) throw error;
         if (request.method !== "GET" && request.method !== "HEAD")
@@ -44,10 +44,15 @@ const requireSession = createMiddleware().server(
   },
 );
 
+const runServerFunction = createMiddleware({ type: "function" }).server(async ({ next }) => {
+  const runtime = await getSharedRuntime();
+  return runtime.lifecycle.run(() => next());
+});
+
 export const startInstance = createStart(() => {
   configureProtocolLocale();
   return {
     requestMiddleware: [requireSameOriginServerFunction, requireSession],
-    functionMiddleware: [mapBusinessErrors],
+    functionMiddleware: [mapBusinessErrors, runServerFunction],
   };
 });

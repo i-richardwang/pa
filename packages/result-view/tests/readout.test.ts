@@ -1,6 +1,6 @@
 import { formatMeasureValue, formatMeasureDelta } from "@pa/kernel/protocol";
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test } from "bun:test";
 import { listedSeries, readoutModel } from "../src/compiler/readout.ts";
 import type { ChartModel, ChartSeries } from "../src/components/ViewModels.ts";
 import { labelled } from "./_model.ts";

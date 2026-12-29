@@ -1,15 +1,15 @@
 **
 !package.json
 !bun.lock
-!tsconfig*.json
+!tsconfig.json
 !packages
 !packages/**
 !web
 !web/**
 !server
 !server/package.json
-!server/tsconfig.json
 !server/src
 !server/src/**
+**/.env*
 **/dist
 **/node_modules

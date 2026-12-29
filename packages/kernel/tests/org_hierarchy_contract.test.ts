@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test } from "bun:test";
 import { defineCatalog, type Catalog } from "../src/engine/catalog.ts";
 import { analysisControls } from "../src/engine/controls.ts";
 import { logicDigest, unitIdentity } from "../src/engine/digest.ts";

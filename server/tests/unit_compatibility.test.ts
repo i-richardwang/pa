@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { test } from "node:test";
+import { test } from "bun:test";
 import {
   bindLegacyUnit,
   parseLegacyUnits,
@@ -13,11 +13,10 @@ import {
 import { formatMeasureValue } from "@pa/kernel/protocol";
 import { compilePackageUnit, readDocument } from "../src/kernel/catalog_loader.ts";
 import type { KernelService } from "../src/kernel/service.ts";
-import { DEMO_KERNEL_DIR, HAS_DEMO_DATA, withDemoService } from "./demo_fixture.ts";
+import { DEMO_KERNEL_DIR, demoTest } from "./demo_fixture.ts";
 import { CATALOG, HEADCOUNT_UNIT, PRINCIPALS, VINTAGE_2, withKernel } from "./kernel_fixture.ts";
 
 const { admin } = PRINCIPALS;
-const demo = { skip: !HAS_DEMO_DATA };
 const query = async (service: KernelService, input: object) => {
   const result = await service.queries.runAlgebraicQuery(admin, { clock: "2026-11", ...input });
   assert.ok(result.ok, result.ok ? "" : JSON.stringify(result.diagnostics));
@@ -50,97 +49,93 @@ test("已发布的单位登记保留原始逻辑摘要，新定义不能继承�
   assert.throws(() => compileHybridUnit(bound), /legacy_unit/);
 });
 
-test("部门平均人数换用聚合比值、普通除法或安全除法，数值和单位一致", demo, () =>
-  withDemoService(async ({ service }) => {
-    const numerator = { op: "count_distinct", column: "employee_id", title: "在职人数" };
-    const denominator = { op: "count_distinct", column: "department_name", title: "部门数" };
-    const scan = { id: "people", op: "scan", source: "employee_snapshot", time: "at(clock)" };
-    const aggregate = { id: "counts", op: "aggregate", from: "people", by: [] };
-    for (const formula of [undefined, "n / d", "safe_div(n, d)"]) {
-      const steps = formula
-        ? [
-            scan,
-            { ...aggregate, measures: { n: numerator, d: denominator } },
-            {
-              id: "average",
-              op: "derive",
-              from: "counts",
-              cols: { value: { expr: formula, title: "部门平均人数" } },
+demoTest("部门平均人数换用聚合比值、普通除法或安全除法，数值和单位一致", async ({ service }) => {
+  const numerator = { op: "count_distinct", column: "employee_id", title: "在职人数" };
+  const denominator = { op: "count_distinct", column: "department_name", title: "部门数" };
+  const scan = { id: "people", op: "scan", source: "employee_snapshot", time: "at(clock)" };
+  const aggregate = { id: "counts", op: "aggregate", from: "people", by: [] };
+  for (const formula of [undefined, "n / d", "safe_div(n, d)"]) {
+    const steps = formula
+      ? [
+          scan,
+          { ...aggregate, measures: { n: numerator, d: denominator } },
+          {
+            id: "average",
+            op: "derive",
+            from: "counts",
+            cols: { value: { expr: formula, title: "部门平均人数" } },
+          },
+          { id: "result", op: "select", from: "average", cols: ["value"] },
+        ]
+      : [
+          scan,
+          {
+            ...aggregate,
+            measures: {
+              value: { op: "safe_ratio", title: "部门平均人数", numerator, denominator },
             },
-            { id: "result", op: "select", from: "average", cols: ["value"] },
-          ]
-        : [
-            scan,
-            {
-              ...aggregate,
-              measures: {
-                value: { op: "safe_ratio", title: "部门平均人数", numerator, denominator },
-              },
-            },
-          ];
-      const draft = await query(service, {
-        metrics: [{ inline: { title: "部门平均人数", steps } }],
-      });
-      const column = draft.columns[0]!;
-      assert.equal(column.value_unit, "number");
-      assert.equal(formatMeasureValue(draft.rows[0]!.value!.value, column), "187.17");
-    }
-  }),
-);
+          },
+        ];
+    const draft = await query(service, {
+      metrics: [{ inline: { title: "部门平均人数", steps } }],
+    });
+    const column = draft.columns[0]!;
+    assert.equal(column.value_unit, "number");
+    assert.equal(formatMeasureValue(draft.rows[0]!.value!.value, column), "187.17");
+  }
+});
 
-test("旧卡片与锁定视图、同口径新查询及变化归因使用相同单位", demo, () =>
-  withDemoService(async ({ service, db }) => {
-    const request = { metrics: ["ytd_total_turnover_rate"], group_by: [] };
-    const prior = await query(service, { ...request, clock: "2026-10" });
-    const saved = await service.views.saveArtifact(admin, {
-      run_id: prior.run_id,
-      logic_mode: "pinned",
-      clock_mode: "fixed",
-    });
-    const read = () =>
-      (
-        db.prepare("SELECT values_json FROM kernel_run WHERE id=?").get(prior.run_id) as {
-          values_json: string;
-        }
-      ).values_json;
-    const legacy = JSON.stringify(JSON.parse(read()), (key, value) =>
-      key === "value_unit" ? undefined : value,
-    );
-    db.prepare("UPDATE kernel_run SET values_json=? WHERE id=?").run(legacy, prior.run_id);
-    const opened = await service.cards.getCrystalPayload(admin, prior.run_id);
-    const replay = await service.queries.runArtifactCard(admin, { artifact_id: saved.id });
-    assert.ok(replay.ok, JSON.stringify(replay));
-    const next = await query(service, { ...request, compare_to: prior.run_id });
-    for (const card of [opened, replay.payload, next]) {
-      const column = card.columns.find((c) => c.role === "measure")!;
-      assert.equal(column.value_unit, "percent");
-      assert.match(formatMeasureValue(card.rows[0]![column.key]!.value, column), /%$/);
-    }
-    assert.deepEqual(replay.payload.rows, prior.rows);
-    assert.equal(next.comparison!.comparable, true);
-    assert.equal(next.comparison!.deltas[0]!.value_unit, "percent");
-    const explanation = await service.attributions.explain(admin, {
-      run_id: next.run_id,
-      dimensions: ["department_name"],
-    });
-    assert.equal(explanation.measure.value_unit, "percent");
-    assert.equal(explanation.mode, "change");
-    const row = db
-      .prepare("SELECT attribution_json FROM kernel_attribution WHERE id=?")
-      .get(explanation.run_id) as { attribution_json: string };
-    const oldFindings = JSON.stringify(JSON.parse(row.attribution_json), (key, value) =>
-      key === "value_unit" ? undefined : value,
-    );
-    db.prepare("UPDATE kernel_attribution SET attribution_json=? WHERE id=?").run(
-      oldFindings,
-      explanation.run_id,
-    );
-    const reopened = await service.cards.openAttribution(admin, explanation.run_id);
-    assert.deepEqual(reopened.measure, explanation.measure);
-    assert.deepEqual(reopened.measures, explanation.measures);
-    assert.equal(read(), legacy);
-  }),
-);
+demoTest("旧卡片与锁定视图、同口径新查询及变化归因使用相同单位", async ({ service, db }) => {
+  const request = { metrics: ["ytd_total_turnover_rate"], group_by: [] };
+  const prior = await query(service, { ...request, clock: "2026-10" });
+  const saved = await service.views.saveArtifact(admin, {
+    run_id: prior.run_id,
+    logic_mode: "pinned",
+    clock_mode: "fixed",
+  });
+  const read = () =>
+    (
+      db.prepare("SELECT values_json FROM kernel_run WHERE id=?").get(prior.run_id) as {
+        values_json: string;
+      }
+    ).values_json;
+  const legacy = JSON.stringify(JSON.parse(read()), (key, value) =>
+    key === "value_unit" ? undefined : value,
+  );
+  db.prepare("UPDATE kernel_run SET values_json=? WHERE id=?").run(legacy, prior.run_id);
+  const opened = await service.cards.getCrystalPayload(admin, prior.run_id);
+  const replay = await service.queries.runArtifactCard(admin, { artifact_id: saved.id });
+  assert.ok(replay.ok, JSON.stringify(replay));
+  const next = await query(service, { ...request, compare_to: prior.run_id });
+  for (const card of [opened, replay.payload, next]) {
+    const column = card.columns.find((c) => c.role === "measure")!;
+    assert.equal(column.value_unit, "percent");
+    assert.match(formatMeasureValue(card.rows[0]![column.key]!.value, column), /%$/);
+  }
+  assert.deepEqual(replay.payload.rows, prior.rows);
+  assert.equal(next.comparison!.comparable, true);
+  assert.equal(next.comparison!.deltas[0]!.value_unit, "percent");
+  const explanation = await service.attributions.explain(admin, {
+    run_id: next.run_id,
+    dimensions: ["department_name"],
+  });
+  assert.equal(explanation.measure.value_unit, "percent");
+  assert.equal(explanation.mode, "change");
+  const row = db
+    .prepare("SELECT attribution_json FROM kernel_attribution WHERE id=?")
+    .get(explanation.run_id) as { attribution_json: string };
+  const oldFindings = JSON.stringify(JSON.parse(row.attribution_json), (key, value) =>
+    key === "value_unit" ? undefined : value,
+  );
+  db.prepare("UPDATE kernel_attribution SET attribution_json=? WHERE id=?").run(
+    oldFindings,
+    explanation.run_id,
+  );
+  const reopened = await service.cards.openAttribution(admin, explanation.run_id);
+  assert.deepEqual(reopened.measure, explanation.measure);
+  assert.deepEqual(reopened.measures, explanation.measures);
+  assert.equal(read(), legacy);
+});
 
 test("字段单位传给求和，允许更改显示倍率并拒绝改写基本单位", () =>
   withKernel(async ({ service, publish }) => {

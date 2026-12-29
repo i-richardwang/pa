@@ -1,4 +1,5 @@
-import { afterEach, expect, spyOn, test } from "bun:test";
+// @vitest-environment happy-dom
+import { expect, spyOn, test } from "bun:test";
 import { StrictMode } from "react";
 import { act, cleanup, fireEvent, render } from "./_dom.ts";
 import {
@@ -39,10 +40,6 @@ import {
   trend,
   type,
 } from "./_card.ts";
-
-afterEach(() => {
-  cleanup();
-});
 
 const withView = (
   payload: CrystalBoxPayload,

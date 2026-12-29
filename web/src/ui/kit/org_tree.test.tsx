@@ -1,144 +1,10 @@
-import { afterAll, afterEach, beforeAll, describe, expect, mock, test } from "bun:test";
-import { dirname } from "node:path";
+// @vitest-environment happy-dom
+import { describe, expect, test } from "bun:test";
+import * as rtl from "@testing-library/react";
 import type { OrgSelection } from "@pa/kernel/protocol";
 import { ORG_HISTORY_ATTRIBUTION_NOTE } from "@pa/result-view";
-import { Window } from "happy-dom";
 import * as React from "react";
-import type { OrgDepartment, OrgDirectory } from "./org_tree.tsx";
-
-const DOM_GLOBALS = [
-  "window",
-  "self",
-  "document",
-  "navigator",
-  "HTMLElement",
-  "SVGElement",
-  "Element",
-  "Node",
-  "Text",
-  "Comment",
-  "DocumentFragment",
-  "Document",
-  "HTMLInputElement",
-  "HTMLButtonElement",
-  "HTMLDivElement",
-  "HTMLSpanElement",
-  "Event",
-  "CustomEvent",
-  "MouseEvent",
-  "KeyboardEvent",
-  "FocusEvent",
-  "PointerEvent",
-  "InputEvent",
-  "MutationObserver",
-  "ResizeObserver",
-  "getComputedStyle",
-  "requestAnimationFrame",
-  "cancelAnimationFrame",
-  "NodeFilter",
-  "Range",
-] as const;
-
-function installHappyDom(): {
-  resetBody: () => void;
-  teardown: () => Promise<void>;
-} {
-  const win = new Window({ url: "http://localhost:8788/" });
-  const saved = new Map<string, PropertyDescriptor | undefined>();
-  const globalRecord = globalThis as Record<string, unknown>;
-
-  saved.set(
-    "IS_REACT_ACT_ENVIRONMENT",
-    Object.getOwnPropertyDescriptor(globalThis, "IS_REACT_ACT_ENVIRONMENT"),
-  );
-  Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", {
-    configurable: true,
-    writable: true,
-    value: true,
-  });
-
-  for (const key of DOM_GLOBALS) {
-    saved.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
-    const value =
-      key === "window" || key === "self" ? win : (win as unknown as Record<string, unknown>)[key];
-    if (value !== undefined) {
-      const bound =
-        typeof value === "function" &&
-        (key === "getComputedStyle" ||
-          key === "requestAnimationFrame" ||
-          key === "cancelAnimationFrame")
-          ? value.bind(win)
-          : value;
-      Object.defineProperty(globalThis, key, {
-        configurable: true,
-        writable: true,
-        value: bound,
-      });
-    }
-  }
-
-  if (typeof globalRecord.PointerEvent === "undefined") {
-    Object.defineProperty(globalThis, "PointerEvent", {
-      configurable: true,
-      writable: true,
-      value: win.MouseEvent,
-    });
-  }
-  if (typeof globalRecord.ResizeObserver === "undefined") {
-    Object.defineProperty(globalThis, "ResizeObserver", {
-      configurable: true,
-      writable: true,
-      value: class {
-        observe() {}
-        unobserve() {}
-        disconnect() {}
-      },
-    });
-  }
-
-  const pendingRafs = new Set<ReturnType<typeof setTimeout>>();
-  Object.defineProperty(globalThis, "requestAnimationFrame", {
-    configurable: true,
-    writable: true,
-    value: (cb: FrameRequestCallback) => {
-      const id = setTimeout(() => {
-        pendingRafs.delete(id);
-        cb(Date.now());
-      }, 0);
-      pendingRafs.add(id);
-      return id as unknown as number;
-    },
-  });
-  Object.defineProperty(globalThis, "cancelAnimationFrame", {
-    configurable: true,
-    writable: true,
-    value: (id: number) => {
-      const handle = id as unknown as ReturnType<typeof setTimeout>;
-      clearTimeout(handle);
-      pendingRafs.delete(handle);
-    },
-  });
-
-  return {
-    resetBody: () => {
-      for (const id of pendingRafs) clearTimeout(id);
-      pendingRafs.clear();
-      win.document.body.innerHTML = "";
-    },
-    teardown: async () => {
-      for (const id of pendingRafs) clearTimeout(id);
-      pendingRafs.clear();
-      await win.happyDOM.close();
-      for (const [key, desc] of saved) {
-        if (desc) {
-          Object.defineProperty(globalThis, key, desc);
-        } else {
-          delete globalRecord[key];
-        }
-      }
-    },
-  };
-}
+import { OrgTree, type OrgDepartment, type OrgDirectory } from "./org_tree.tsx";
 
 function buildNineLevelDirectory(): OrgDirectory {
   const departments: OrgDepartment[] = [];
@@ -169,37 +35,7 @@ function buildNineLevelDirectory(): OrgDirectory {
 }
 
 describe("OrgTree 9 层部门树", () => {
-  let dom: ReturnType<typeof installHappyDom>;
-  let rtl: typeof import("@testing-library/react/pure");
-  let mod: typeof import("./org_tree.tsx");
-
-  beforeAll(async () => {
-    const baseUiDir = dirname(Bun.resolveSync("@base-ui/react/package.json", import.meta.dir));
-    const isoEffectPath = Bun.resolveSync("@base-ui/utils/useIsoLayoutEffect", baseUiDir);
-    const runLayoutEffect = React.useLayoutEffect;
-    mock.module(isoEffectPath, () => ({
-      useIsoLayoutEffect(effect: React.EffectCallback, deps?: React.DependencyList) {
-        if (typeof document !== "undefined") {
-          runLayoutEffect(effect, deps);
-        }
-      },
-    }));
-    dom = installHappyDom();
-    rtl = await import("@testing-library/react/pure");
-    mod = await import("./org_tree.tsx");
-  });
-
-  afterEach(() => {
-    rtl.cleanup();
-    dom.resetBody();
-  });
-
-  afterAll(async () => {
-    await dom.teardown();
-  });
-
   test("支持逐层展开至第 9 层并按层级缩进，收起后隐藏子级", async () => {
-    const { OrgTree } = mod;
     const directory = buildNineLevelDirectory();
     const { container } = rtl.render(
       <OrgTree
@@ -229,7 +65,6 @@ describe("OrgTree 9 层部门树", () => {
   });
 
   test("搜索第 9 层部门自动展开完整祖先链，并同步过滤组织列表", async () => {
-    const { OrgTree } = mod;
     const directory = buildNineLevelDirectory();
     const { container } = rtl.render(
       <OrgTree
@@ -261,7 +96,6 @@ describe("OrgTree 9 层部门树", () => {
   });
 
   test("兼容回退模式：选择组织与部门、父级选中后下级联动禁用、无已含于上级徽章、支持移除与清除", async () => {
-    const { OrgTree } = mod;
     const directory = buildNineLevelDirectory();
 
     function Controlled(): React.ReactElement {
@@ -309,7 +143,6 @@ describe("OrgTree 9 层部门树", () => {
   });
 
   test("统一单树模式：represents_org 映射组织、展示层级标签、防呆禁用子孙并保留历史显式子勾选", async () => {
-    const { OrgTree } = mod;
     const unifiedDirectory: OrgDirectory = {
       organizations: ["产品与技术事业部", "企业职能中心"],
       departments: [
@@ -433,7 +266,6 @@ describe("OrgTree 9 层部门树", () => {
 
     await rtl.act(() => Promise.resolve());
     rtl.cleanup();
-    dom.resetBody();
 
     // Legacy explicit child selection under selected parent is preserved and remains removable.
     const legacy = rtl.render(
@@ -459,7 +291,6 @@ describe("OrgTree 9 层部门树", () => {
     });
 
     rtl.cleanup();
-    dom.resetBody();
 
     // Standalone off-tree org renders under 其他组织 and activates split layout.
     const withStandalone = rtl.render(
@@ -484,7 +315,6 @@ describe("OrgTree 9 层部门树", () => {
   });
 
   test("加载态、空目录与搜索截断分页正常工作", async () => {
-    const { OrgTree } = mod;
     const { container, rerender } = rtl.render(
       <OrgTree isLoading onChange={() => {}} value={{ organizations: [], department_ids: [] }} />,
     );
@@ -530,7 +360,6 @@ describe("OrgTree 9 层部门树", () => {
   });
 
   test("遗留 represents_org 部门项状态自洽且可显式移除，归档范围清晰标注可移除", async () => {
-    const { OrgTree } = mod;
     const unifiedDirectory: OrgDirectory = {
       organizations: ["产品与技术事业部"],
       departments: [
@@ -619,7 +448,6 @@ describe("OrgTree 9 层部门树", () => {
   });
 
   test("5000 节点宽树搜索、深层祖先不致空结果且支持搜索翻页加载", async () => {
-    const { OrgTree } = mod;
     const nineLevel = buildNineLevelDirectory();
     // Deep 9-level tree with pageSize=2: ancestors must NOT exhaust match quota or cause empty results.
     const deepRender = rtl.render(
@@ -640,7 +468,6 @@ describe("OrgTree 9 层部门树", () => {
     expect(deepTree.queryByText(/未找到匹配/)).toBeNull();
     expect(deepTree.queryByText(/显示更多/)).toBeNull();
     rtl.cleanup();
-    dom.resetBody();
 
     // 5000-node wide directory search & pagination.
     const departments: OrgDepartment[] = [];

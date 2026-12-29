@@ -1,8 +1,9 @@
-import { afterAll, afterEach, beforeAll, describe, expect, mock, test } from "bun:test";
+// @vitest-environment happy-dom
+import { afterAll, beforeAll, describe, expect, mock, test } from "bun:test";
+import * as rtl from "../../tests/query_dom";
 import { resolve } from "node:path";
 import type { BusinessTerm } from "@pa/server/console-protocol";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
-import { installHappyDom } from "../../tests/happy_dom";
 import { queryKeys, queryRoots } from "./keys_factory";
 
 const VALID_ROOTS = new Set<string>([
@@ -72,8 +73,6 @@ function walkQueryKeyEntries(obj: Record<string, unknown>, prefix = ""): string[
 describe("4-root query key taxonomy and cache lifecycle", () => {
   const adminFnPath = resolve(import.meta.dir, "../functions/admin.ts");
   let originalAdminExports: Record<string, unknown>;
-  let teardown: () => Promise<void>;
-  let rtl: typeof import("@testing-library/react/pure");
   let adminQueries: typeof import("./admin");
 
   let updateTermImpl: () => Promise<BusinessTerm>;
@@ -107,18 +106,11 @@ describe("4-root query key taxonomy and cache lifecycle", () => {
       updateUserAuthFn: () => updateUserAuthImpl(),
     }));
 
-    teardown = installHappyDom();
-    rtl = await import("@testing-library/react/pure");
     adminQueries = await import("./admin");
   });
 
-  afterEach(() => {
-    rtl.cleanup();
-  });
-
-  afterAll(async () => {
+  afterAll(() => {
     mock.module(adminFnPath, () => originalAdminExports);
-    await teardown();
   });
 
   test("queryKeys 的每一个键都显式归属于四个生命周期根之一", () => {

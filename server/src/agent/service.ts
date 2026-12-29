@@ -86,6 +86,10 @@ export interface AgentAuditBoundary {
 }
 
 export interface KernelAgentServiceOptions {
+  lifecycle: {
+    readonly signal: AbortSignal;
+    run<T>(work: () => Promise<T>): Promise<T>;
+  };
   surface: KernelToolSurface;
   provider: AgentModelProvider;
   db: SqliteDatabase;
@@ -124,6 +128,7 @@ const notFound = (message: string) => new AgentRequestError(404, "NOT_FOUND", me
  * reopen them, and carries out the writes the user confirms.
  */
 export class KernelAgentService {
+  private readonly lifecycle: KernelAgentServiceOptions["lifecycle"];
   private readonly runtime: TurnRuntime;
   private readonly store: AgentSessionStore;
   private readonly writeBoard: BriefBoardWriter;
@@ -133,6 +138,7 @@ export class KernelAgentService {
   private readonly running = new Map<number, TurnRun>();
 
   constructor(options: KernelAgentServiceOptions) {
+    this.lifecycle = options.lifecycle;
     this.store = new AgentSessionStore(options.db, options.now);
     this.runtime = {
       surface: options.surface,
@@ -151,7 +157,11 @@ export class KernelAgentService {
   }
 
   /** Starts the turn that answers a question and returns without waiting for it. */
-  async start(principal: Principal, rawInput: unknown): Promise<AgentTurnReceipt> {
+  start(principal: Principal, rawInput: unknown): Promise<AgentTurnReceipt> {
+    return this.lifecycle.run(() => this.startTurn(principal, rawInput));
+  }
+
+  private async startTurn(principal: Principal, rawInput: unknown): Promise<AgentTurnReceipt> {
     const parsed = agentTurnInput.safeParse(rawInput);
     if (!parsed.success) throw new AgentRequestError(400, "VALIDATION_ERROR", "对话请求格式不正确");
     const {
@@ -212,6 +222,8 @@ export class KernelAgentService {
         "引用的指标版本已失效或无权访问，请移除引用或重新选择版本",
       );
 
+    // Shutdown may have taken its snapshot of running turns while admission was pending.
+    this.lifecycle.signal.throwIfAborted();
     const grantJson = JSON.stringify(live.grant);
     const { receipt, questionId } = this.store.begin({
       userId,
@@ -275,20 +287,44 @@ export class KernelAgentService {
     afterSeq = 0,
     signal?: AbortSignal,
   ): AsyncGenerator<AgentStreamEvent> {
+    const shutdown = this.lifecycle.signal;
+    shutdown.throwIfAborted();
     this.reclaim();
-    return this.followed(principal, this.receipt(principal, turnId), afterSeq, signal);
+    const until = signal ? AbortSignal.any([signal, shutdown]) : shutdown;
+    return this.subscription(
+      this.followed(principal, this.receipt(principal, turnId), afterSeq, until),
+      until,
+    );
+  }
+
+  /** A paused subscriber owns no work. Each pull may read the database until it yields. */
+  private async *subscription(
+    events: AsyncGenerator<AgentStreamEvent>,
+    signal: AbortSignal,
+  ): AsyncGenerator<AgentStreamEvent> {
+    try {
+      while (!signal.aborted) {
+        const next = await this.lifecycle.run(() => events.next());
+        if (next.done || signal.aborted) return;
+        yield next.value;
+      }
+    } catch (error) {
+      if (!signal.aborted || error !== signal.reason) throw error;
+    } finally {
+      await events.return(undefined);
+    }
   }
 
   private async *followed(
     principal: Principal,
     { session_id, turn_id }: AgentTurnReceipt,
     afterSeq: number,
-    signal?: AbortSignal,
+    signal: AbortSignal,
   ): AsyncGenerator<AgentStreamEvent> {
     const run = this.running.get(turn_id);
     if (run && (await this.readable(principal, session_id)))
       for await (const { seq, event } of run.live.follow(afterSeq, signal)) yield { ...event, seq };
-    if (signal?.aborted) return;
+    if (signal.aborted) return;
     const readable = await this.readable(principal, session_id);
     const turn = readable?.session.turns.find((t) => t.id === turn_id);
     if (readable && turn) {
@@ -415,7 +451,18 @@ export class KernelAgentService {
    * moves on before the write starts, so confirming it twice runs it once. A write that fails
    * leaves it pending again, with the reason.
    */
-  async executeProposal(
+  executeProposal(
+    principal: Principal,
+    proposalId: string,
+    confirmation: ProposalConfirmation = {},
+    envelope: { signal?: AbortSignal } = {},
+  ): Promise<AgentProposal> {
+    return this.lifecycle.run(() =>
+      this.runProposal(principal, proposalId, confirmation, envelope),
+    );
+  }
+
+  private async runProposal(
     principal: Principal,
     proposalId: string,
     { overrides = {}, expect_digest }: ProposalConfirmation = {},

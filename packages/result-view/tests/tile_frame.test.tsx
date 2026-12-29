@@ -1,4 +1,5 @@
-import { afterEach, expect, test } from "bun:test";
+// @vitest-environment happy-dom
+import { expect, test } from "bun:test";
 import type { CrystalBoxPayload, ViewFilter } from "@pa/kernel/protocol";
 import { act, cleanup, fireEvent, render } from "./_dom.ts";
 import { ReadingCard } from "../src/components/ReadingCard.tsx";
@@ -23,8 +24,6 @@ import {
   regroupable,
   trend,
 } from "./_card.ts";
-
-afterEach(cleanup);
 
 const stage = (container: ParentNode) =>
   container.querySelector("[data-stage]")?.getAttribute("data-stage");

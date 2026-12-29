@@ -1,11 +1,11 @@
 import { strict as assert } from "node:assert";
 import { rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { test } from "node:test";
+import { spyOn, test } from "bun:test";
 import { DuckDBInstance } from "@duckdb/node-api";
 import { defineCatalog, extractPolicy } from "@pa/kernel";
 import { KernelRequestError } from "../src/kernel/errors.ts";
-import { KernelService } from "../src/kernel/service.ts";
+import type { KernelService } from "../src/kernel/service.ts";
 import type { Principal } from "../src/platform/principal.ts";
 import type { SqliteDatabase } from "../src/storage/sqlite.ts";
 import {
@@ -168,33 +168,19 @@ test("a shared view replayed on a pinned publication opens and copies with units
   }));
 
 test("opening a historical card again reuses the resolver of its two packages", () =>
-  withKernel(async ({ db, dir, publish }) => {
-    let scans = 0;
-    const service = await KernelService.open({
-      db: {
-        exec: (sql) => db.exec(sql),
-        close: () => {},
-        prepare: (sql) => {
-          if (/FROM kernel_unit WHERE space/.test(sql)) scans++;
-          return db.prepare(sql);
-        },
-      },
-      packageDir: join(dir, "package"),
-      dataDir: join(dir, "data"),
-    });
-    try {
-      const run = await service.queries.runAlgebraicQuery(analystA, query);
-      assert.ok(run.ok);
-      await publish(VINTAGE_2);
-      const open = () => service.cards.resolveCard(analystA, run.payload.run_id);
-      assert.equal((await open()).stale, true);
-      const cold = scans;
-      await open();
-      await service.queries.exportCsv(analystA, { run_id: run.payload.run_id });
-      assert.equal(scans, cold);
-    } finally {
-      service.close();
-    }
+  withKernel(async ({ db, service, publish }) => {
+    using prepare = spyOn(db, "prepare");
+    const scans = () =>
+      prepare.mock.calls.filter(([sql]) => /FROM kernel_unit WHERE space/.test(sql)).length;
+    const run = await service.queries.runAlgebraicQuery(analystA, query);
+    assert.ok(run.ok);
+    await publish(VINTAGE_2);
+    const open = () => service.cards.resolveCard(analystA, run.payload.run_id);
+    assert.equal((await open()).stale, true);
+    const cold = scans();
+    await open();
+    await service.queries.exportCsv(analystA, { run_id: run.payload.run_id });
+    assert.equal(scans(), cold);
   }));
 
 test("an archived personal metric is closed to queries from its old cards but not to its saved views", () =>

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { cp, rm } from "node:fs/promises";
 import { join } from "node:path";
-import { test } from "node:test";
+import { test } from "bun:test";
 import type { CrystalBoxPayload } from "@pa/kernel";
 import { PresentationInputSchema, resolvePresentation } from "@pa/kernel/protocol";
 import { formatQueryForAgent } from "../src/kernel/agent_format.ts";
@@ -23,7 +23,7 @@ import {
   scripted,
   sessionOf,
 } from "./agent_fixture.ts";
-import { demoTest, HAS_DEMO_DATA, withDemoService } from "./demo_fixture.ts";
+import { demoTest } from "./demo_fixture.ts";
 import {
   CATALOG,
   certifyDefinition,
@@ -42,625 +42,609 @@ function okPayload(result: { ok: boolean; payload?: CrystalBoxPayload }): Crysta
   return result.payload;
 }
 
-test(
+demoTest(
   "场景 1 & 2：六列月度人员流动总览组合图、切线与切表零 DuckDB 重算，且底层 kernel_run 不含 presentation",
-  { skip: !HAS_DEMO_DATA },
-  () =>
-    withDemoService(async ({ service, db }) => {
-      const executeCard = service.queries.executeCard.bind(service.queries);
-      let executions = 0;
-      service.queries.executeCard = ((...args) => {
-        executions++;
-        return executeCard(...args);
-      }) as typeof service.queries.executeCard;
+  async ({ service, db }) => {
+    const executeCard = service.queries.executeCard.bind(service.queries);
+    let executions = 0;
+    service.queries.executeCard = ((...args) => {
+      executions++;
+      return executeCard(...args);
+    }) as typeof service.queries.executeCard;
 
-      const combo = {
-        plot: {
-          kind: "series" as const,
-          layers: [
-            { measure: "hire_count", mark: "bar" as const },
-            { measure: "leaver_count", mark: "bar" as const },
-            { measure: "month_end_headcount", mark: "line" as const },
-          ],
-        },
-      };
-      const first = okPayload(
-        await service.queries.runAlgebraicQuery(admin, {
-          from: "monthly_workforce_flow",
-          clock: "2026-06..2026-11",
-          group_by: [],
-          presentation: combo,
-        }),
-      );
-      assert.equal(executions, 1);
-
-      const formatted = formatQueryForAgent(first);
-      assert.deepEqual(
-        formatted.plottable_measures.map((m) => m.key),
-        [
-          "month_end_headcount",
-          "hire_count",
-          "leaver_count",
-          "voluntary_leaver_count",
-          "involuntary_leaver_count",
-          "net_change",
-        ],
-      );
-      assert.equal(formatted.presentation?.mode, "chart");
-      assert.deepEqual(formatted.presentation?.plot, {
-        kind: "series",
+    const combo = {
+      plot: {
+        kind: "series" as const,
         layers: [
-          { measure: "hire_count", mark: "bar" },
-          { measure: "leaver_count", mark: "bar" },
-          { measure: "month_end_headcount", mark: "line" },
+          { measure: "hire_count", mark: "bar" as const },
+          { measure: "leaver_count", mark: "bar" as const },
+          { measure: "month_end_headcount", mark: "line" as const },
         ],
-      });
-      assert.equal(
-        PresentationInputSchema.safeParse({ plot: formatted.presentation?.plot }).success,
-        true,
-      );
-      assert.equal(
-        formatted.presentation?.summary,
-        "柱线组合图（当月入职人数、当月离职人数、在职人数）",
-      );
+      },
+    };
+    const first = okPayload(
+      await service.queries.runAlgebraicQuery(admin, {
+        from: "monthly_workforce_flow",
+        clock: "2026-06..2026-11",
+        group_by: [],
+        presentation: combo,
+      }),
+    );
+    assert.equal(executions, 1);
 
-      const storedRuns = db.prepare("SELECT id, view_spec_json FROM kernel_run").all() as {
-        id: string;
-        view_spec_json: string;
-      }[];
-      assert.equal(storedRuns.length, 1);
-      assert.equal(JSON.parse(storedRuns[0]!.view_spec_json).presentation, undefined);
-      assert.notEqual(first.run_id, storedRuns[0]!.id);
+    const formatted = formatQueryForAgent(first);
+    assert.deepEqual(
+      formatted.plottable_measures.map((m) => m.key),
+      [
+        "month_end_headcount",
+        "hire_count",
+        "leaver_count",
+        "voluntary_leaver_count",
+        "involuntary_leaver_count",
+        "net_change",
+      ],
+    );
+    assert.equal(formatted.presentation?.mode, "chart");
+    assert.deepEqual(formatted.presentation?.plot, {
+      kind: "series",
+      layers: [
+        { measure: "hire_count", mark: "bar" },
+        { measure: "leaver_count", mark: "bar" },
+        { measure: "month_end_headcount", mark: "line" },
+      ],
+    });
+    assert.equal(
+      PresentationInputSchema.safeParse({ plot: formatted.presentation?.plot }).success,
+      true,
+    );
+    assert.equal(
+      formatted.presentation?.summary,
+      "柱线组合图（当月入职人数、当月离职人数、在职人数）",
+    );
 
-      const switched = okPayload(
-        await service.queries.runAlgebraicQuery(admin, {
-          from: first.run_id,
-          presentation: {
-            plot: {
-              kind: "series",
-              layers: [
-                { measure: "hire_count", mark: "line" },
-                { measure: "leaver_count", mark: "bar" },
-                { measure: "month_end_headcount", mark: "line" },
-              ],
-            },
+    const storedRuns = db.prepare("SELECT id, view_spec_json FROM kernel_run").all() as {
+      id: string;
+      view_spec_json: string;
+    }[];
+    assert.equal(storedRuns.length, 1);
+    assert.equal(JSON.parse(storedRuns[0]!.view_spec_json).presentation, undefined);
+    assert.notEqual(first.run_id, storedRuns[0]!.id);
+
+    const switched = okPayload(
+      await service.queries.runAlgebraicQuery(admin, {
+        from: first.run_id,
+        presentation: {
+          plot: {
+            kind: "series",
+            layers: [
+              { measure: "hire_count", mark: "line" },
+              { measure: "leaver_count", mark: "bar" },
+              { measure: "month_end_headcount", mark: "line" },
+            ],
           },
-        }),
-      );
-      assert.equal(executions, 1, "switching mark on an existing run must not recompute");
-      assert.notEqual(switched.run_id, first.run_id);
-      assert.equal(
-        (db.prepare("SELECT count(*) AS n FROM kernel_run").get() as { n: number }).n,
-        1,
-      );
-      const { presentation: _p1, ...baseSpec1 } = first.view_spec;
-      const { presentation: _p2, ...baseSpec2 } = switched.view_spec;
-      assert.deepEqual(baseSpec2, baseSpec1);
-      assert.deepEqual(switched.rows, first.rows);
-      assert.deepEqual(switched.columns, first.columns);
-      assert.deepEqual(switched.meta.clock_points, first.meta.clock_points);
-      assert.deepEqual(switched.reading, first.reading);
+        },
+      }),
+    );
+    assert.equal(executions, 1, "switching mark on an existing run must not recompute");
+    assert.notEqual(switched.run_id, first.run_id);
+    assert.equal((db.prepare("SELECT count(*) AS n FROM kernel_run").get() as { n: number }).n, 1);
+    const { presentation: _p1, ...baseSpec1 } = first.view_spec;
+    const { presentation: _p2, ...baseSpec2 } = switched.view_spec;
+    assert.deepEqual(baseSpec2, baseSpec1);
+    assert.deepEqual(switched.rows, first.rows);
+    assert.deepEqual(switched.columns, first.columns);
+    assert.deepEqual(switched.meta.clock_points, first.meta.clock_points);
+    assert.deepEqual(switched.reading, first.reading);
 
-      const sameAgain = okPayload(
-        await service.queries.runAlgebraicQuery(admin, {
-          from: switched.run_id,
-          presentation: combo,
-        }),
-      );
-      assert.equal(executions, 1);
-      assert.equal(sameAgain.run_id, first.run_id);
+    const sameAgain = okPayload(
+      await service.queries.runAlgebraicQuery(admin, {
+        from: switched.run_id,
+        presentation: combo,
+      }),
+    );
+    assert.equal(executions, 1);
+    assert.equal(sameAgain.run_id, first.run_id);
 
-      const asTable = okPayload(
-        await service.queries.runAlgebraicQuery(admin, {
-          from: switched.run_id,
-          presentation: { default_view: "table" },
-        }),
-      );
-      assert.equal(executions, 1);
-      assert.equal(asTable.columns.filter((c) => c.role === "measure").length, 6);
-      const tableFormat = formatQueryForAgent(asTable);
-      assert.equal(tableFormat.presentation?.mode, "table");
-      assert.equal(tableFormat.plottable_measures.length, 6);
-    }),
+    const asTable = okPayload(
+      await service.queries.runAlgebraicQuery(admin, {
+        from: switched.run_id,
+        presentation: { default_view: "table" },
+      }),
+    );
+    assert.equal(executions, 1);
+    assert.equal(asTable.columns.filter((c) => c.role === "measure").length, 6);
+    const tableFormat = formatQueryForAgent(asTable);
+    assert.equal(tableFormat.presentation?.mode, "table");
+    assert.equal(tableFormat.plottable_measures.length, 6);
+  },
 );
 
-test(
+demoTest(
   "场景 3：同比对比卡换图保留原同比对照、零重算、同轮次两卡并存且重开均走权限校验",
-  { skip: !HAS_DEMO_DATA },
-  () =>
-    withDemoService(async ({ service, db }) => {
-      const executeCard = service.queries.executeCard.bind(service.queries);
-      let executions = 0;
-      service.queries.executeCard = ((...args) => {
-        executions++;
-        return executeCard(...args);
-      }) as typeof service.queries.executeCard;
+  async ({ service, db }) => {
+    const executeCard = service.queries.executeCard.bind(service.queries);
+    let executions = 0;
+    service.queries.executeCard = ((...args) => {
+      executions++;
+      return executeCard(...args);
+    }) as typeof service.queries.executeCard;
 
-      let compareCardId = "";
-      let rankCardId = "";
-      const { provider } = scripted([
-        function* () {
-          yield call(
-            "query",
-            {
-              metrics: ["ytd_voluntary_turnover_rate"],
-              clock: "2026-11",
-              group_by: ["organization_name"],
-              compare_to: "yoy",
-            },
-            "c1",
-          );
-        },
-        function* (request) {
-          const res = JSON.parse(lastToolResult(request)) as {
-            run_id: string;
-            plottable_measures: { key: string }[];
-            comparison?: { comparable: boolean; reference_run_id: string };
-          };
-          compareCardId = res.run_id;
-          assert.ok(res.comparison?.comparable);
-          assert.ok(
-            res.plottable_measures.every(
-              (m) =>
-                !m.key.endsWith("__delta") &&
-                !m.key.endsWith("__reference") &&
-                !m.key.endsWith("__pct_change"),
-            ),
-          );
-          assert.equal(executions, 2); // current + yoy reference
-          yield call(
-            "query",
-            {
-              from: compareCardId,
-              presentation: {
-                plot: {
-                  kind: "rank",
-                  measure: "voluntary_turnover_rate",
-                  value: "delta",
-                },
+    let compareCardId = "";
+    let rankCardId = "";
+    const { provider } = scripted([
+      function* () {
+        yield call(
+          "query",
+          {
+            metrics: ["ytd_voluntary_turnover_rate"],
+            clock: "2026-11",
+            group_by: ["organization_name"],
+            compare_to: "yoy",
+          },
+          "c1",
+        );
+      },
+      function* (request) {
+        const res = JSON.parse(lastToolResult(request)) as {
+          run_id: string;
+          plottable_measures: { key: string }[];
+          comparison?: { comparable: boolean; reference_run_id: string };
+        };
+        compareCardId = res.run_id;
+        assert.ok(res.comparison?.comparable);
+        assert.ok(
+          res.plottable_measures.every(
+            (m) =>
+              !m.key.endsWith("__delta") &&
+              !m.key.endsWith("__reference") &&
+              !m.key.endsWith("__pct_change"),
+          ),
+        );
+        assert.equal(executions, 2); // current + yoy reference
+        yield call(
+          "query",
+          {
+            from: compareCardId,
+            presentation: {
+              plot: {
+                kind: "rank",
+                measure: "voluntary_turnover_rate",
+                value: "delta",
               },
             },
-            "c2",
-          );
-        },
-        function* (request) {
-          const res = JSON.parse(lastToolResult(request)) as {
-            run_id: string;
-            comparison?: { comparable: boolean; reference_run_id: string };
-            presentation?: { mode: string; plot?: unknown; summary?: string };
-          };
-          rankCardId = res.run_id;
-          assert.notEqual(rankCardId, compareCardId);
-          assert.equal(executions, 2, "switching presentation on a YoY card must not recompute");
-          assert.ok(res.comparison?.comparable);
-          assert.deepEqual(res.presentation?.plot, {
-            kind: "rank",
-            measure: "voluntary_turnover_rate",
-            value: "delta",
-          });
-          yield say("已切换为差值排行图。");
-        },
-      ]);
+          },
+          "c2",
+        );
+      },
+      function* (request) {
+        const res = JSON.parse(lastToolResult(request)) as {
+          run_id: string;
+          comparison?: { comparable: boolean; reference_run_id: string };
+          presentation?: { mode: string; plot?: unknown; summary?: string };
+        };
+        rankCardId = res.run_id;
+        assert.notEqual(rankCardId, compareCardId);
+        assert.equal(executions, 2, "switching presentation on a YoY card must not recompute");
+        assert.ok(res.comparison?.comparable);
+        assert.deepEqual(res.presentation?.plot, {
+          kind: "rank",
+          measure: "voluntary_turnover_rate",
+          value: "delta",
+        });
+        yield say("已切换为差值排行图。");
+      },
+    ]);
 
-      const agent = agentFor(service, db, provider);
-      const events = await converse(agent, admin, { message: "看各组织同比并切差值排行图" });
-      const sessionId = sessionOf(events);
-      const cardRefs = ofType(events, "card_ref").map((c) => c.run_id);
-      assert.deepEqual(cardRefs, [compareCardId, rankCardId]);
+    const agent = agentFor(service, db, provider);
+    const events = await converse(agent, admin, { message: "看各组织同比并切差值排行图" });
+    const sessionId = sessionOf(events);
+    const cardRefs = ofType(events, "card_ref").map((c) => c.run_id);
+    assert.deepEqual(cardRefs, [compareCardId, rankCardId]);
 
-      const session = await agent.getSession(admin, sessionId);
-      assert.ok(session);
-      const assistantTurn = session.turns.find((t) => t.role === "assistant");
-      assert.deepEqual(
-        assistantTurn?.cards?.map((c) => c.run_id),
-        [compareCardId, rankCardId],
-      );
+    const session = await agent.getSession(admin, sessionId);
+    assert.ok(session);
+    const assistantTurn = session.turns.find((t) => t.role === "assistant");
+    assert.deepEqual(
+      assistantTurn?.cards?.map((c) => c.run_id),
+      [compareCardId, rankCardId],
+    );
 
-      const openCompare = await service.cards.getCrystalPayload(admin, compareCardId);
-      const openRank = await service.cards.getCrystalPayload(admin, rankCardId);
-      assert.ok(openCompare.comparison?.comparable);
-      assert.ok(openRank.comparison?.comparable);
-      assert.equal(openRank.comparison.reference_run_id, openCompare.comparison.reference_run_id);
-      assert.deepEqual(openRank.comparison.deltas, openCompare.comparison.deltas);
-      assert.deepEqual(openRank.view_spec.presentation, {
-        plot: { kind: "rank", measure: "voluntary_turnover_rate", value: "delta" },
-      });
+    const openCompare = await service.cards.getCrystalPayload(admin, compareCardId);
+    const openRank = await service.cards.getCrystalPayload(admin, rankCardId);
+    assert.ok(openCompare.comparison?.comparable);
+    assert.ok(openRank.comparison?.comparable);
+    assert.equal(openRank.comparison.reference_run_id, openCompare.comparison.reference_run_id);
+    assert.deepEqual(openRank.comparison.deltas, openCompare.comparison.deltas);
+    assert.deepEqual(openRank.view_spec.presentation, {
+      plot: { kind: "rank", measure: "voluntary_turnover_rate", value: "delta" },
+    });
 
-      assert.ok(openCompare.comparison.reference_run_id);
-      db.prepare(REVOKE_RUN).run(openCompare.comparison.reference_run_id);
-      await assert.rejects(
-        service.cards.getCrystalPayload(admin, compareCardId),
-        (err: unknown) => err instanceof KernelRequestError && err.code === "FORBIDDEN",
-      );
-      await assert.rejects(
-        service.cards.getCrystalPayload(admin, rankCardId),
-        (err: unknown) => err instanceof KernelRequestError && err.code === "FORBIDDEN",
-      );
-      const locked = await agent.getSession(admin, sessionId);
-      assert.equal(locked?.locked, true);
-    }),
+    assert.ok(openCompare.comparison.reference_run_id);
+    db.prepare(REVOKE_RUN).run(openCompare.comparison.reference_run_id);
+    await assert.rejects(
+      service.cards.getCrystalPayload(admin, compareCardId),
+      (err: unknown) => err instanceof KernelRequestError && err.code === "FORBIDDEN",
+    );
+    await assert.rejects(
+      service.cards.getCrystalPayload(admin, rankCardId),
+      (err: unknown) => err instanceof KernelRequestError && err.code === "FORBIDDEN",
+    );
+    const locked = await agent.getSession(admin, sessionId);
+    assert.equal(locked?.locked, true);
+  },
 );
 
-test(
+demoTest(
   "场景 4：官方视图仅覆盖 presentation 时 view_spec.space 仍保持 official 且共享底层运行",
-  { skip: !HAS_DEMO_DATA },
-  () =>
-    withDemoService(async ({ service, db }) => {
-      const plain = okPayload(
-        await service.queries.runAlgebraicQuery(admin, {
-          from: "monthly_workforce_flow",
-        }),
-      );
-      assert.equal(plain.view_spec.space, "official");
+  async ({ service, db }) => {
+    const plain = okPayload(
+      await service.queries.runAlgebraicQuery(admin, {
+        from: "monthly_workforce_flow",
+      }),
+    );
+    assert.equal(plain.view_spec.space, "official");
 
-      const withPlot = okPayload(
-        await service.queries.runAlgebraicQuery(admin, {
-          from: "monthly_workforce_flow",
-          presentation: { plot: { kind: "rank", measure: "hire_count" } },
-        }),
-      );
-      assert.equal(withPlot.view_spec.space, "official");
-      assert.equal(withPlot.view_spec.id, "monthly_workforce_flow");
-      assert.notEqual(withPlot.run_id, plain.run_id);
-      assert.equal(
-        (db.prepare("SELECT count(*) AS n FROM kernel_run").get() as { n: number }).n,
-        1,
-      );
+    const withPlot = okPayload(
+      await service.queries.runAlgebraicQuery(admin, {
+        from: "monthly_workforce_flow",
+        presentation: { plot: { kind: "rank", measure: "hire_count" } },
+      }),
+    );
+    assert.equal(withPlot.view_spec.space, "official");
+    assert.equal(withPlot.view_spec.id, "monthly_workforce_flow");
+    assert.notEqual(withPlot.run_id, plain.run_id);
+    assert.equal((db.prepare("SELECT count(*) AS n FROM kernel_run").get() as { n: number }).n, 1);
 
-      const reopened = await service.cards.getCrystalPayload(admin, withPlot.run_id);
-      assert.equal(reopened.view_spec.space, "official");
-      assert.deepEqual(reopened.view_spec.presentation, {
-        plot: { kind: "rank", measure: "hire_count" },
-      });
-    }),
+    const reopened = await service.cards.getCrystalPayload(admin, withPlot.run_id);
+    assert.equal(reopened.view_spec.space, "official");
+    assert.deepEqual(reopened.view_spec.presentation, {
+      plot: { kind: "rank", measure: "hire_count" },
+    });
+  },
 );
 
-test(
+demoTest(
   "场景 5：非法 presentation 忠实拒绝且不发错卡，携带可复用 run_id 供零重算修正",
-  { skip: !HAS_DEMO_DATA },
-  () =>
-    withDemoService(async ({ service, db }) => {
-      const surface = createKernelToolSurface({ kernel: service });
-      const queryTool = surface.modelToolsFor(admin).find((t) => t.name === "query")!;
+  async ({ service, db }) => {
+    const surface = createKernelToolSurface({ kernel: service });
+    const queryTool = surface.modelToolsFor(admin).find((t) => t.name === "query")!;
 
-      const unknownField = await queryTool.execute(admin, {
-        metrics: ["active_headcount"],
-        clock: "2026-11",
-        presentation: { sort_by: "active_headcount" },
-      });
-      assert.equal(unknownField.ok, false);
-      assert.equal(unknownField.error.code, "VALIDATION_ERROR");
+    const unknownField = await queryTool.execute(admin, {
+      metrics: ["active_headcount"],
+      clock: "2026-11",
+      presentation: { sort_by: "active_headcount" },
+    });
+    assert.equal(unknownField.ok, false);
+    assert.equal(unknownField.error.code, "VALIDATION_ERROR");
 
-      const legacyMeasure = await queryTool.execute(admin, {
-        metrics: ["active_headcount"],
-        clock: "2026-11",
-        presentation: {
+    const legacyMeasure = await queryTool.execute(admin, {
+      metrics: ["active_headcount"],
+      clock: "2026-11",
+      presentation: {
+        measure: "active_headcount",
+      },
+    });
+    assert.equal(legacyMeasure.ok, false);
+    assert.equal(legacyMeasure.error.code, "VALIDATION_ERROR");
+
+    const executeCard = service.queries.executeCard.bind(service.queries);
+    let executions = 0;
+    service.queries.executeCard = ((...args) => {
+      executions++;
+      return executeCard(...args);
+    }) as typeof service.queries.executeCard;
+
+    const threeAxes = await queryTool.execute(admin, {
+      metrics: ["active_headcount", "ytd_voluntary_turnover_rate", "avg_age"],
+      clock: "2026-06..2026-11",
+      group_by: [],
+      presentation: {
+        plot: {
+          kind: "series",
+          layers: [
+            { measure: "active_headcount" },
+            { measure: "voluntary_turnover_rate" },
+            { measure: "avg_age" },
+          ],
+        },
+      },
+    });
+    assert.equal(threeAxes.ok, false);
+    assert.equal(threeAxes.error.code, "TOO_MANY_AXES");
+    assert.equal(threeAxes.error.disposition, "ask_user");
+    assert.ok(threeAxes.error.run_id);
+    assert.deepEqual(
+      threeAxes.error.plottable_measures?.map((m) => m.key),
+      ["active_headcount", "voluntary_turnover_rate", "avg_age"],
+    );
+    assert.match(threeAxes.error.next_action, new RegExp(threeAxes.error.run_id));
+    const execAfterThreeAxes = executions;
+
+    const fixedAxes = await queryTool.execute(admin, {
+      from: threeAxes.error.run_id,
+      presentation: {
+        plot: {
+          kind: "series",
+          layers: [
+            { measure: "active_headcount", mark: "bar" },
+            { measure: "voluntary_turnover_rate", mark: "line" },
+          ],
+        },
+      },
+    });
+    assert.equal(fixedAxes.ok, true);
+    assert.equal(executions, execAfterThreeAxes);
+    assert.ok(fixedAxes.card);
+
+    const badMatrix = await queryTool.execute(admin, {
+      metrics: ["active_headcount"],
+      clock: "2026-11",
+      group_by: ["organization_name"],
+      presentation: {
+        plot: {
+          kind: "matrix",
           measure: "active_headcount",
         },
-      });
-      assert.equal(legacyMeasure.ok, false);
-      assert.equal(legacyMeasure.error.code, "VALIDATION_ERROR");
+      },
+    });
+    assert.equal(badMatrix.ok, false);
+    assert.equal(badMatrix.error.code, "MATRIX_UNSUPPORTED");
+    assert.equal(badMatrix.error.disposition, "retry_with_fix");
+    assert.ok(badMatrix.error.run_id);
+    const execAfterBadMatrix = executions;
 
-      const executeCard = service.queries.executeCard.bind(service.queries);
-      let executions = 0;
-      service.queries.executeCard = ((...args) => {
-        executions++;
-        return executeCard(...args);
-      }) as typeof service.queries.executeCard;
+    const fixedLine = await queryTool.execute(admin, {
+      from: badMatrix.error.run_id,
+      presentation: {
+        plot: {
+          kind: "series",
+          layers: [{ measure: "active_headcount", mark: "line" }],
+        },
+      },
+    });
+    assert.equal(fixedLine.ok, true);
+    assert.equal(executions, execAfterBadMatrix);
+    assert.equal(
+      PresentationInputSchema.safeParse({
+        plot: (fixedLine.structured.presentation as { plot?: unknown })?.plot,
+      }).success,
+      true,
+    );
 
-      const threeAxes = await queryTool.execute(admin, {
-        metrics: ["active_headcount", "ytd_voluntary_turnover_rate", "avg_age"],
-        clock: "2026-06..2026-11",
+    const derivedCol = await queryTool.execute(admin, {
+      metrics: ["monthly_hires"],
+      clock: "2026-11",
+      group_by: ["organization_name"],
+      compare_to: "yoy",
+      presentation: {
+        plot: { kind: "rank", measure: "hire_count__delta" },
+      },
+    });
+    assert.equal(derivedCol.ok, false);
+    assert.equal(derivedCol.error.code, "MEASURE_UNKNOWN");
+    assert.equal(derivedCol.error.disposition, "retry_with_fix");
+    assert.ok(derivedCol.error.run_id);
+    assert.deepEqual(
+      derivedCol.error.plottable_measures?.map((m) => m.key),
+      ["hire_count"],
+    );
+    const execAfterDerived = executions;
+
+    const fixedDelta = await queryTool.execute(admin, {
+      from: derivedCol.error.run_id,
+      presentation: {
+        plot: { kind: "rank", measure: "hire_count", value: "delta" },
+      },
+    });
+    assert.equal(fixedDelta.ok, true);
+    assert.equal(executions, execAfterDerived);
+    assert.ok(
+      fixedDelta.card &&
+        "comparison" in fixedDelta.card.payload &&
+        fixedDelta.card.payload.comparison?.comparable,
+    );
+
+    let healedRunId = "";
+    const { provider } = scripted([
+      function* () {
+        yield call(
+          "query",
+          {
+            metrics: ["active_headcount"],
+            clock: "2026-11",
+            group_by: ["organization_name"],
+            presentation: { plot: { kind: "rank", measure: "unknown_col" } },
+          },
+          "bad",
+        );
+      },
+      function* (request) {
+        const err = JSON.parse(lastToolResult(request)) as {
+          code: string;
+          run_id: string;
+          plottable_measures: { key: string }[];
+        };
+        assert.equal(err.code, "MEASURE_UNKNOWN");
+        assert.ok(err.run_id);
+        assert.equal(err.plottable_measures[0]?.key, "active_headcount");
+        yield call(
+          "query",
+          {
+            from: err.run_id,
+            presentation: { plot: { kind: "rank", measure: "active_headcount" } },
+          },
+          "fixed",
+        );
+      },
+      function* (request) {
+        healedRunId = runIdFrom(request);
+        yield say("已展示各组织在职人数排行图。");
+      },
+    ]);
+    const agent = agentFor(service, db, provider);
+    const events = await converse(agent, admin, { message: "画各组织在职人数排行图" });
+    assert.deepEqual(
+      ofType(events, "card_ref").map((c) => c.run_id),
+      [healedRunId],
+    );
+  },
+);
+
+demoTest(
+  "场景 6：呈现句柄支持归因（含对比呈现句柄外键安全）、保存视图提案摘要，且数据不足时保留声明并说明",
+  async ({ service, db }) => {
+    const plainPresented = okPayload(
+      await service.queries.runAlgebraicQuery(admin, {
+        metrics: ["active_headcount"],
+        clock: "2026-11",
+        group_by: ["organization_name"],
+        presentation: { plot: { kind: "rank", measure: "active_headcount" } },
+      }),
+    );
+    const attrPlain = await service.attributions.explain(admin, {
+      run_id: plainPresented.run_id,
+    });
+    assert.equal(attrPlain.base_run_id, plainPresented.run_id);
+    const reopenedPlainAttr = await service.cards.openAttribution(admin, attrPlain.run_id);
+    assert.equal(reopenedPlainAttr.run_id, attrPlain.run_id);
+
+    const comparedPresented = okPayload(
+      await service.queries.runAlgebraicQuery(admin, {
+        metrics: ["ytd_voluntary_turnover_rate"],
+        clock: "2026-11",
+        group_by: ["organization_name"],
+        compare_to: "yoy",
+        presentation: {
+          plot: { kind: "rank", measure: "voluntary_turnover_rate", value: "delta" },
+        },
+      }),
+    );
+    const attrCompared = await service.attributions.explain(admin, {
+      run_id: comparedPresented.run_id,
+    });
+    assert.equal(attrCompared.mode, "change");
+    const attrRow = db
+      .prepare("SELECT base_run_id, comparison_id FROM kernel_attribution WHERE id = ?")
+      .get(attrCompared.run_id) as { base_run_id: string; comparison_id: string | null };
+    const presRow = db
+      .prepare("SELECT base_run_id, comparison_id FROM kernel_run_presentation WHERE id = ?")
+      .get(comparedPresented.run_id) as { base_run_id: string; comparison_id: string | null };
+    assert.equal(attrRow.base_run_id, presRow.base_run_id);
+    assert.ok(presRow.comparison_id);
+    assert.equal(attrRow.comparison_id, presRow.comparison_id);
+    assert.notEqual(attrRow.comparison_id, comparedPresented.run_id);
+
+    const surface = createKernelToolSurface({ kernel: service });
+    const saveTool = surface.modelToolsFor(admin).find((t) => t.name === "save_view")!;
+
+    const deltaProposal = await saveTool.propose!(admin, {
+      run_id: comparedPresented.run_id,
+      title: "主动离职率同比差值排行",
+    });
+    assert.ok(deltaProposal.ok);
+    const savedDelta = await service.views.saveViewByIntent(admin, {
+      run_id: comparedPresented.run_id,
+      title: "主动离职率同比差值排行",
+    });
+    assert.ok(savedDelta);
+
+    const currentOverrideProposal = await saveTool.propose!(admin, {
+      run_id: comparedPresented.run_id,
+      title: "主动离职率排行",
+      presentation: { plot: { kind: "rank", measure: "voluntary_turnover_rate" } },
+    });
+    assert.ok(currentOverrideProposal.ok);
+    assert.equal(currentOverrideProposal.change.kind, "view.save");
+    assert.equal(currentOverrideProposal.change.opens?.view, "chart");
+    assert.equal(currentOverrideProposal.change.opens?.summary, "排行条（年初至今主动离职率）");
+
+    const plainProposal = await saveTool.propose!(admin, {
+      run_id: plainPresented.run_id,
+      title: "各组织在职人数排行",
+    });
+    assert.ok(plainProposal.ok);
+    assert.equal(plainProposal.change.kind, "view.save");
+    assert.equal(plainProposal.change.opens?.view, "chart");
+    assert.equal(plainProposal.change.opens?.summary, "排行条（在职人数）");
+
+    const saved = await service.views.saveViewByIntent(admin, {
+      run_id: plainPresented.run_id,
+      title: "各组织在职人数排行",
+    });
+    assert.deepEqual(saved.view_spec.presentation, {
+      plot: { kind: "rank", measure: "active_headcount" },
+    });
+
+    const badSave = await saveTool.propose!(admin, {
+      run_id: plainPresented.run_id,
+      presentation: {
+        plot: { kind: "matrix", measure: "active_headcount" },
+      },
+    });
+    assert.equal(badSave.ok, false);
+    assert.equal(badSave.error.code, "MATRIX_UNSUPPORTED");
+
+    const twoClockTrend = okPayload(
+      await service.queries.runAlgebraicQuery(admin, {
+        from: "monthly_workforce_flow",
+        clock: { kind: "series", points: ["2026-10", "2026-11"] },
         group_by: [],
         presentation: {
           plot: {
             kind: "series",
             layers: [
-              { measure: "active_headcount" },
-              { measure: "voluntary_turnover_rate" },
-              { measure: "avg_age" },
+              { measure: "hire_count", mark: "bar" },
+              { measure: "month_end_headcount", mark: "line" },
             ],
           },
         },
-      });
-      assert.equal(threeAxes.ok, false);
-      assert.equal(threeAxes.error.code, "TOO_MANY_AXES");
-      assert.equal(threeAxes.error.disposition, "ask_user");
-      assert.ok(threeAxes.error.run_id);
-      assert.deepEqual(
-        threeAxes.error.plottable_measures?.map((m) => m.key),
-        ["active_headcount", "voluntary_turnover_rate", "avg_age"],
-      );
-      assert.match(threeAxes.error.next_action, new RegExp(threeAxes.error.run_id));
-      const execAfterThreeAxes = executions;
+      }),
+    );
+    assert.deepEqual(twoClockTrend.view_spec.presentation, {
+      plot: {
+        kind: "series",
+        layers: [
+          { measure: "hire_count", mark: "bar" },
+          { measure: "month_end_headcount", mark: "line" },
+        ],
+      },
+    });
+    assert.equal(formatQueryForAgent(twoClockTrend).presentation?.mode, "chart");
 
-      const fixedAxes = await queryTool.execute(admin, {
-        from: threeAxes.error.run_id,
+    // Both months are published. Finance only has a departure in November.
+    const sparse = okPayload(
+      await service.queries.runAlgebraicQuery(admin, {
+        metrics: ["monthly_leavers"],
+        group_by: ["department_name"],
+        clock: ["2026-10", "2026-11"],
+        filters: [{ column: "department_name", value: "财务" }],
         presentation: {
-          plot: {
-            kind: "series",
-            layers: [
-              { measure: "active_headcount", mark: "bar" },
-              { measure: "voluntary_turnover_rate", mark: "line" },
-            ],
-          },
+          plot: { kind: "series", layers: [{ measure: "leaver_count", mark: "line" }] },
         },
-      });
-      assert.equal(fixedAxes.ok, true);
-      assert.equal(executions, execAfterThreeAxes);
-      assert.ok(fixedAxes.card);
+      }),
+    );
+    assert.equal(sparse.rows.length, 1);
+    assert.equal(resolvePresentation(sparse).verdict.status, "insufficient_data");
+    const fallback = formatQueryForAgent(sparse).presentation;
+    assert.equal(fallback.mode, "table");
+    assert.ok(fallback.requested);
+    assert.match(fallback.note ?? "", /1 个观察时点|2 个时点/);
 
-      const badMatrix = await queryTool.execute(admin, {
-        metrics: ["active_headcount"],
+    const emptyChart = okPayload(
+      await service.queries.runAlgebraicQuery(admin, {
+        from: "monthly_workforce_flow",
         clock: "2026-11",
-        group_by: ["organization_name"],
-        presentation: {
-          plot: {
-            kind: "matrix",
-            measure: "active_headcount",
-          },
-        },
-      });
-      assert.equal(badMatrix.ok, false);
-      assert.equal(badMatrix.error.code, "MATRIX_UNSUPPORTED");
-      assert.equal(badMatrix.error.disposition, "retry_with_fix");
-      assert.ok(badMatrix.error.run_id);
-      const execAfterBadMatrix = executions;
-
-      const fixedLine = await queryTool.execute(admin, {
-        from: badMatrix.error.run_id,
-        presentation: {
-          plot: {
-            kind: "series",
-            layers: [{ measure: "active_headcount", mark: "line" }],
-          },
-        },
-      });
-      assert.equal(fixedLine.ok, true);
-      assert.equal(executions, execAfterBadMatrix);
-      assert.equal(
-        PresentationInputSchema.safeParse({
-          plot: (fixedLine.structured.presentation as { plot?: unknown })?.plot,
-        }).success,
-        true,
-      );
-
-      const derivedCol = await queryTool.execute(admin, {
-        metrics: ["monthly_hires"],
-        clock: "2026-11",
-        group_by: ["organization_name"],
-        compare_to: "yoy",
-        presentation: {
-          plot: { kind: "rank", measure: "hire_count__delta" },
-        },
-      });
-      assert.equal(derivedCol.ok, false);
-      assert.equal(derivedCol.error.code, "MEASURE_UNKNOWN");
-      assert.equal(derivedCol.error.disposition, "retry_with_fix");
-      assert.ok(derivedCol.error.run_id);
-      assert.deepEqual(
-        derivedCol.error.plottable_measures?.map((m) => m.key),
-        ["hire_count"],
-      );
-      const execAfterDerived = executions;
-
-      const fixedDelta = await queryTool.execute(admin, {
-        from: derivedCol.error.run_id,
-        presentation: {
-          plot: { kind: "rank", measure: "hire_count", value: "delta" },
-        },
-      });
-      assert.equal(fixedDelta.ok, true);
-      assert.equal(executions, execAfterDerived);
-      assert.ok(
-        fixedDelta.card &&
-          "comparison" in fixedDelta.card.payload &&
-          fixedDelta.card.payload.comparison?.comparable,
-      );
-
-      let healedRunId = "";
-      const { provider } = scripted([
-        function* () {
-          yield call(
-            "query",
-            {
-              metrics: ["active_headcount"],
-              clock: "2026-11",
-              group_by: ["organization_name"],
-              presentation: { plot: { kind: "rank", measure: "unknown_col" } },
-            },
-            "bad",
-          );
-        },
-        function* (request) {
-          const err = JSON.parse(lastToolResult(request)) as {
-            code: string;
-            run_id: string;
-            plottable_measures: { key: string }[];
-          };
-          assert.equal(err.code, "MEASURE_UNKNOWN");
-          assert.ok(err.run_id);
-          assert.equal(err.plottable_measures[0]?.key, "active_headcount");
-          yield call(
-            "query",
-            {
-              from: err.run_id,
-              presentation: { plot: { kind: "rank", measure: "active_headcount" } },
-            },
-            "fixed",
-          );
-        },
-        function* (request) {
-          healedRunId = runIdFrom(request);
-          yield say("已展示各组织在职人数排行图。");
-        },
-      ]);
-      const agent = agentFor(service, db, provider);
-      const events = await converse(agent, admin, { message: "画各组织在职人数排行图" });
-      assert.deepEqual(
-        ofType(events, "card_ref").map((c) => c.run_id),
-        [healedRunId],
-      );
-    }),
-);
-
-test(
-  "场景 6：呈现句柄支持归因（含对比呈现句柄外键安全）、保存视图提案摘要，且数据不足时保留声明并说明",
-  { skip: !HAS_DEMO_DATA },
-  () =>
-    withDemoService(async ({ service, db }) => {
-      const plainPresented = okPayload(
-        await service.queries.runAlgebraicQuery(admin, {
-          metrics: ["active_headcount"],
-          clock: "2026-11",
-          group_by: ["organization_name"],
-          presentation: { plot: { kind: "rank", measure: "active_headcount" } },
-        }),
-      );
-      const attrPlain = await service.attributions.explain(admin, {
-        run_id: plainPresented.run_id,
-      });
-      assert.equal(attrPlain.base_run_id, plainPresented.run_id);
-      const reopenedPlainAttr = await service.cards.openAttribution(admin, attrPlain.run_id);
-      assert.equal(reopenedPlainAttr.run_id, attrPlain.run_id);
-
-      const comparedPresented = okPayload(
-        await service.queries.runAlgebraicQuery(admin, {
-          metrics: ["ytd_voluntary_turnover_rate"],
-          clock: "2026-11",
-          group_by: ["organization_name"],
-          compare_to: "yoy",
-          presentation: {
-            plot: { kind: "rank", measure: "voluntary_turnover_rate", value: "delta" },
-          },
-        }),
-      );
-      const attrCompared = await service.attributions.explain(admin, {
-        run_id: comparedPresented.run_id,
-      });
-      assert.equal(attrCompared.mode, "change");
-      const attrRow = db
-        .prepare("SELECT base_run_id, comparison_id FROM kernel_attribution WHERE id = ?")
-        .get(attrCompared.run_id) as { base_run_id: string; comparison_id: string | null };
-      const presRow = db
-        .prepare("SELECT base_run_id, comparison_id FROM kernel_run_presentation WHERE id = ?")
-        .get(comparedPresented.run_id) as { base_run_id: string; comparison_id: string | null };
-      assert.equal(attrRow.base_run_id, presRow.base_run_id);
-      assert.ok(presRow.comparison_id);
-      assert.equal(attrRow.comparison_id, presRow.comparison_id);
-      assert.notEqual(attrRow.comparison_id, comparedPresented.run_id);
-
-      const surface = createKernelToolSurface({ kernel: service });
-      const saveTool = surface.modelToolsFor(admin).find((t) => t.name === "save_view")!;
-
-      const deltaProposal = await saveTool.propose!(admin, {
-        run_id: comparedPresented.run_id,
-        title: "主动离职率同比差值排行",
-      });
-      assert.ok(deltaProposal.ok);
-      const savedDelta = await service.views.saveViewByIntent(admin, {
-        run_id: comparedPresented.run_id,
-        title: "主动离职率同比差值排行",
-      });
-      assert.ok(savedDelta);
-
-      const currentOverrideProposal = await saveTool.propose!(admin, {
-        run_id: comparedPresented.run_id,
-        title: "主动离职率排行",
-        presentation: { plot: { kind: "rank", measure: "voluntary_turnover_rate" } },
-      });
-      assert.ok(currentOverrideProposal.ok);
-      assert.equal(currentOverrideProposal.change.kind, "view.save");
-      assert.equal(currentOverrideProposal.change.opens?.view, "chart");
-      assert.equal(currentOverrideProposal.change.opens?.summary, "排行条（年初至今主动离职率）");
-
-      const plainProposal = await saveTool.propose!(admin, {
-        run_id: plainPresented.run_id,
-        title: "各组织在职人数排行",
-      });
-      assert.ok(plainProposal.ok);
-      assert.equal(plainProposal.change.kind, "view.save");
-      assert.equal(plainProposal.change.opens?.view, "chart");
-      assert.equal(plainProposal.change.opens?.summary, "排行条（在职人数）");
-
-      const saved = await service.views.saveViewByIntent(admin, {
-        run_id: plainPresented.run_id,
-        title: "各组织在职人数排行",
-      });
-      assert.deepEqual(saved.view_spec.presentation, {
-        plot: { kind: "rank", measure: "active_headcount" },
-      });
-
-      const badSave = await saveTool.propose!(admin, {
-        run_id: plainPresented.run_id,
-        presentation: {
-          plot: { kind: "matrix", measure: "active_headcount" },
-        },
-      });
-      assert.equal(badSave.ok, false);
-      assert.equal(badSave.error.code, "MATRIX_UNSUPPORTED");
-
-      const twoClockTrend = okPayload(
-        await service.queries.runAlgebraicQuery(admin, {
-          from: "monthly_workforce_flow",
-          clock: { kind: "series", points: ["2026-10", "2026-11"] },
-          group_by: [],
-          presentation: {
-            plot: {
-              kind: "series",
-              layers: [
-                { measure: "hire_count", mark: "bar" },
-                { measure: "month_end_headcount", mark: "line" },
-              ],
-            },
-          },
-        }),
-      );
-      assert.deepEqual(twoClockTrend.view_spec.presentation, {
-        plot: {
-          kind: "series",
-          layers: [
-            { measure: "hire_count", mark: "bar" },
-            { measure: "month_end_headcount", mark: "line" },
-          ],
-        },
-      });
-      assert.equal(formatQueryForAgent(twoClockTrend).presentation?.mode, "chart");
-
-      // Both months are published. Finance only has a departure in November.
-      const sparse = okPayload(
-        await service.queries.runAlgebraicQuery(admin, {
-          metrics: ["monthly_leavers"],
-          group_by: ["department_name"],
-          clock: ["2026-10", "2026-11"],
-          filters: [{ column: "department_name", value: "财务" }],
-          presentation: {
-            plot: { kind: "series", layers: [{ measure: "leaver_count", mark: "line" }] },
-          },
-        }),
-      );
-      assert.equal(sparse.rows.length, 1);
-      assert.equal(resolvePresentation(sparse).verdict.status, "insufficient_data");
-      const fallback = formatQueryForAgent(sparse).presentation;
-      assert.equal(fallback.mode, "table");
-      assert.ok(fallback.requested);
-      assert.match(fallback.note ?? "", /1 个观察时点|2 个时点/);
-
-      const emptyChart = okPayload(
-        await service.queries.runAlgebraicQuery(admin, {
-          from: "monthly_workforce_flow",
-          clock: "2026-11",
-          filters: [{ column: "organization_name", value: "不存在的组织" }],
-          presentation: { plot: { kind: "rank", measure: "hire_count" } },
-        }),
-      );
-      assert.deepEqual(emptyChart.view_spec.presentation, {
-        plot: { kind: "rank", measure: "hire_count" },
-      });
-      const emptyFormatted = formatQueryForAgent(emptyChart);
-      assert.equal(emptyFormatted.presentation?.mode, "empty");
-      assert.match(emptyFormatted.presentation?.note ?? "", /0 行/);
-    }),
+        filters: [{ column: "organization_name", value: "不存在的组织" }],
+        presentation: { plot: { kind: "rank", measure: "hire_count" } },
+      }),
+    );
+    assert.deepEqual(emptyChart.view_spec.presentation, {
+      plot: { kind: "rank", measure: "hire_count" },
+    });
+    const emptyFormatted = formatQueryForAgent(emptyChart);
+    assert.equal(emptyFormatted.presentation?.mode, "empty");
+    assert.match(emptyFormatted.presentation?.note ?? "", /0 行/);
+  },
 );
 
 test("核心持久化校验：kernel_run_presentation 幂等复用、leaseRunById 延寿底层运行与对照运行", () =>
@@ -714,226 +698,171 @@ test("核心持久化校验：kernel_run_presentation 幂等复用、leaseRunByI
     assert.equal(refExp.expires_at, farFuture);
   }));
 
-test(
+demoTest(
   "同比查询指定非法列（hire_count__delta）时，审计日志仅写一条且保留主查询、参照期与可复用 run_id",
-  { skip: !HAS_DEMO_DATA },
-  () =>
-    withDemoService(async ({ service, db }) => {
-      const surface = createKernelToolSurface({ kernel: service });
-      const queryTool = surface.modelToolsFor(admin).find((t) => t.name === "query")!;
+  async ({ service, db }) => {
+    const surface = createKernelToolSurface({ kernel: service });
+    const queryTool = surface.modelToolsFor(admin).find((t) => t.name === "query")!;
 
-      const failed = await queryTool.execute(admin, {
-        metrics: ["monthly_hires"],
-        clock: "2026-11",
-        group_by: ["organization_name"],
-        compare_to: "yoy",
-        presentation: { plot: { kind: "rank", measure: "hire_count__delta" } },
-      });
-      assert.equal(failed.ok, false);
-      assert.equal(failed.error.code, "MEASURE_UNKNOWN");
-      assert.ok(failed.error.run_id);
+    const failed = await queryTool.execute(admin, {
+      metrics: ["monthly_hires"],
+      clock: "2026-11",
+      group_by: ["organization_name"],
+      compare_to: "yoy",
+      presentation: { plot: { kind: "rank", measure: "hire_count__delta" } },
+    });
+    assert.equal(failed.ok, false);
+    assert.equal(failed.error.code, "MEASURE_UNKNOWN");
+    assert.ok(failed.error.run_id);
 
-      const audits = db
-        .prepare(
-          "SELECT outcome, error_code, run_id, row_count, request_json FROM kernel_audit_log",
-        )
-        .all() as {
-        outcome: string;
-        error_code: string | null;
-        run_id: string | null;
-        row_count: number | null;
-        request_json: string | null;
-      }[];
-      assert.equal(audits.length, 1, "presentation failure must write exactly one audit entry");
-      const entry = audits[0]!;
-      assert.equal(entry.outcome, "error");
-      assert.equal(entry.error_code, "MEASURE_UNKNOWN");
-      assert.equal(entry.run_id, failed.error.run_id);
-      assert.ok((entry.row_count ?? 0) > 0);
-      assert.ok(entry.request_json);
-      const req = JSON.parse(entry.request_json) as {
-        kind: string;
-        view?: { clock_points?: string[] };
-        reference?: { clock_points?: string[] };
-      };
-      assert.equal(req.kind, "view");
-      assert.deepEqual(req.view?.clock_points, ["2026-11"]);
-      assert.deepEqual(req.reference?.clock_points, ["2025-11"]);
-    }),
+    const audits = db
+      .prepare("SELECT outcome, error_code, run_id, row_count, request_json FROM kernel_audit_log")
+      .all() as {
+      outcome: string;
+      error_code: string | null;
+      run_id: string | null;
+      row_count: number | null;
+      request_json: string | null;
+    }[];
+    assert.equal(audits.length, 1, "presentation failure must write exactly one audit entry");
+    const entry = audits[0]!;
+    assert.equal(entry.outcome, "error");
+    assert.equal(entry.error_code, "MEASURE_UNKNOWN");
+    assert.equal(entry.run_id, failed.error.run_id);
+    assert.ok((entry.row_count ?? 0) > 0);
+    assert.ok(entry.request_json);
+    const req = JSON.parse(entry.request_json) as {
+      kind: string;
+      view?: { clock_points?: string[] };
+      reference?: { clock_points?: string[] };
+    };
+    assert.equal(req.kind, "view");
+    assert.deepEqual(req.view?.clock_points, ["2026-11"]);
+    assert.deepEqual(req.reference?.clock_points, ["2025-11"]);
+  },
 );
 
-test(
+demoTest(
   "内置 Agent 触发呈现失败（TOO_MANY_AXES + ask_user）后零展示卡、留存依赖过 TTL 仍可复用，撤权后会话锁定",
-  { skip: !HAS_DEMO_DATA },
-  () =>
-    withDemoService(async ({ service, db }) => {
-      let failedRunId = "";
-      let failedComparedRunId = "";
-      const { provider } = scripted([
-        function* () {
-          yield call(
-            "query",
-            {
-              metrics: ["active_headcount", "ytd_voluntary_turnover_rate", "avg_age"],
-              clock: "2026-06..2026-11",
-              group_by: [],
-              presentation: {
-                plot: {
-                  kind: "series",
-                  layers: [
-                    { measure: "active_headcount" },
-                    { measure: "voluntary_turnover_rate" },
-                    { measure: "avg_age" },
-                  ],
-                },
+  async ({ service, db }) => {
+    let failedRunId = "";
+    let failedComparedRunId = "";
+    const { provider } = scripted([
+      function* () {
+        yield call(
+          "query",
+          {
+            metrics: ["active_headcount", "ytd_voluntary_turnover_rate", "avg_age"],
+            clock: "2026-06..2026-11",
+            group_by: [],
+            presentation: {
+              plot: {
+                kind: "series",
+                layers: [
+                  { measure: "active_headcount" },
+                  { measure: "voluntary_turnover_rate" },
+                  { measure: "avg_age" },
+                ],
               },
             },
-            "axes_err",
-          );
-        },
-        function* (request) {
-          const err = JSON.parse(lastToolResult(request)) as {
-            code: string;
-            disposition: string;
-            run_id: string;
-          };
-          assert.equal(err.code, "TOO_MANY_AXES");
-          assert.equal(err.disposition, "ask_user");
-          assert.ok(err.run_id);
-          failedRunId = err.run_id;
-          yield call(
-            "query",
-            {
-              metrics: ["monthly_hires"],
-              clock: "2026-11",
-              group_by: ["organization_name"],
-              compare_to: "yoy",
-              presentation: { plot: { kind: "rank", measure: "hire_count__delta" } },
-            },
-            "yoy_err",
-          );
-        },
-        function* (request) {
-          const err = JSON.parse(lastToolResult(request)) as {
-            code: string;
-            run_id: string;
-          };
-          assert.equal(err.code, "MEASURE_UNKNOWN");
-          assert.ok(err.run_id);
-          failedComparedRunId = err.run_id;
-          yield say("当前图表超出最多 2 条数值轴的上限，请确认要保留哪 2 个指标。");
-        },
-      ]);
-
-      const agent = agentFor(service, db, provider);
-      const events = await converse(agent, admin, {
-        message: "把在职人数、主动离职率和平均年龄画在一张趋势图里",
-      });
-      const sessionId = sessionOf(events);
-
-      assert.equal(ofType(events, "card_ref").length, 0);
-      const session = await agent.getSession(admin, sessionId);
-      assert.ok(session);
-      const assistantTurn = session.turns.find((t) => t.role === "assistant");
-      assert.deepEqual(assistantTurn?.cards, []);
-
-      const retained = db
-        .prepare("SELECT run_id, comparison_id, presented FROM kernel_agent_turn_run")
-        .all() as { run_id: string; comparison_id: string | null; presented: number }[];
-      assert.ok(retained.length >= 3);
-      assert.ok(retained.every((r) => r.presented === 0));
-
-      db.prepare("UPDATE kernel_run SET expires_at = '2000-01-01T00:00:00.000Z'").run();
-      new KernelStore(db).purgeExpiredRuns();
-
-      const executeCard = service.queries.executeCard.bind(service.queries);
-      let executions = 0;
-      service.queries.executeCard = ((...args) => {
-        executions++;
-        return executeCard(...args);
-      }) as typeof service.queries.executeCard;
-
-      const fixed = okPayload(
-        await service.queries.runAlgebraicQuery(admin, {
-          from: failedRunId,
-          presentation: {
-            plot: {
-              kind: "series",
-              layers: [
-                { measure: "active_headcount", mark: "bar" },
-                { measure: "voluntary_turnover_rate", mark: "line" },
-              ],
-            },
           },
-        }),
-      );
-      assert.equal(executions, 0, "retained run_id must be reusable past TTL without recompute");
-      assert.equal(fixed.rows.length > 0, true);
-
-      const cmpRow = db
-        .prepare("SELECT reference_run_id FROM kernel_run_comparison WHERE id = ?")
-        .get(failedComparedRunId) as { reference_run_id: string };
-      assert.ok(cmpRow?.reference_run_id);
-      db.prepare(REVOKE_RUN).run(cmpRow.reference_run_id);
-      const locked = await agent.getSession(admin, sessionId);
-      assert.equal(locked?.locked, true);
-    }),
-);
-
-test(
-  "移除对比后残留 rank(delta) 的卡片，再次显式传相同 rank(delta) 仍被拒绝且不发卡、零重算",
-  { skip: !HAS_DEMO_DATA },
-  () =>
-    withDemoService(async ({ service }) => {
-      const surface = createKernelToolSurface({ kernel: service });
-      const queryTool = surface.modelToolsFor(admin).find((t) => t.name === "query")!;
-
-      const comparedDelta = okPayload(
-        await service.queries.runAlgebraicQuery(admin, {
-          metrics: ["ytd_voluntary_turnover_rate"],
-          clock: "2026-11",
-          group_by: ["organization_name"],
-          compare_to: "yoy",
-          presentation: {
-            plot: { kind: "rank", measure: "voluntary_turnover_rate", value: "delta" },
+          "axes_err",
+        );
+      },
+      function* (request) {
+        const err = JSON.parse(lastToolResult(request)) as {
+          code: string;
+          disposition: string;
+          run_id: string;
+        };
+        assert.equal(err.code, "TOO_MANY_AXES");
+        assert.equal(err.disposition, "ask_user");
+        assert.ok(err.run_id);
+        failedRunId = err.run_id;
+        yield call(
+          "query",
+          {
+            metrics: ["monthly_hires"],
+            clock: "2026-11",
+            group_by: ["organization_name"],
+            compare_to: "yoy",
+            presentation: { plot: { kind: "rank", measure: "hire_count__delta" } },
           },
-        }),
-      );
-      const uncompared = okPayload(
-        await service.queries.rerunCard(admin, {
-          run_id: comparedDelta.run_id,
-          compare_to: null,
-        }),
-      );
-      assert.equal(uncompared.comparison, undefined);
-      assert.deepEqual(uncompared.view_spec.presentation, {
-        plot: { kind: "rank", measure: "voluntary_turnover_rate", value: "delta" },
-      });
+          "yoy_err",
+        );
+      },
+      function* (request) {
+        const err = JSON.parse(lastToolResult(request)) as {
+          code: string;
+          run_id: string;
+        };
+        assert.equal(err.code, "MEASURE_UNKNOWN");
+        assert.ok(err.run_id);
+        failedComparedRunId = err.run_id;
+        yield say("当前图表超出最多 2 条数值轴的上限，请确认要保留哪 2 个指标。");
+      },
+    ]);
 
-      const executeCard = service.queries.executeCard.bind(service.queries);
-      let executions = 0;
-      service.queries.executeCard = ((...args) => {
-        executions++;
-        return executeCard(...args);
-      }) as typeof service.queries.executeCard;
+    const agent = agentFor(service, db, provider);
+    const events = await converse(agent, admin, {
+      message: "把在职人数、主动离职率和平均年龄画在一张趋势图里",
+    });
+    const sessionId = sessionOf(events);
 
-      const rejected = await queryTool.execute(admin, {
-        from: uncompared.run_id,
+    assert.equal(ofType(events, "card_ref").length, 0);
+    const session = await agent.getSession(admin, sessionId);
+    assert.ok(session);
+    const assistantTurn = session.turns.find((t) => t.role === "assistant");
+    assert.deepEqual(assistantTurn?.cards, []);
+
+    const retained = db
+      .prepare("SELECT run_id, comparison_id, presented FROM kernel_agent_turn_run")
+      .all() as { run_id: string; comparison_id: string | null; presented: number }[];
+    assert.ok(retained.length >= 3);
+    assert.ok(retained.every((r) => r.presented === 0));
+
+    db.prepare("UPDATE kernel_run SET expires_at = '2000-01-01T00:00:00.000Z'").run();
+    new KernelStore(db).purgeExpiredRuns();
+
+    const executeCard = service.queries.executeCard.bind(service.queries);
+    let executions = 0;
+    service.queries.executeCard = ((...args) => {
+      executions++;
+      return executeCard(...args);
+    }) as typeof service.queries.executeCard;
+
+    const fixed = okPayload(
+      await service.queries.runAlgebraicQuery(admin, {
+        from: failedRunId,
         presentation: {
-          plot: { kind: "rank", measure: "voluntary_turnover_rate", value: "delta" },
+          plot: {
+            kind: "series",
+            layers: [
+              { measure: "active_headcount", mark: "bar" },
+              { measure: "voluntary_turnover_rate", mark: "line" },
+            ],
+          },
         },
-      });
-      assert.equal(rejected.ok, false);
-      assert.equal(rejected.error.code, "DELTA_UNAVAILABLE");
-      assert.equal(rejected.error.run_id, uncompared.run_id);
-      assert.equal(executions, 0);
-    }),
+      }),
+    );
+    assert.equal(executions, 0, "retained run_id must be reusable past TTL without recompute");
+    assert.equal(fixed.rows.length > 0, true);
+
+    const cmpRow = db
+      .prepare("SELECT reference_run_id FROM kernel_run_comparison WHERE id = ?")
+      .get(failedComparedRunId) as { reference_run_id: string };
+    assert.ok(cmpRow?.reference_run_id);
+    db.prepare(REVOKE_RUN).run(cmpRow.reference_run_id);
+    const locked = await agent.getSession(admin, sessionId);
+    assert.equal(locked?.locked, true);
+  },
 );
 
-test("差值排行卡片与当前值排行均可钉到看板", { skip: !HAS_DEMO_DATA }, () =>
-  withDemoService(async ({ service, boards }) => {
-    const surface = createKernelToolSurface({ kernel: service, boards });
-    const boardTool = surface.modelToolsFor(admin).find((t) => t.name === "board")!;
+demoTest(
+  "移除对比后残留 rank(delta) 的卡片，再次显式传相同 rank(delta) 仍被拒绝且不发卡、零重算",
+  async ({ service }) => {
+    const surface = createKernelToolSurface({ kernel: service });
+    const queryTool = surface.modelToolsFor(admin).find((t) => t.name === "query")!;
 
     const comparedDelta = okPayload(
       await service.queries.runAlgebraicQuery(admin, {
@@ -946,26 +875,71 @@ test("差值排行卡片与当前值排行均可钉到看板", { skip: !HAS_DEMO
         },
       }),
     );
+    const uncompared = okPayload(
+      await service.queries.rerunCard(admin, {
+        run_id: comparedDelta.run_id,
+        compare_to: null,
+      }),
+    );
+    assert.equal(uncompared.comparison, undefined);
+    assert.deepEqual(uncompared.view_spec.presentation, {
+      plot: { kind: "rank", measure: "voluntary_turnover_rate", value: "delta" },
+    });
 
-    const deltaTile = await boardTool.propose!(admin, {
-      action: "create",
-      title: "测试看板",
-      tiles: [{ run_id: comparedDelta.run_id }],
+    const executeCard = service.queries.executeCard.bind(service.queries);
+    let executions = 0;
+    service.queries.executeCard = ((...args) => {
+      executions++;
+      return executeCard(...args);
+    }) as typeof service.queries.executeCard;
+
+    const rejected = await queryTool.execute(admin, {
+      from: uncompared.run_id,
+      presentation: {
+        plot: { kind: "rank", measure: "voluntary_turnover_rate", value: "delta" },
+      },
     });
-    assert.ok(deltaTile.ok);
-    const okTile = await boardTool.propose!(admin, {
-      action: "create",
-      title: "测试看板",
-      tiles: [
-        {
-          run_id: comparedDelta.run_id,
-          presentation: { plot: { kind: "rank", measure: "voluntary_turnover_rate" } },
-        },
-      ],
-    });
-    assert.ok(okTile.ok);
-  }),
+    assert.equal(rejected.ok, false);
+    assert.equal(rejected.error.code, "DELTA_UNAVAILABLE");
+    assert.equal(rejected.error.run_id, uncompared.run_id);
+    assert.equal(executions, 0);
+  },
 );
+
+demoTest("差值排行卡片与当前值排行均可钉到看板", async ({ service, boards }) => {
+  const surface = createKernelToolSurface({ kernel: service, boards });
+  const boardTool = surface.modelToolsFor(admin).find((t) => t.name === "board")!;
+
+  const comparedDelta = okPayload(
+    await service.queries.runAlgebraicQuery(admin, {
+      metrics: ["ytd_voluntary_turnover_rate"],
+      clock: "2026-11",
+      group_by: ["organization_name"],
+      compare_to: "yoy",
+      presentation: {
+        plot: { kind: "rank", measure: "voluntary_turnover_rate", value: "delta" },
+      },
+    }),
+  );
+
+  const deltaTile = await boardTool.propose!(admin, {
+    action: "create",
+    title: "测试看板",
+    tiles: [{ run_id: comparedDelta.run_id }],
+  });
+  assert.ok(deltaTile.ok);
+  const okTile = await boardTool.propose!(admin, {
+    action: "create",
+    title: "测试看板",
+    tiles: [
+      {
+        run_id: comparedDelta.run_id,
+        presentation: { plot: { kind: "rank", measure: "voluntary_turnover_rate" } },
+      },
+    ],
+  });
+  assert.ok(okTile.ok);
+});
 
 test("底层运行内嵌 presentation 清除偏好时续租、返回独立句柄且原句柄不变", () =>
   withKernel(async ({ service, db }) => {
@@ -1020,533 +994,521 @@ test("底层运行内嵌 presentation 清除偏好时续租、返回独立句柄
     assert.deepEqual(reopenedLegacy.view_spec.presentation, embeddedPres);
   }));
 
-test(
+demoTest(
   "planned_headcount 同比卡重开与换图快路径均记录完整治理审计事实（unit_id、publication_version、accessed_sources、主/参照查询）",
-  { skip: !HAS_DEMO_DATA },
-  () =>
-    withDemoService(async ({ service, db }) => {
-      const surface = createKernelToolSurface({ kernel: service });
-      const queryTool = surface.modelToolsFor(admin).find((t) => t.name === "query")!;
+  async ({ service, db }) => {
+    const surface = createKernelToolSurface({ kernel: service });
+    const queryTool = surface.modelToolsFor(admin).find((t) => t.name === "query")!;
 
-      const firstFail = await queryTool.execute(admin, {
+    const firstFail = await queryTool.execute(admin, {
+      metrics: ["planned_headcount"],
+      clock: "2026-11",
+      group_by: ["organization_name"],
+      compare_to: "yoy",
+      presentation: { plot: { kind: "rank", measure: "planned_headcount__delta" } },
+    });
+    assert.equal(firstFail.ok, false);
+    assert.equal(firstFail.error.code, "MEASURE_UNKNOWN");
+    assert.ok(firstFail.error.run_id);
+
+    const retryFail = await queryTool.execute(admin, {
+      from: firstFail.error.run_id,
+      presentation: { plot: { kind: "rank", measure: "planned_headcount__delta" } },
+    });
+    assert.equal(retryFail.ok, false);
+    assert.equal(retryFail.error.code, "MEASURE_UNKNOWN");
+    assert.equal(retryFail.error.run_id, firstFail.error.run_id);
+
+    const fixedOk = await queryTool.execute(admin, {
+      from: firstFail.error.run_id,
+      presentation: { plot: { kind: "rank", measure: "planned_headcount", value: "delta" } },
+    });
+    assert.equal(fixedOk.ok, true);
+
+    const audits = db
+      .prepare(
+        "SELECT outcome, error_code, unit_id, publication_version, accessed_sources_json, run_id, request_json FROM kernel_audit_log ORDER BY rowid ASC",
+      )
+      .all() as {
+      outcome: string;
+      error_code: string | null;
+      unit_id: string | null;
+      publication_version: string | null;
+      accessed_sources_json: string | null;
+      run_id: string | null;
+      request_json: string | null;
+    }[];
+    assert.equal(audits.length, 3);
+
+    for (const [idx, entry] of audits.entries()) {
+      assert.equal(entry.unit_id, "planned_headcount", `audit #${idx} must record unit_id`);
+      assert.ok(entry.publication_version, `audit #${idx} must record publication_version`);
+      assert.deepEqual(
+        JSON.parse(entry.accessed_sources_json ?? "[]"),
+        ["headcount_plan"],
+        `audit #${idx} must record headcount_plan accessed source`,
+      );
+      assert.ok(entry.request_json);
+      const req = JSON.parse(entry.request_json) as {
+        kind: string;
+        view?: { clock_points?: string[] };
+        reference?: { clock_points?: string[] };
+      };
+      assert.equal(req.kind, "view");
+      assert.deepEqual(req.view?.clock_points, ["2026-11"]);
+      assert.deepEqual(req.reference?.clock_points, ["2025-11"]);
+    }
+    assert.equal(audits[0]!.outcome, "error");
+    assert.equal(audits[0]!.error_code, "MEASURE_UNKNOWN");
+    assert.equal(audits[1]!.outcome, "error");
+    assert.equal(audits[1]!.error_code, "MEASURE_UNKNOWN");
+    assert.equal(audits[2]!.outcome, "ok");
+    assert.equal(audits[2]!.error_code, null);
+  },
+);
+
+demoTest(
+  "save_view 与 board(add_tile) 按目标时钟结构校验呈现声明与提案摘要，拒绝跨单/多时点不可重放图表",
+  async ({ service, boards }) => {
+    const surface = createKernelToolSurface({ kernel: service, boards });
+    const saveTool = surface.modelToolsFor(admin).find((t) => t.name === "save_view")!;
+    const boardTool = surface.modelToolsFor(admin).find((t) => t.name === "board")!;
+
+    const singleMonthRank = okPayload(
+      await service.queries.runAlgebraicQuery(admin, {
+        metrics: ["active_headcount"],
+        clock: "2026-11",
+        group_by: ["organization_name"],
+        presentation: { plot: { kind: "rank", measure: "active_headcount" } },
+      }),
+    );
+    const badRankSave = await saveTool.propose!(admin, {
+      run_id: singleMonthRank.run_id,
+      title: "近 6 月组织在职排行",
+      trailing_window: "last_6_months",
+    });
+    assert.equal(badRankSave.ok, false);
+    assert.equal(badRankSave.error.code, "RANK_UNSUPPORTED");
+
+    const okSeriesSave = await saveTool.propose!(admin, {
+      run_id: singleMonthRank.run_id,
+      title: "近 6 月组织在职趋势",
+      trailing_window: "last_6_months",
+      presentation: { plot: { kind: "series", layers: [{ measure: "active_headcount" }] } },
+    });
+    assert.ok(okSeriesSave.ok);
+    assert.equal(okSeriesSave.change.kind, "view.save");
+    assert.equal(okSeriesSave.change.opens?.view, "chart");
+    assert.equal(okSeriesSave.change.opens?.summary, "折线图（事业部（一级组织） × 在职人数）");
+    const savedTrend = await service.views.saveViewByIntent(admin, {
+      run_id: singleMonthRank.run_id,
+      title: "近 6 月组织在职趋势",
+      trailing_window: "last_6_months",
+      presentation: { plot: { kind: "series", layers: [{ measure: "active_headcount" }] } },
+    });
+    const replayedTrend = await service.queries.runArtifactCard(admin, {
+      artifact_id: savedTrend.id,
+    });
+    assert.ok(replayedTrend.ok);
+    const replayedPres = formatQueryForAgent(replayedTrend.payload).presentation;
+    assert.ok(replayedPres && "summary" in replayedPres);
+    assert.equal(replayedPres.summary, okSeriesSave.change.opens?.summary);
+
+    const sixMonthLine = okPayload(
+      await service.queries.runAlgebraicQuery(admin, {
+        metrics: ["active_headcount"],
+        clock: "2026-06..2026-11",
+        group_by: [],
+        presentation: {
+          plot: { kind: "series", layers: [{ measure: "active_headcount", mark: "line" }] },
+        },
+      }),
+    );
+    const badLineSave = await saveTool.propose!(admin, {
+      run_id: sixMonthLine.run_id,
+      title: "最新在职折线",
+      trailing_window: "latest",
+    });
+    assert.equal(badLineSave.ok, false);
+    assert.equal(badLineSave.error.code, "SERIES_UNSUPPORTED");
+
+    const okKpiSave = await saveTool.propose!(admin, {
+      run_id: sixMonthLine.run_id,
+      title: "最新在职人数",
+      trailing_window: "latest",
+      presentation: { default_view: "kpi" },
+    });
+    assert.ok(okKpiSave.ok);
+    assert.equal(okKpiSave.change.kind, "view.save");
+    assert.equal(okKpiSave.change.opens?.view, "kpi");
+
+    const irregularLine = okPayload(
+      await service.queries.runAlgebraicQuery(admin, {
+        metrics: ["active_headcount"],
+        clock: { kind: "series", points: ["2026-01", "2026-11"] },
+        group_by: [],
+        presentation: {
+          plot: { kind: "series", layers: [{ measure: "active_headcount", mark: "line" }] },
+        },
+      }),
+    );
+    const dashboard = await boards.create(admin, {
+      title: "动态看板",
+      preset: "dashboard",
+      visibility: "private",
+    });
+    const badTile = await boardTool.propose!(admin, {
+      action: "add_tile",
+      board_id: dashboard.id,
+      tiles: [{ run_id: irregularLine.run_id }],
+    });
+    assert.equal(badTile.ok, false);
+    assert.equal(badTile.error.code, "SERIES_UNSUPPORTED");
+
+    const okDashboardTile = await boardTool.propose!(admin, {
+      action: "add_tile",
+      board_id: dashboard.id,
+      tiles: [{ run_id: irregularLine.run_id, presentation: { default_view: "kpi" } }],
+    });
+    assert.ok(okDashboardTile.ok);
+
+    const okReportTile = await boardTool.propose!(admin, {
+      action: "create",
+      title: "静态汇报",
+      preset: "report",
+      tiles: [{ run_id: irregularLine.run_id }],
+    });
+    assert.ok(okReportTile.ok);
+  },
+);
+
+demoTest(
+  "固定单月区间（2026-11..2026-11）按实际解析时点数判定单时点，允许排行并一致重放；formatQueryForAgent 输出的 plot 原样通过输入校验",
+  async ({ service, boards }) => {
+    const surface = createKernelToolSurface({ kernel: service, boards });
+    const saveTool = surface.modelToolsFor(admin).find((t) => t.name === "save_view")!;
+    const boardTool = surface.modelToolsFor(admin).find((t) => t.name === "board")!;
+
+    const singleMonthRange = okPayload(
+      await service.queries.runAlgebraicQuery(admin, {
+        metrics: ["active_headcount"],
+        clock: "2026-11..2026-11",
+        group_by: ["organization_name"],
+      }),
+    );
+    assert.deepEqual(singleMonthRange.meta.clock_points, ["2026-11"]);
+
+    const dualNominal = okPayload(
+      await service.queries.runAlgebraicQuery(admin, {
+        metrics: ["active_headcount", "ytd_voluntary_turnover_rate"],
+        clock: "2026-11",
+        group_by: ["organization_name"],
+        presentation: {
+          plot: {
+            kind: "series",
+            layers: [{ measure: "active_headcount" }, { measure: "voluntary_turnover_rate" }],
+          },
+        },
+      }),
+    );
+    const formattedDual = formatQueryForAgent(dualNominal);
+    assert.equal(formattedDual.presentation?.mode, "chart");
+    assert.ok("plot" in formattedDual.presentation && formattedDual.presentation.plot);
+    assert.deepEqual(formattedDual.presentation.plot, {
+      kind: "series",
+      layers: [{ measure: "active_headcount" }, { measure: "voluntary_turnover_rate" }],
+    });
+    assert.equal(
+      PresentationInputSchema.safeParse({ plot: formattedDual.presentation.plot }).success,
+      true,
+    );
+
+    const okSave = await saveTool.propose!(admin, {
+      run_id: singleMonthRange.run_id,
+      title: "单月区间在职排行",
+      intent: "snapshot",
+      presentation: { plot: { kind: "rank", measure: "active_headcount" } },
+    });
+    assert.ok(okSave.ok);
+    const committed = await okSave.commit();
+    assert.ok(committed.ok);
+    const replayed = await service.queries.runArtifactCard(admin, {
+      artifact_id: String(committed.structured.view_id),
+    });
+    assert.ok(replayed.ok);
+    assert.equal(resolvePresentation(replayed.payload).verdict.status, "ok");
+
+    const okReport = await boardTool.propose!(admin, {
+      action: "create",
+      title: "单月区间汇报",
+      preset: "report",
+      tiles: [
+        {
+          run_id: singleMonthRange.run_id,
+          presentation: { plot: { kind: "rank", measure: "active_headcount" } },
+        },
+      ],
+    });
+    assert.ok(okReport.ok);
+  },
+);
+
+demoTest(
+  "跨指标对照首次查询（成功/呈现失败/按 run_id 对照）审计均完整合并参照侧访问数据源",
+  async ({ service, db }) => {
+    const surface = createKernelToolSurface({ kernel: service });
+    const queryTool = surface.modelToolsFor(admin).find((t) => t.name === "query")!;
+
+    const okRes = await queryTool.execute(admin, {
+      metrics: ["active_headcount"],
+      clock: "2026-11",
+      group_by: ["organization_name"],
+      compare_to: { metrics: ["planned_headcount"] },
+    });
+    assert.ok(okRes.ok);
+    const firstRow = db
+      .prepare("SELECT accessed_sources_json FROM kernel_audit_log ORDER BY id DESC LIMIT 1")
+      .get() as { accessed_sources_json: string };
+    assert.deepEqual(JSON.parse(firstRow.accessed_sources_json), [
+      "employee_snapshot",
+      "headcount_plan",
+    ]);
+
+    const badRes = await queryTool.execute(admin, {
+      metrics: ["active_headcount"],
+      clock: "2026-11",
+      group_by: ["organization_name"],
+      compare_to: { metrics: ["planned_headcount"] },
+      presentation: { plot: { kind: "rank", measure: "active_headcount__delta" } },
+    });
+    assert.equal(badRes.ok, false);
+    assert.equal(badRes.error.code, "MEASURE_UNKNOWN");
+    const failedRow = db
+      .prepare(
+        "SELECT error_code, accessed_sources_json FROM kernel_audit_log ORDER BY id DESC LIMIT 1",
+      )
+      .get() as { error_code: string | null; accessed_sources_json: string };
+    assert.equal(failedRow.error_code, "MEASURE_UNKNOWN");
+    assert.deepEqual(JSON.parse(failedRow.accessed_sources_json), [
+      "employee_snapshot",
+      "headcount_plan",
+    ]);
+
+    const planRun = okPayload(
+      await service.queries.runAlgebraicQuery(admin, {
         metrics: ["planned_headcount"],
         clock: "2026-11",
         group_by: ["organization_name"],
-        compare_to: "yoy",
-        presentation: { plot: { kind: "rank", measure: "planned_headcount__delta" } },
-      });
-      assert.equal(firstFail.ok, false);
-      assert.equal(firstFail.error.code, "MEASURE_UNKNOWN");
-      assert.ok(firstFail.error.run_id);
-
-      const retryFail = await queryTool.execute(admin, {
-        from: firstFail.error.run_id,
-        presentation: { plot: { kind: "rank", measure: "planned_headcount__delta" } },
-      });
-      assert.equal(retryFail.ok, false);
-      assert.equal(retryFail.error.code, "MEASURE_UNKNOWN");
-      assert.equal(retryFail.error.run_id, firstFail.error.run_id);
-
-      const fixedOk = await queryTool.execute(admin, {
-        from: firstFail.error.run_id,
-        presentation: { plot: { kind: "rank", measure: "planned_headcount", value: "delta" } },
-      });
-      assert.equal(fixedOk.ok, true);
-
-      const audits = db
-        .prepare(
-          "SELECT outcome, error_code, unit_id, publication_version, accessed_sources_json, run_id, request_json FROM kernel_audit_log ORDER BY rowid ASC",
-        )
-        .all() as {
-        outcome: string;
-        error_code: string | null;
-        unit_id: string | null;
-        publication_version: string | null;
-        accessed_sources_json: string | null;
-        run_id: string | null;
-        request_json: string | null;
-      }[];
-      assert.equal(audits.length, 3);
-
-      for (const [idx, entry] of audits.entries()) {
-        assert.equal(entry.unit_id, "planned_headcount", `audit #${idx} must record unit_id`);
-        assert.ok(entry.publication_version, `audit #${idx} must record publication_version`);
-        assert.deepEqual(
-          JSON.parse(entry.accessed_sources_json ?? "[]"),
-          ["headcount_plan"],
-          `audit #${idx} must record headcount_plan accessed source`,
-        );
-        assert.ok(entry.request_json);
-        const req = JSON.parse(entry.request_json) as {
-          kind: string;
-          view?: { clock_points?: string[] };
-          reference?: { clock_points?: string[] };
-        };
-        assert.equal(req.kind, "view");
-        assert.deepEqual(req.view?.clock_points, ["2026-11"]);
-        assert.deepEqual(req.reference?.clock_points, ["2025-11"]);
-      }
-      assert.equal(audits[0]!.outcome, "error");
-      assert.equal(audits[0]!.error_code, "MEASURE_UNKNOWN");
-      assert.equal(audits[1]!.outcome, "error");
-      assert.equal(audits[1]!.error_code, "MEASURE_UNKNOWN");
-      assert.equal(audits[2]!.outcome, "ok");
-      assert.equal(audits[2]!.error_code, null);
-    }),
+      }),
+    );
+    const byRun = await queryTool.execute(admin, {
+      metrics: ["active_headcount"],
+      clock: "2026-11",
+      group_by: ["organization_name"],
+      compare_to: planRun.run_id,
+    });
+    assert.ok(byRun.ok);
+    const refRunRow = db
+      .prepare("SELECT accessed_sources_json FROM kernel_audit_log ORDER BY id DESC LIMIT 1")
+      .get() as { accessed_sources_json: string };
+    assert.deepEqual(JSON.parse(refRunRow.accessed_sources_json), [
+      "employee_snapshot",
+      "headcount_plan",
+    ]);
+  },
 );
 
-test(
-  "save_view 与 board(add_tile) 按目标时钟结构校验呈现声明与提案摘要，拒绝跨单/多时点不可重放图表",
-  { skip: !HAS_DEMO_DATA },
-  () =>
-    withDemoService(async ({ service, boards }) => {
-      const surface = createKernelToolSurface({ kernel: service, boards });
-      const saveTool = surface.modelToolsFor(admin).find((t) => t.name === "save_view")!;
-      const boardTool = surface.modelToolsFor(admin).find((t) => t.name === "board")!;
-
-      const singleMonthRank = okPayload(
-        await service.queries.runAlgebraicQuery(admin, {
-          metrics: ["active_headcount"],
-          clock: "2026-11",
-          group_by: ["organization_name"],
-          presentation: { plot: { kind: "rank", measure: "active_headcount" } },
-        }),
-      );
-      const badRankSave = await saveTool.propose!(admin, {
-        run_id: singleMonthRank.run_id,
-        title: "近 6 月组织在职排行",
-        trailing_window: "last_6_months",
-      });
-      assert.equal(badRankSave.ok, false);
-      assert.equal(badRankSave.error.code, "RANK_UNSUPPORTED");
-
-      const okSeriesSave = await saveTool.propose!(admin, {
-        run_id: singleMonthRank.run_id,
-        title: "近 6 月组织在职趋势",
-        trailing_window: "last_6_months",
-        presentation: { plot: { kind: "series", layers: [{ measure: "active_headcount" }] } },
-      });
-      assert.ok(okSeriesSave.ok);
-      assert.equal(okSeriesSave.change.kind, "view.save");
-      assert.equal(okSeriesSave.change.opens?.view, "chart");
-      assert.equal(okSeriesSave.change.opens?.summary, "折线图（事业部（一级组织） × 在职人数）");
-      const savedTrend = await service.views.saveViewByIntent(admin, {
-        run_id: singleMonthRank.run_id,
-        title: "近 6 月组织在职趋势",
-        trailing_window: "last_6_months",
-        presentation: { plot: { kind: "series", layers: [{ measure: "active_headcount" }] } },
-      });
-      const replayedTrend = await service.queries.runArtifactCard(admin, {
-        artifact_id: savedTrend.id,
-      });
-      assert.ok(replayedTrend.ok);
-      const replayedPres = formatQueryForAgent(replayedTrend.payload).presentation;
-      assert.ok(replayedPres && "summary" in replayedPres);
-      assert.equal(replayedPres.summary, okSeriesSave.change.opens?.summary);
-
-      const sixMonthLine = okPayload(
-        await service.queries.runAlgebraicQuery(admin, {
-          metrics: ["active_headcount"],
-          clock: "2026-06..2026-11",
-          group_by: [],
-          presentation: {
-            plot: { kind: "series", layers: [{ measure: "active_headcount", mark: "line" }] },
-          },
-        }),
-      );
-      const badLineSave = await saveTool.propose!(admin, {
-        run_id: sixMonthLine.run_id,
-        title: "最新在职折线",
-        trailing_window: "latest",
-      });
-      assert.equal(badLineSave.ok, false);
-      assert.equal(badLineSave.error.code, "SERIES_UNSUPPORTED");
-
-      const okKpiSave = await saveTool.propose!(admin, {
-        run_id: sixMonthLine.run_id,
-        title: "最新在职人数",
-        trailing_window: "latest",
-        presentation: { default_view: "kpi" },
-      });
-      assert.ok(okKpiSave.ok);
-      assert.equal(okKpiSave.change.kind, "view.save");
-      assert.equal(okKpiSave.change.opens?.view, "kpi");
-
-      const irregularLine = okPayload(
-        await service.queries.runAlgebraicQuery(admin, {
-          metrics: ["active_headcount"],
-          clock: { kind: "series", points: ["2026-01", "2026-11"] },
-          group_by: [],
-          presentation: {
-            plot: { kind: "series", layers: [{ measure: "active_headcount", mark: "line" }] },
-          },
-        }),
-      );
-      const dashboard = await boards.create(admin, {
-        title: "动态看板",
-        preset: "dashboard",
-        visibility: "private",
-      });
-      const badTile = await boardTool.propose!(admin, {
-        action: "add_tile",
-        board_id: dashboard.id,
-        tiles: [{ run_id: irregularLine.run_id }],
-      });
-      assert.equal(badTile.ok, false);
-      assert.equal(badTile.error.code, "SERIES_UNSUPPORTED");
-
-      const okDashboardTile = await boardTool.propose!(admin, {
-        action: "add_tile",
-        board_id: dashboard.id,
-        tiles: [{ run_id: irregularLine.run_id, presentation: { default_view: "kpi" } }],
-      });
-      assert.ok(okDashboardTile.ok);
-
-      const okReportTile = await boardTool.propose!(admin, {
-        action: "create",
-        title: "静态汇报",
-        preset: "report",
-        tiles: [{ run_id: irregularLine.run_id }],
-      });
-      assert.ok(okReportTile.ok);
-    }),
-);
-
-test(
-  "固定单月区间（2026-11..2026-11）按实际解析时点数判定单时点，允许排行并一致重放；formatQueryForAgent 输出的 plot 原样通过输入校验",
-  { skip: !HAS_DEMO_DATA },
-  () =>
-    withDemoService(async ({ service, boards }) => {
-      const surface = createKernelToolSurface({ kernel: service, boards });
-      const saveTool = surface.modelToolsFor(admin).find((t) => t.name === "save_view")!;
-      const boardTool = surface.modelToolsFor(admin).find((t) => t.name === "board")!;
-
-      const singleMonthRange = okPayload(
-        await service.queries.runAlgebraicQuery(admin, {
-          metrics: ["active_headcount"],
-          clock: "2026-11..2026-11",
-          group_by: ["organization_name"],
-        }),
-      );
-      assert.deepEqual(singleMonthRange.meta.clock_points, ["2026-11"]);
-
-      const dualNominal = okPayload(
-        await service.queries.runAlgebraicQuery(admin, {
-          metrics: ["active_headcount", "ytd_voluntary_turnover_rate"],
-          clock: "2026-11",
-          group_by: ["organization_name"],
-          presentation: {
-            plot: {
-              kind: "series",
-              layers: [{ measure: "active_headcount" }, { measure: "voluntary_turnover_rate" }],
-            },
-          },
-        }),
-      );
-      const formattedDual = formatQueryForAgent(dualNominal);
-      assert.equal(formattedDual.presentation?.mode, "chart");
-      assert.ok("plot" in formattedDual.presentation && formattedDual.presentation.plot);
-      assert.deepEqual(formattedDual.presentation.plot, {
-        kind: "series",
-        layers: [{ measure: "active_headcount" }, { measure: "voluntary_turnover_rate" }],
-      });
-      assert.equal(
-        PresentationInputSchema.safeParse({ plot: formattedDual.presentation.plot }).success,
-        true,
-      );
-
-      const okSave = await saveTool.propose!(admin, {
-        run_id: singleMonthRange.run_id,
-        title: "单月区间在职排行",
-        intent: "snapshot",
-        presentation: { plot: { kind: "rank", measure: "active_headcount" } },
-      });
-      assert.ok(okSave.ok);
-      const committed = await okSave.commit();
-      assert.ok(committed.ok);
-      const replayed = await service.queries.runArtifactCard(admin, {
-        artifact_id: String(committed.structured.view_id),
-      });
-      assert.ok(replayed.ok);
-      assert.equal(resolvePresentation(replayed.payload).verdict.status, "ok");
-
-      const okReport = await boardTool.propose!(admin, {
-        action: "create",
-        title: "单月区间汇报",
-        preset: "report",
-        tiles: [
-          {
-            run_id: singleMonthRange.run_id,
-            presentation: { plot: { kind: "rank", measure: "active_headcount" } },
-          },
-        ],
-      });
-      assert.ok(okReport.ok);
-    }),
-);
-
-test(
-  "跨指标对照首次查询（成功/呈现失败/按 run_id 对照）审计均完整合并参照侧访问数据源",
-  { skip: !HAS_DEMO_DATA },
-  () =>
-    withDemoService(async ({ service, db }) => {
-      const surface = createKernelToolSurface({ kernel: service });
-      const queryTool = surface.modelToolsFor(admin).find((t) => t.name === "query")!;
-
-      const okRes = await queryTool.execute(admin, {
-        metrics: ["active_headcount"],
-        clock: "2026-11",
-        group_by: ["organization_name"],
-        compare_to: { metrics: ["planned_headcount"] },
-      });
-      assert.ok(okRes.ok);
-      const firstRow = db
-        .prepare("SELECT accessed_sources_json FROM kernel_audit_log ORDER BY id DESC LIMIT 1")
-        .get() as { accessed_sources_json: string };
-      assert.deepEqual(JSON.parse(firstRow.accessed_sources_json), [
-        "employee_snapshot",
-        "headcount_plan",
-      ]);
-
-      const badRes = await queryTool.execute(admin, {
-        metrics: ["active_headcount"],
-        clock: "2026-11",
-        group_by: ["organization_name"],
-        compare_to: { metrics: ["planned_headcount"] },
-        presentation: { plot: { kind: "rank", measure: "active_headcount__delta" } },
-      });
-      assert.equal(badRes.ok, false);
-      assert.equal(badRes.error.code, "MEASURE_UNKNOWN");
-      const failedRow = db
-        .prepare(
-          "SELECT error_code, accessed_sources_json FROM kernel_audit_log ORDER BY id DESC LIMIT 1",
-        )
-        .get() as { error_code: string | null; accessed_sources_json: string };
-      assert.equal(failedRow.error_code, "MEASURE_UNKNOWN");
-      assert.deepEqual(JSON.parse(failedRow.accessed_sources_json), [
-        "employee_snapshot",
-        "headcount_plan",
-      ]);
-
-      const planRun = okPayload(
-        await service.queries.runAlgebraicQuery(admin, {
-          metrics: ["planned_headcount"],
-          clock: "2026-11",
-          group_by: ["organization_name"],
-        }),
-      );
-      const byRun = await queryTool.execute(admin, {
-        metrics: ["active_headcount"],
-        clock: "2026-11",
-        group_by: ["organization_name"],
-        compare_to: planRun.run_id,
-      });
-      assert.ok(byRun.ok);
-      const refRunRow = db
-        .prepare("SELECT accessed_sources_json FROM kernel_audit_log ORDER BY id DESC LIMIT 1")
-        .get() as { accessed_sources_json: string };
-      assert.deepEqual(JSON.parse(refRunRow.accessed_sources_json), [
-        "employee_snapshot",
-        "headcount_plan",
-      ]);
-    }),
-);
-
-test(
+demoTest(
   "多时点跨时钟保存到单时点（latest / 动态看板）按目标时点真实重放校验矩阵嵌套与分类上限",
-  { skip: !HAS_DEMO_DATA },
-  () =>
-    withDemoService(async ({ service, boards }) => {
-      const surface = createKernelToolSurface({ kernel: service, boards });
-      const queryTool = surface.modelToolsFor(admin).find((t) => t.name === "query")!;
-      const saveTool = surface.modelToolsFor(admin).find((t) => t.name === "save_view")!;
-      const boardTool = surface.modelToolsFor(admin).find((t) => t.name === "board")!;
+  async ({ service, boards }) => {
+    const surface = createKernelToolSurface({ kernel: service, boards });
+    const queryTool = surface.modelToolsFor(admin).find((t) => t.name === "query")!;
+    const saveTool = surface.modelToolsFor(admin).find((t) => t.name === "save_view")!;
+    const boardTool = surface.modelToolsFor(admin).find((t) => t.name === "board")!;
 
-      const nestedTrend = await queryTool.execute(admin, {
-        metrics: ["active_headcount"],
-        clock: "2026-06..2026-11",
-        group_by: ["organization_name", "department_name"],
-      });
-      assert.ok(nestedTrend.ok);
-      const badMatrix = await saveTool.execute(admin, {
-        run_id: nestedTrend.structured.run_id,
-        intent: "live",
-        trailing_window: "latest",
-        presentation: { plot: { kind: "matrix", measure: "active_headcount" } },
-      });
-      assert.equal(badMatrix.ok, false);
-      assert.equal(badMatrix.error.code, "MATRIX_UNSUPPORTED");
+    const nestedTrend = await queryTool.execute(admin, {
+      metrics: ["active_headcount"],
+      clock: "2026-06..2026-11",
+      group_by: ["organization_name", "department_name"],
+    });
+    assert.ok(nestedTrend.ok);
+    const badMatrix = await saveTool.execute(admin, {
+      run_id: nestedTrend.structured.run_id,
+      intent: "live",
+      trailing_window: "latest",
+      presentation: { plot: { kind: "matrix", measure: "active_headcount" } },
+    });
+    assert.equal(badMatrix.ok, false);
+    assert.equal(badMatrix.error.code, "MATRIX_UNSUPPORTED");
 
-      const ageTrend = await queryTool.execute(admin, {
-        metrics: ["active_headcount", "avg_age"],
-        clock: "2026-06..2026-11",
-        group_by: ["age"],
-      });
-      assert.ok(ageTrend.ok);
-      const badChart = await saveTool.execute(admin, {
-        run_id: ageTrend.structured.run_id,
-        intent: "live",
-        trailing_window: "latest",
-        presentation: { default_view: "chart" },
-      });
-      assert.equal(badChart.ok, false);
-      assert.equal(badChart.error.code, "SERIES_UNSUPPORTED");
+    const ageTrend = await queryTool.execute(admin, {
+      metrics: ["active_headcount", "avg_age"],
+      clock: "2026-06..2026-11",
+      group_by: ["age"],
+    });
+    assert.ok(ageTrend.ok);
+    const badChart = await saveTool.execute(admin, {
+      run_id: ageTrend.structured.run_id,
+      intent: "live",
+      trailing_window: "latest",
+      presentation: { default_view: "chart" },
+    });
+    assert.equal(badChart.ok, false);
+    assert.equal(badChart.error.code, "SERIES_UNSUPPORTED");
 
-      const irregular = await queryTool.execute(admin, {
-        metrics: ["active_headcount"],
-        clock: ["2026-01", "2026-11"],
-        group_by: ["organization_name", "department_name"],
-      });
-      assert.ok(irregular.ok);
-      const board = await boards.create(admin, {
-        title: "动态测试看板",
-        preset: "dashboard",
-        visibility: "private",
-      });
-      const badTile = await boardTool.propose!(admin, {
-        action: "add_tile",
-        board_id: board.id,
-        tiles: [
-          {
-            run_id: irregular.structured.run_id,
-            presentation: { plot: { kind: "matrix", measure: "active_headcount" } },
-          },
-        ],
-      });
-      assert.equal(badTile.ok, false);
-      assert.equal(badTile.error.code, "MATRIX_UNSUPPORTED");
+    const irregular = await queryTool.execute(admin, {
+      metrics: ["active_headcount"],
+      clock: ["2026-01", "2026-11"],
+      group_by: ["organization_name", "department_name"],
+    });
+    assert.ok(irregular.ok);
+    const board = await boards.create(admin, {
+      title: "动态测试看板",
+      preset: "dashboard",
+      visibility: "private",
+    });
+    const badTile = await boardTool.propose!(admin, {
+      action: "add_tile",
+      board_id: board.id,
+      tiles: [
+        {
+          run_id: irregular.structured.run_id,
+          presentation: { plot: { kind: "matrix", measure: "active_headcount" } },
+        },
+      ],
+    });
+    assert.equal(badTile.ok, false);
+    assert.equal(badTile.error.code, "MATRIX_UNSUPPORTED");
 
-      const designer = await queryTool.execute(admin, {
-        metrics: ["active_headcount", "avg_age"],
-        clock: "2026-09..2026-10",
-        group_by: ["age"],
-        filters: [{ column: "job_title", value: "初级体验设计师" }],
-      });
-      assert.ok(designer.ok);
-      const designerLatest = await saveTool.execute(admin, {
-        run_id: designer.structured.run_id,
-        intent: "live",
-        trailing_window: "latest",
-        presentation: { default_view: "chart" },
-      });
-      assert.equal(designerLatest.ok, false);
-      assert.equal(designerLatest.error.code, "SERIES_UNSUPPORTED");
+    const designer = await queryTool.execute(admin, {
+      metrics: ["active_headcount", "avg_age"],
+      clock: "2026-09..2026-10",
+      group_by: ["age"],
+      filters: [{ column: "job_title", value: "初级体验设计师" }],
+    });
+    assert.ok(designer.ok);
+    const designerLatest = await saveTool.execute(admin, {
+      run_id: designer.structured.run_id,
+      intent: "live",
+      trailing_window: "latest",
+      presentation: { default_view: "chart" },
+    });
+    assert.equal(designerLatest.ok, false);
+    assert.equal(designerLatest.error.code, "SERIES_UNSUPPORTED");
 
-      const designerIrregular = await queryTool.execute(admin, {
-        metrics: ["active_headcount", "avg_age"],
-        clock: ["2024-01", "2026-10"],
-        group_by: ["age"],
-        filters: [{ column: "job_title", value: "初级体验设计师" }],
-      });
-      assert.ok(designerIrregular.ok);
-      const designerBoardTile = await boardTool.propose!(admin, {
-        action: "add_tile",
-        board_id: board.id,
-        tiles: [
-          {
-            run_id: designerIrregular.structured.run_id,
-            presentation: { default_view: "chart" },
-          },
-        ],
-      });
-      assert.equal(designerBoardTile.ok, false);
-      assert.equal(designerBoardTile.error.code, "SERIES_UNSUPPORTED");
+    const designerIrregular = await queryTool.execute(admin, {
+      metrics: ["active_headcount", "avg_age"],
+      clock: ["2024-01", "2026-10"],
+      group_by: ["age"],
+      filters: [{ column: "job_title", value: "初级体验设计师" }],
+    });
+    assert.ok(designerIrregular.ok);
+    const designerBoardTile = await boardTool.propose!(admin, {
+      action: "add_tile",
+      board_id: board.id,
+      tiles: [
+        {
+          run_id: designerIrregular.structured.run_id,
+          presentation: { default_view: "chart" },
+        },
+      ],
+    });
+    assert.equal(designerBoardTile.ok, false);
+    assert.equal(designerBoardTile.error.code, "SERIES_UNSUPPORTED");
 
-      const finance = await queryTool.execute(admin, {
-        metrics: ["active_headcount", "avg_age"],
-        clock: "2026-09..2026-10",
-        group_by: ["age"],
-        filters: [{ column: "job_title", value: "初级财务专员" }],
-      });
-      assert.ok(finance.ok);
-      const financeSaved = await saveTool.execute(admin, {
-        run_id: finance.structured.run_id,
-        title: "初级财务专员年龄结构",
-        intent: "live",
-        trailing_window: "latest",
-        presentation: { default_view: "chart" },
-      });
-      assert.ok(financeSaved.ok);
-      const financeReplayed = await service.queries.runArtifactCard(admin, {
-        artifact_id: String(financeSaved.structured.view_id),
-      });
-      assert.ok(financeReplayed.ok);
-      assert.equal(resolvePresentation(financeReplayed.payload).verdict.status, "ok");
+    const finance = await queryTool.execute(admin, {
+      metrics: ["active_headcount", "avg_age"],
+      clock: "2026-09..2026-10",
+      group_by: ["age"],
+      filters: [{ column: "job_title", value: "初级财务专员" }],
+    });
+    assert.ok(finance.ok);
+    const financeSaved = await saveTool.execute(admin, {
+      run_id: finance.structured.run_id,
+      title: "初级财务专员年龄结构",
+      intent: "live",
+      trailing_window: "latest",
+      presentation: { default_view: "chart" },
+    });
+    assert.ok(financeSaved.ok);
+    const financeReplayed = await service.queries.runArtifactCard(admin, {
+      artifact_id: String(financeSaved.structured.view_id),
+    });
+    assert.ok(financeReplayed.ok);
+    assert.equal(resolvePresentation(financeReplayed.payload).verdict.status, "ok");
 
-      const topLimited = await queryTool.execute(admin, {
-        metrics: ["active_headcount"],
-        clock: "2023-12..2024-01",
-        group_by: ["organization_name", "work_location"],
-        sort: "-active_headcount",
-        limit: 3,
-      });
-      assert.ok(topLimited.ok);
-      const topMatrix = await saveTool.execute(admin, {
-        run_id: topLimited.structured.run_id,
-        intent: "live",
-        trailing_window: "latest",
-        presentation: { plot: { kind: "matrix", measure: "active_headcount" } },
-      });
-      assert.equal(topMatrix.ok, false);
-      assert.equal(topMatrix.error.code, "MATRIX_UNSUPPORTED");
-    }),
+    const topLimited = await queryTool.execute(admin, {
+      metrics: ["active_headcount"],
+      clock: "2023-12..2024-01",
+      group_by: ["organization_name", "work_location"],
+      sort: "-active_headcount",
+      limit: 3,
+    });
+    assert.ok(topLimited.ok);
+    const topMatrix = await saveTool.execute(admin, {
+      run_id: topLimited.structured.run_id,
+      intent: "live",
+      trailing_window: "latest",
+      presentation: { plot: { kind: "matrix", measure: "active_headcount" } },
+    });
+    assert.equal(topMatrix.ok, false);
+    assert.equal(topMatrix.error.code, "MATRIX_UNSUPPORTED");
+  },
 );
 
-test(
+demoTest(
   "主查询与参照命中同一底层运行（自对照）时保留完整主查询审计事实（成功与呈现失败）",
-  { skip: !HAS_DEMO_DATA },
-  () =>
-    withDemoService(async ({ service, db }) => {
-      const surface = createKernelToolSurface({ kernel: service });
-      const queryTool = surface.modelToolsFor(admin).find((t) => t.name === "query")!;
-      const baseInput = {
-        metrics: ["active_headcount"],
-        clock: "2026-11",
-        group_by: ["organization_name"],
-      };
-      const first = await queryTool.execute(admin, baseInput);
-      assert.ok(first.ok);
+  async ({ service, db }) => {
+    const surface = createKernelToolSurface({ kernel: service });
+    const queryTool = surface.modelToolsFor(admin).find((t) => t.name === "query")!;
+    const baseInput = {
+      metrics: ["active_headcount"],
+      clock: "2026-11",
+      group_by: ["organization_name"],
+    };
+    const first = await queryTool.execute(admin, baseInput);
+    assert.ok(first.ok);
 
-      const selfOk = await queryTool.execute(admin, {
-        ...baseInput,
-        compare_to: first.structured.run_id,
-      });
-      assert.ok(selfOk.ok);
-      const okAudit = db
-        .prepare(
-          "SELECT unit_id, unit_version, publication_version FROM kernel_audit_log ORDER BY id DESC LIMIT 1",
-        )
-        .get() as {
-        unit_id: string | null;
-        unit_version: string | null;
-        publication_version: string | null;
-      };
-      assert.equal(okAudit.unit_id, "active_headcount");
-      assert.equal(okAudit.unit_version, "1");
-      assert.ok(okAudit.publication_version);
+    const selfOk = await queryTool.execute(admin, {
+      ...baseInput,
+      compare_to: first.structured.run_id,
+    });
+    assert.ok(selfOk.ok);
+    const okAudit = db
+      .prepare(
+        "SELECT unit_id, unit_version, publication_version FROM kernel_audit_log ORDER BY id DESC LIMIT 1",
+      )
+      .get() as {
+      unit_id: string | null;
+      unit_version: string | null;
+      publication_version: string | null;
+    };
+    assert.equal(okAudit.unit_id, "active_headcount");
+    assert.equal(okAudit.unit_version, "1");
+    assert.ok(okAudit.publication_version);
 
-      const selfBad = await queryTool.execute(admin, {
-        ...baseInput,
-        compare_to: first.structured.run_id,
-        presentation: { plot: { kind: "rank", measure: "bad" } },
-      });
-      assert.equal(selfBad.ok, false);
-      assert.equal(selfBad.error.code, "MEASURE_UNKNOWN");
-      const badAudit = db
-        .prepare(
-          "SELECT error_code, unit_id, unit_version, publication_version FROM kernel_audit_log ORDER BY id DESC LIMIT 1",
-        )
-        .get() as {
-        error_code: string | null;
-        unit_id: string | null;
-        unit_version: string | null;
-        publication_version: string | null;
-      };
-      assert.equal(badAudit.error_code, "MEASURE_UNKNOWN");
-      assert.equal(badAudit.unit_id, "active_headcount");
-      assert.equal(badAudit.unit_version, "1");
-      assert.ok(badAudit.publication_version);
-    }),
+    const selfBad = await queryTool.execute(admin, {
+      ...baseInput,
+      compare_to: first.structured.run_id,
+      presentation: { plot: { kind: "rank", measure: "bad" } },
+    });
+    assert.equal(selfBad.ok, false);
+    assert.equal(selfBad.error.code, "MEASURE_UNKNOWN");
+    const badAudit = db
+      .prepare(
+        "SELECT error_code, unit_id, unit_version, publication_version FROM kernel_audit_log ORDER BY id DESC LIMIT 1",
+      )
+      .get() as {
+      error_code: string | null;
+      unit_id: string | null;
+      unit_version: string | null;
+      publication_version: string | null;
+    };
+    assert.equal(badAudit.error_code, "MEASURE_UNKNOWN");
+    assert.equal(badAudit.unit_id, "active_headcount");
+    assert.equal(badAudit.unit_version, "1");
+    assert.ok(badAudit.publication_version);
+  },
 );
 
 test("跨版本固定口径预检在 default_predicate 漂移时与重放一致返回 409 CONFLICT", () =>

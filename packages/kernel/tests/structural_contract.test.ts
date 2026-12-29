@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { after, describe, test } from "node:test";
+import { afterAll, describe, test } from "bun:test";
 import { buildDefinition } from "../src/engine/definition.ts";
 import { diffDefinitions } from "../src/engine/diff.ts";
 import { logicDigest, unitIdentity } from "../src/engine/digest.ts";
@@ -1350,7 +1350,7 @@ describe("6 · equal ways of writing one recipe", () => {
 
 describe("7 · known figures are held against a run", async () => {
   const fx = await buildFixture();
-  after(() => fx.cleanup());
+  afterAll(() => fx.cleanup());
   const check = async (
     unit: AnalysisUnit,
     ...figures: Pick<FigureCheckSpec, "column" | "expect" | "decimals" | "row_where">[]

@@ -1,6 +1,6 @@
 import { compareSql, logicalViews } from "./reference_check.ts";
 import assert from "node:assert/strict";
-import { after, test } from "node:test";
+import { afterAll, test } from "bun:test";
 import { buildExploreGuide } from "../src/engine/instructions.ts";
 import { compileHybridUnit, formatHybridUnit } from "../src/engine/hybrid.ts";
 import { columnSource, composeView } from "../src/engine/view.ts";
@@ -34,7 +34,7 @@ import { buildFixture, plain, retention18mUnit, VIEWERS } from "./fixture.ts";
 
 const fx = await buildFixture();
 await logicalViews(fx);
-after(() => fx.cleanup());
+afterAll(() => fx.cleanup());
 const registry = new UnitRegistry();
 const ctx = {
   catalog: fx.catalog,

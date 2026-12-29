@@ -4,15 +4,19 @@ PA keeps one public product mainline. Contributions should improve the generic c
 
 ## Development setup
 
+Use uv and the Bun version pinned by `packageManager` in the root [package.json](package.json). Bun runs the CLI, tests and HTTP server directly from TypeScript.
+
 ```sh
 cp .env.example .env
 bun ci
-uv run demo/generate_demo_data.py
+PA_DEMO_AS_OF_MONTH=2026-11 uv run demo/generate_demo_data.py
 bun run validate-package demo --data-dir data/demo_semantic_data
 bun run check
 ```
 
-The complete check formats and lints TypeScript and Python sources; type-checks all packages and tests; runs unit and Demo data tests; builds the browser and server artifacts; and checks the open-source boundary.
+The fixed month matches the Demo regression fixtures in CI. Omit `PA_DEMO_AS_OF_MONTH` to explore data through the previous month.
+
+The complete check verifies formatting, lint rules, types, architecture and the open-source boundary. It runs the Bun and Python tests and builds the browser, SSR and widget assets in `web/dist`.
 
 ## Before opening a change
 

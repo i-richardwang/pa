@@ -1,93 +1,12 @@
-import { afterAll, afterEach, beforeAll, describe, expect, mock, test } from "bun:test";
-import { dirname } from "node:path";
+// @vitest-environment happy-dom
+import { describe, expect, mock, test } from "bun:test";
+import * as rtl from "@testing-library/react";
 import type { CrystalBoxPayload } from "@pa/kernel/protocol";
 import type { DrilldownPage } from "@pa/server/console-protocol";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { Window } from "happy-dom";
-import * as React from "react";
 import * as queriesBarrel from "#/queries";
 import * as exploreQueries from "#/queries/analysis";
-
-const DOM_GLOBALS = [
-  "window",
-  "self",
-  "document",
-  "navigator",
-  "HTMLElement",
-  "SVGElement",
-  "Element",
-  "Node",
-  "Text",
-  "Comment",
-  "DocumentFragment",
-  "Document",
-  "HTMLInputElement",
-  "HTMLButtonElement",
-  "HTMLDivElement",
-  "HTMLSpanElement",
-  "Event",
-  "CustomEvent",
-  "MouseEvent",
-  "KeyboardEvent",
-  "FocusEvent",
-  "PointerEvent",
-  "MutationObserver",
-  "ResizeObserver",
-  "getComputedStyle",
-  "requestAnimationFrame",
-  "cancelAnimationFrame",
-  "NodeFilter",
-  "Range",
-] as const;
-
-function installHappyDom() {
-  const win = new Window({ url: "http://localhost:8788/" });
-  const saved = new Map<string, PropertyDescriptor | undefined>();
-  const globalRecord = globalThis as Record<string, unknown>;
-
-  saved.set(
-    "IS_REACT_ACT_ENVIRONMENT",
-    Object.getOwnPropertyDescriptor(globalThis, "IS_REACT_ACT_ENVIRONMENT"),
-  );
-  Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", {
-    configurable: true,
-    writable: true,
-    value: true,
-  });
-
-  for (const key of DOM_GLOBALS) {
-    saved.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
-    const value =
-      key === "window" || key === "self" ? win : (win as unknown as Record<string, unknown>)[key];
-    if (value !== undefined) {
-      const bound =
-        typeof value === "function" &&
-        (key === "getComputedStyle" ||
-          key === "requestAnimationFrame" ||
-          key === "cancelAnimationFrame")
-          ? value.bind(win)
-          : value;
-      Object.defineProperty(globalThis, key, {
-        configurable: true,
-        writable: true,
-        value: bound,
-      });
-    }
-  }
-
-  return {
-    resetBody() {
-      win.document.body.innerHTML = "";
-    },
-    async teardown() {
-      await win.happyDOM.close();
-      for (const [key, descriptor] of saved) {
-        if (descriptor) Object.defineProperty(globalThis, key, descriptor);
-        else delete globalRecord[key];
-      }
-    },
-  };
-}
+import { RecordsSheet } from "./RecordsSheet";
 
 const samplePayload = {
   run_id: "run_drill_1",
@@ -142,33 +61,6 @@ const pageTwo: DrilldownPage = {
 };
 
 describe("RecordsSheet 实名明细不进入 TanStack Query 缓存", () => {
-  let dom: ReturnType<typeof installHappyDom>;
-  let rtl: typeof import("@testing-library/react/pure");
-  let RecordsSheet: typeof import("./RecordsSheet").RecordsSheet;
-
-  beforeAll(async () => {
-    const baseUiDir = dirname(Bun.resolveSync("@base-ui/react/package.json", import.meta.dir));
-    const isoEffectPath = Bun.resolveSync("@base-ui/utils/useIsoLayoutEffect", baseUiDir);
-    const runLayoutEffect = React.useLayoutEffect;
-    mock.module(isoEffectPath, () => ({
-      useIsoLayoutEffect(effect: React.EffectCallback, deps?: React.DependencyList) {
-        if (typeof document !== "undefined") runLayoutEffect(effect, deps);
-      },
-    }));
-    dom = installHappyDom();
-    rtl = await import("@testing-library/react/pure");
-    ({ RecordsSheet } = await import("./RecordsSheet"));
-  });
-
-  afterEach(() => {
-    rtl.cleanup();
-    dom.resetBody();
-  });
-
-  afterAll(async () => {
-    await dom.teardown();
-  });
-
   test("queries 层不再导出 useInspectRecordsMutation", () => {
     expect("useInspectRecordsMutation" in exploreQueries).toBe(false);
     expect("useInspectRecordsMutation" in queriesBarrel).toBe(false);

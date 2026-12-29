@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test } from "bun:test";
 import {
   agentHandoff,
   alignComparison,
@@ -14,7 +14,7 @@ import { manageBoard } from "../src/kernel/board_actions.ts";
 import { KernelBoardService } from "../src/kernel/boards.ts";
 import { KernelRequestError } from "../src/kernel/errors.ts";
 import { createKernelToolSurface } from "../src/kernel/tools.ts";
-import { HAS_DEMO_DATA, withDemoService } from "./demo_fixture.ts";
+import { demoTest } from "./demo_fixture.ts";
 import {
   HEADCOUNT_UNIT,
   ORG_A_OCTOBER,
@@ -1622,72 +1622,70 @@ test("律 8 · 组织收窄与撤销数据权限包只缩小可见集，任一�
     }
   }));
 
-test("Demo 查询换指标与取消分组清理失效排序，官方身份限定于原视图", { skip: !HAS_DEMO_DATA }, () =>
-  withDemoService(async ({ service }) => {
-    const run = async (input: unknown) =>
-      success(await service.queries.runAlgebraicQuery(admin, input)).payload;
-    const metrics = ["active_headcount"];
-    const sorted = await run({
-      metrics: ["active_fte"],
-      group_by: ["organization_name"],
-      sort: "-active_fte",
-      compare_to: { metrics },
+demoTest("Demo 查询换指标与取消分组清理失效排序，官方身份限定于原视图", async ({ service }) => {
+  const run = async (input: unknown) =>
+    success(await service.queries.runAlgebraicQuery(admin, input)).payload;
+  const metrics = ["active_headcount"];
+  const sorted = await run({
+    metrics: ["active_fte"],
+    group_by: ["organization_name"],
+    sort: "-active_fte",
+    compare_to: { metrics },
+  });
+  assert.equal(sorted.comparison?.comparable, false);
+  const swapped = await run({ from: sorted.run_id, metrics });
+  assert.equal(swapped.view_spec?.sort, undefined);
+  assert.ok(swapped.rows.length && swapped.rows[0]?.active_headcount);
+  {
+    const group_by = ["organization_name"];
+    const grouped = await run({ metrics, group_by, sort: "+organization_name" });
+    const overall = await run({ from: grouped.run_id, group_by: [] });
+    assert.equal(overall.view_spec?.sort, undefined);
+    assert.equal(overall.rows.length, 1);
+    const rerun = success(
+      await service.queries.rerunCard(admin, { run_id: grouped.run_id, group_by: [] }),
+    ).payload;
+    assert.equal(rerun.view_spec?.sort, undefined);
+    assert.deepEqual(rerun.view_spec?.group_by, []);
+    assert.deepEqual(rerun.rows, overall.rows);
+  }
+  const from = "workforce_structure_by_level";
+  const official = (await run({ from })).view_spec!;
+  assert.equal(official.space, "official");
+  assert.ok(official.domain && official.description);
+  assert.deepEqual((await run({ from, filters: [] })).view_spec, official);
+  const unrankedLimit = await service.queries.runAlgebraicQuery(admin, { from, limit: 1 });
+  assert.equal(unrankedLimit.ok, false);
+  if (!unrankedLimit.ok) assert.equal(unrankedLimit.diagnostics[0]?.disposition, "ask_user");
+  for (const patch of [
+    { group_by: ["organization_name"] },
+    { clock: "2026-10" },
+    { sort: "-active_headcount" },
+    { sort: "-active_headcount", limit: 1 },
+    { org_scope: [{ kind: "scoped", organizations: ["产品与技术事业部"] }] },
+  ]) {
+    const modified = (await run({ from, ...patch })).view_spec!;
+    assert.equal(modified.space, "personal");
+    assert.notEqual(modified.id, official.id);
+    assert.notEqual(modified.title, official.title);
+    assert.equal(modified.domain, undefined);
+    assert.equal(modified.description, undefined);
+  }
+  const fresh = (await run({ from, metrics })).view_spec!;
+  assert.match(fresh.id, /^view_[a-f0-9]{8}$/);
+  assert.notEqual(fresh.id, official.id);
+  assert.equal(fresh.space, "personal");
+  assert.equal(fresh.title, "在职人数");
+  for (const key of ["domain", "description", "presentation", "assertions", "invariants"])
+    assert.ok(!Object.hasOwn(fresh, key));
+  const cohort = "hire_cohort_retention";
+  const year = (hire_year: number) => ({ unit_id: cohort, params: { hire_year } });
+  for (const metric of [cohort, year(2024)]) {
+    const { comparison } = await run({
+      metrics: [metric],
+      compare_to: { metrics: [year(2023)] },
     });
-    assert.equal(sorted.comparison?.comparable, false);
-    const swapped = await run({ from: sorted.run_id, metrics });
-    assert.equal(swapped.view_spec?.sort, undefined);
-    assert.ok(swapped.rows.length && swapped.rows[0]?.active_headcount);
-    {
-      const group_by = ["organization_name"];
-      const grouped = await run({ metrics, group_by, sort: "+organization_name" });
-      const overall = await run({ from: grouped.run_id, group_by: [] });
-      assert.equal(overall.view_spec?.sort, undefined);
-      assert.equal(overall.rows.length, 1);
-      const rerun = success(
-        await service.queries.rerunCard(admin, { run_id: grouped.run_id, group_by: [] }),
-      ).payload;
-      assert.equal(rerun.view_spec?.sort, undefined);
-      assert.deepEqual(rerun.view_spec?.group_by, []);
-      assert.deepEqual(rerun.rows, overall.rows);
-    }
-    const from = "workforce_structure_by_level";
-    const official = (await run({ from })).view_spec!;
-    assert.equal(official.space, "official");
-    assert.ok(official.domain && official.description);
-    assert.deepEqual((await run({ from, filters: [] })).view_spec, official);
-    const unrankedLimit = await service.queries.runAlgebraicQuery(admin, { from, limit: 1 });
-    assert.equal(unrankedLimit.ok, false);
-    if (!unrankedLimit.ok) assert.equal(unrankedLimit.diagnostics[0]?.disposition, "ask_user");
-    for (const patch of [
-      { group_by: ["organization_name"] },
-      { clock: "2026-10" },
-      { sort: "-active_headcount" },
-      { sort: "-active_headcount", limit: 1 },
-      { org_scope: [{ kind: "scoped", organizations: ["产品与技术事业部"] }] },
-    ]) {
-      const modified = (await run({ from, ...patch })).view_spec!;
-      assert.equal(modified.space, "personal");
-      assert.notEqual(modified.id, official.id);
-      assert.notEqual(modified.title, official.title);
-      assert.equal(modified.domain, undefined);
-      assert.equal(modified.description, undefined);
-    }
-    const fresh = (await run({ from, metrics })).view_spec!;
-    assert.match(fresh.id, /^view_[a-f0-9]{8}$/);
-    assert.notEqual(fresh.id, official.id);
-    assert.equal(fresh.space, "personal");
-    assert.equal(fresh.title, "在职人数");
-    for (const key of ["domain", "description", "presentation", "assertions", "invariants"])
-      assert.ok(!Object.hasOwn(fresh, key));
-    const cohort = "hire_cohort_retention";
-    const year = (hire_year: number) => ({ unit_id: cohort, params: { hire_year } });
-    for (const metric of [cohort, year(2024)]) {
-      const { comparison } = await run({
-        metrics: [metric],
-        compare_to: { metrics: [year(2023)] },
-      });
-      assert.equal(comparison?.current_label, "入职年份=2024");
-      assert.equal(comparison?.reference_label, "入职年份=2023");
-    }
-  }),
-);
+    assert.equal(comparison?.current_label, "入职年份=2024");
+    assert.equal(comparison?.reference_label, "入职年份=2023");
+  }
+});

@@ -1,101 +1,14 @@
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, mock, test } from "bun:test";
-import { dirname, resolve } from "node:path";
+// @vitest-environment happy-dom
+import { afterAll, beforeAll, beforeEach, describe, expect, mock, test } from "bun:test";
+import * as rtl from "../../../tests/query_dom";
+import { resolve } from "node:path";
 import type { CrystalBoxPayload, ScopedOrgScope } from "@pa/kernel/protocol";
 import { UNTOLD } from "../../../tests/definitions";
 import { type CardHost, type CardVisit, cardVisit } from "@pa/result-view";
 import * as resultView from "@pa/result-view";
-import {
-  defaultScheduler,
-  notifyManager,
-  QueryClient,
-  QueryClientProvider,
-} from "@tanstack/react-query";
-import { Window } from "happy-dom";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import * as React from "react";
 import type { ExploreSearch } from "./explore_model";
-
-const DOM_GLOBALS = [
-  "window",
-  "self",
-  "document",
-  "navigator",
-  "HTMLElement",
-  "SVGElement",
-  "Element",
-  "Node",
-  "Text",
-  "Comment",
-  "DocumentFragment",
-  "Document",
-  "HTMLInputElement",
-  "HTMLTextAreaElement",
-  "HTMLButtonElement",
-  "HTMLDivElement",
-  "HTMLSpanElement",
-  "Event",
-  "CustomEvent",
-  "MouseEvent",
-  "KeyboardEvent",
-  "FocusEvent",
-  "PointerEvent",
-  "InputEvent",
-  "MutationObserver",
-  "ResizeObserver",
-  "getComputedStyle",
-  "requestAnimationFrame",
-  "cancelAnimationFrame",
-  "NodeFilter",
-  "Range",
-] as const;
-
-function installHappyDom() {
-  const win = new Window({ url: "http://localhost:8788/" });
-  const saved = new Map<string, PropertyDescriptor | undefined>();
-  const globalRecord = globalThis as Record<string, unknown>;
-
-  saved.set(
-    "IS_REACT_ACT_ENVIRONMENT",
-    Object.getOwnPropertyDescriptor(globalThis, "IS_REACT_ACT_ENVIRONMENT"),
-  );
-  Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", {
-    configurable: true,
-    writable: true,
-    value: true,
-  });
-
-  for (const key of DOM_GLOBALS) {
-    saved.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
-    const value =
-      key === "window" || key === "self" ? win : (win as unknown as Record<string, unknown>)[key];
-    if (value !== undefined) {
-      const bound =
-        typeof value === "function" &&
-        (key === "getComputedStyle" ||
-          key === "requestAnimationFrame" ||
-          key === "cancelAnimationFrame")
-          ? value.bind(win)
-          : value;
-      Object.defineProperty(globalThis, key, {
-        configurable: true,
-        writable: true,
-        value: bound,
-      });
-    }
-  }
-
-  return {
-    resetBody() {
-      win.document.body.innerHTML = "";
-    },
-    async teardown() {
-      await win.happyDOM.close();
-      for (const [key, descriptor] of saved) {
-        if (descriptor) Object.defineProperty(globalThis, key, descriptor);
-        else delete globalRecord[key];
-      }
-    },
-  };
-}
 
 const ORG_A: ScopedOrgScope = { kind: "scoped", organizations: ["Org A"] };
 
@@ -138,8 +51,6 @@ type Request = {
 };
 
 describe("卡片请求的取消与取代", () => {
-  let dom: ReturnType<typeof installHappyDom>;
-  let rtl: typeof import("@testing-library/react/pure");
   let LiveCard: typeof import("#/shared/LiveCard").LiveCard;
   let ShellChrome: typeof import("../../../tests/shell_chrome").ShellChrome;
   let ExplorePage: typeof import("./ExplorePage").ExplorePage;
@@ -166,15 +77,6 @@ describe("卡片请求的取消与取代", () => {
       });
 
   beforeAll(async () => {
-    const baseUiDir = dirname(Bun.resolveSync("@base-ui/react/package.json", import.meta.dir));
-    const isoEffectPath = Bun.resolveSync("@base-ui/utils/useIsoLayoutEffect", baseUiDir);
-    const runLayoutEffect = React.useLayoutEffect;
-    mock.module(isoEffectPath, () => ({
-      useIsoLayoutEffect(effect: React.EffectCallback, deps?: React.DependencyList) {
-        if (typeof document !== "undefined") runLayoutEffect(effect, deps);
-      },
-    }));
-
     for (const path of [exploreFnPath, sessionFnPath])
       originals.set(path, { ...(await import(path)) });
     originals.set("@pa/result-view", { ...resultView });
@@ -219,10 +121,6 @@ describe("卡片请求的取消与取代", () => {
       },
     }));
 
-    // Answers reach the page in microtasks, which `act` drains; on a timer they would land after it.
-    notifyManager.setScheduler(queueMicrotask);
-    dom = installHappyDom();
-    rtl = await import("@testing-library/react/pure");
     ({ LiveCard } = await import("#/shared/LiveCard"));
     ({ ShellChrome } = await import("../../../tests/shell_chrome"));
     ({ ExplorePage } = await import("./ExplorePage"));
@@ -233,15 +131,8 @@ describe("卡片请求的取消与取代", () => {
     requests = [];
   });
 
-  afterEach(() => {
-    rtl.cleanup();
-    dom.resetBody();
-  });
-
-  afterAll(async () => {
-    notifyManager.setScheduler(defaultScheduler);
+  afterAll(() => {
     for (const [path, exports] of originals) mock.module(path, () => exports);
-    await dom.teardown();
   });
 
   const inQueryClient = (children: React.ReactNode) => (

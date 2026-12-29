@@ -1,4 +1,6 @@
+// @vitest-environment happy-dom
 import { afterAll, afterEach, beforeAll, describe, expect, mock, test } from "bun:test";
+import * as rtl from "../../../tests/query_dom";
 import { resolve } from "node:path";
 import type {
   AccessPack,
@@ -9,7 +11,6 @@ import type {
 } from "@pa/server/console-protocol";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useState } from "react";
-import { installHappyDom } from "../../../tests/happy_dom";
 import { AppClientError } from "#/lib/errors";
 import type { AccessPackCatalogState } from "./access_packs_helpers";
 
@@ -124,8 +125,6 @@ const INITIAL_PACKS: AccessPack[] = [
 describe("数据权限包管理与成员权限配置组件", () => {
   const adminFnPath = resolve(import.meta.dir, "../../functions/admin.ts");
   let originalAdminExports: Record<string, unknown>;
-  let teardown: () => Promise<void>;
-  let rtl: typeof import("@testing-library/react/pure");
   let AccessPacksPanel: typeof import("./AccessPacksPanel").AccessPacksPanel;
   let AccessPackEditorSheet: typeof import("./AccessPackEditorSheet").AccessPackEditorSheet;
   let UserPermissionFieldsMod: typeof import("./UserPermissionFields");
@@ -207,8 +206,6 @@ describe("数据权限包管理与成员权限配置组件", () => {
       },
     }));
 
-    teardown = installHappyDom();
-    rtl = await import("@testing-library/react/pure");
     ({ AccessPacksPanel } = await import("./AccessPacksPanel"));
     ({ AccessPackEditorSheet } = await import("./AccessPackEditorSheet"));
     UserPermissionFieldsMod = await import("./UserPermissionFields");
@@ -216,7 +213,6 @@ describe("数据权限包管理与成员权限配置组件", () => {
   });
 
   afterEach(() => {
-    rtl.cleanup();
     createdPayloads = [];
     updatedPayloads = [];
     deletedPayloads = [];
@@ -225,9 +221,8 @@ describe("数据权限包管理与成员权限配置组件", () => {
     updateOverride = null;
   });
 
-  afterAll(async () => {
+  afterAll(() => {
     mock.module(adminFnPath, () => originalAdminExports);
-    await teardown();
   });
 
   function HeaderActions() {
@@ -675,26 +670,28 @@ describe("数据权限包管理与成员权限配置组件", () => {
 
   test("生效权限预览仅提醒本次已授权且不支持部门范围的数据表", async () => {
     const { AccessFields } = UserPermissionFieldsMod;
-    const { baseElement } = renderQuery(
-      <AccessFields
-        catalogSources={CATALOG_SOURCES.map((source) => ({
-          ...source,
-          org_scope_level: source.id === "employee_snapshot" ? "department" : "organization",
-        }))}
-        directory={{
-          data: { organizations: ["研发中心"], departments: [] },
-          isLoading: false,
-          error: null,
-          retry: () => {},
-        }}
-        grant={{
-          role: "user",
-          orgScope: { kind: "scoped", department_ids: ["dev"] },
-          packIds: ["pack_core"],
-        }}
-        onChange={() => {}}
-        packs={INITIAL_PACKS}
-      />,
+    const { baseElement } = await rtl.act(async () =>
+      renderQuery(
+        <AccessFields
+          catalogSources={CATALOG_SOURCES.map((source) => ({
+            ...source,
+            org_scope_level: source.id === "employee_snapshot" ? "department" : "organization",
+          }))}
+          directory={{
+            data: { organizations: ["研发中心"], departments: [] },
+            isLoading: false,
+            error: null,
+            retry: () => {},
+          }}
+          grant={{
+            role: "user",
+            orgScope: { kind: "scoped", department_ids: ["dev"] },
+            packIds: ["pack_core"],
+          }}
+          onChange={() => {}}
+          packs={INITIAL_PACKS}
+        />,
+      ),
     );
     const view = rtl.within(baseElement);
     expect(

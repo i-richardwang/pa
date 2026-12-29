@@ -1,5 +1,5 @@
 import { strict as assert } from "node:assert";
-import { test } from "node:test";
+import { test } from "bun:test";
 import {
   CardHostContextSchema,
   type CrystalBoxPayload,
@@ -13,7 +13,7 @@ import { serveKernelMcp } from "../src/kernel/mcp.ts";
 import type { QueryResult } from "../src/kernel/query.ts";
 import type { KernelService } from "../src/kernel/service.ts";
 import type { Principal } from "../src/platform/principal.ts";
-import { DEMO_DATA_DIR, HAS_DEMO_DATA, withDemoService } from "./demo_fixture.ts";
+import { demoTest } from "./demo_fixture.ts";
 import {
   CATALOG,
   filteredHeadcount,
@@ -516,61 +516,59 @@ test("卡片候选值只看主统计对象来源：资格/观测源缺列不挡�
     assert.deepEqual(await values(admin, observedCard.run_id, "job_level"), ["P5", "P6"]);
   }));
 
-test(
+demoTest(
   "demo ytd_leavers 支持按 leave_type 枚举候选值、筛选与分组，其他仅观测或双源指标不泄漏",
-  { skip: !HAS_DEMO_DATA && `missing ${DEMO_DATA_DIR}` },
-  () =>
-    withDemoService(async ({ service }) => {
-      const leavers = ok(
+  async ({ service }) => {
+    const leavers = ok(
+      await service.queries.runAlgebraicQuery(admin, {
+        metrics: ["ytd_leavers"],
+        clock: "2026-11",
+      }),
+    );
+    assert.ok(leavers.controls?.dimensions.some((d) => d.key === "leave_type" && d.groupable));
+    const { values } = await service.queries.listCardDimensionValues(admin, {
+      run_id: leavers.run_id,
+      column: "leave_type",
+    });
+    assert.deepEqual(values.toSorted(), ["主动离职", "其他离职", "被动离职"]);
+
+    const grouped = ok(
+      await service.queries.runAlgebraicQuery(admin, {
+        metrics: ["ytd_leavers"],
+        clock: "2026-11",
+        group_by: ["leave_type"],
+        filters: [{ column: "leave_type", op: "eq", value: "主动离职" }],
+      }),
+    );
+    assert.deepEqual(
+      grouped.rows.map((r) => r.leave_type?.value),
+      ["主动离职"],
+    );
+
+    // PII and hidden columns remain closed on ytd_leavers.
+    for (const blocked of ["employee_name", "department_id"]) {
+      const res = await service.queries.listCardDimensionValues(admin, {
+        run_id: leavers.run_id,
+        column: blocked,
+      });
+      assert.deepEqual(res.values, [], blocked);
+    }
+
+    // Observation-only (new_hire_90d_attrition) and dual-population (ytd_total_turnover_rate) do not expose leave_type.
+    for (const metric of ["new_hire_90d_attrition", "ytd_total_turnover_rate"]) {
+      const card = ok(
         await service.queries.runAlgebraicQuery(admin, {
-          metrics: ["ytd_leavers"],
+          metrics: [metric],
           clock: "2026-11",
         }),
       );
-      assert.ok(leavers.controls?.dimensions.some((d) => d.key === "leave_type" && d.groupable));
-      const { values } = await service.queries.listCardDimensionValues(admin, {
-        run_id: leavers.run_id,
+      const res = await service.queries.listCardDimensionValues(admin, {
+        run_id: card.run_id,
         column: "leave_type",
       });
-      assert.deepEqual(values.toSorted(), ["主动离职", "其他离职", "被动离职"]);
-
-      const grouped = ok(
-        await service.queries.runAlgebraicQuery(admin, {
-          metrics: ["ytd_leavers"],
-          clock: "2026-11",
-          group_by: ["leave_type"],
-          filters: [{ column: "leave_type", op: "eq", value: "主动离职" }],
-        }),
-      );
-      assert.deepEqual(
-        grouped.rows.map((r) => r.leave_type?.value),
-        ["主动离职"],
-      );
-
-      // PII and hidden columns remain closed on ytd_leavers.
-      for (const blocked of ["employee_name", "department_id"]) {
-        const res = await service.queries.listCardDimensionValues(admin, {
-          run_id: leavers.run_id,
-          column: blocked,
-        });
-        assert.deepEqual(res.values, [], blocked);
-      }
-
-      // Observation-only (new_hire_90d_attrition) and dual-population (ytd_total_turnover_rate) do not expose leave_type.
-      for (const metric of ["new_hire_90d_attrition", "ytd_total_turnover_rate"]) {
-        const card = ok(
-          await service.queries.runAlgebraicQuery(admin, {
-            metrics: [metric],
-            clock: "2026-11",
-          }),
-        );
-        const res = await service.queries.listCardDimensionValues(admin, {
-          run_id: card.run_id,
-          column: "leave_type",
-        });
-        assert.deepEqual(res.values, [], metric);
-      }
-    }),
+      assert.deepEqual(res.values, [], metric);
+    }
+  },
 );
 
 test("跨来源筛选只提供各来源都允许的值，开放取值不限制其他来源", () =>
@@ -785,39 +783,34 @@ test("枚举值列表遵守字段权限和匿名问卷的样本限制", () =>
     );
   }));
 
-test(
-  "Demo 跨来源、离职率与匿名调研卡片的候选筛选值均可执行",
-  { skip: !HAS_DEMO_DATA && `missing ${DEMO_DATA_DIR}` },
-  () =>
-    withDemoService(async ({ service }) => {
-      const specs = [
-        { metrics: ["active_headcount", "ytd_leavers"], clock: "2026-11", group_by: [] },
-        { metrics: ["ytd_total_turnover_rate"], clock: "2026-11" },
-        { metrics: ["q12_q01_favorability"], clock: "2026-11" },
-      ];
-      for (const spec of specs) {
-        const card = ok(await service.queries.runAlgebraicQuery(admin, spec));
-        const categorical = (card.controls?.dimensions ?? []).filter(
-          (d) => d.scalar === "string" || d.scalar === "boolean",
-        );
-        assert.ok(categorical.length > 0, JSON.stringify(spec));
-        for (const dim of categorical) {
-          const { values } = await service.queries.listCardDimensionValues(admin, {
+demoTest("Demo 跨来源、离职率与匿名调研卡片的候选筛选值均可执行", async ({ service }) => {
+  const specs = [
+    { metrics: ["active_headcount", "ytd_leavers"], clock: "2026-11", group_by: [] },
+    { metrics: ["ytd_total_turnover_rate"], clock: "2026-11" },
+    { metrics: ["q12_q01_favorability"], clock: "2026-11" },
+  ];
+  for (const spec of specs) {
+    const card = ok(await service.queries.runAlgebraicQuery(admin, spec));
+    const categorical = (card.controls?.dimensions ?? []).filter(
+      (d) => d.scalar === "string" || d.scalar === "boolean",
+    );
+    assert.ok(categorical.length > 0, JSON.stringify(spec));
+    for (const dim of categorical) {
+      const { values } = await service.queries.listCardDimensionValues(admin, {
+        run_id: card.run_id,
+        column: dim.key,
+      });
+      assert.ok(values.length > 0, `${JSON.stringify(spec)} -> ${dim.key}`);
+      // Click every value for closed domains and the first value for open dimensions.
+      const toClick = dim.ordered_values?.length ? values : values.slice(0, 1);
+      for (const value of toClick) {
+        ok(
+          await service.queries.rerunCard(admin, {
             run_id: card.run_id,
-            column: dim.key,
-          });
-          assert.ok(values.length > 0, `${JSON.stringify(spec)} -> ${dim.key}`);
-          // Click every value for closed domains and the first value for open dimensions.
-          const toClick = dim.ordered_values?.length ? values : values.slice(0, 1);
-          for (const value of toClick) {
-            ok(
-              await service.queries.rerunCard(admin, {
-                run_id: card.run_id,
-                filters: [{ column: dim.key, op: "eq", value }],
-              }),
-            );
-          }
-        }
+            filters: [{ column: dim.key, op: "eq", value }],
+          }),
+        );
       }
-    }),
-);
+    }
+  }
+});

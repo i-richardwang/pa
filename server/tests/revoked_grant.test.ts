@@ -1,5 +1,5 @@
 import { strict as assert } from "node:assert";
-import { test } from "node:test";
+import { test } from "bun:test";
 import type { CrystalBoxPayload } from "@pa/kernel";
 import { KernelRequestError } from "../src/kernel/errors.ts";
 import type { CardResult } from "../src/kernel/inputs.ts";
@@ -19,7 +19,7 @@ import {
   scripted,
   sessionOf,
 } from "./agent_fixture.ts";
-import { HAS_DEMO_DATA, withDemoService } from "./demo_fixture.ts";
+import { demoTest } from "./demo_fixture.ts";
 import {
   filteredHeadcount,
   ORG_A_OCTOBER,
@@ -40,165 +40,160 @@ async function defined(service: KernelService, principal: Principal, definition:
   return metric;
 }
 
-test(
+demoTest(
   "a card stops naming the metric it derives from once its reader may not read that metric",
-  { skip: !HAS_DEMO_DATA },
-  () =>
-    withDemoService(async ({ service, db }) => {
-      const colsOf = (id: string) =>
-        service.catalog
-          .governance()
-          .adminCatalogSources()
-          .find((s) => s.id === id)!
-          .columns.filter((c) => !c.pii)
-          .map((c) => c.name);
-      upsertAccessPack(db, "demo_base", {
-        name: "demo_base",
-        sources: { employee_snapshot: { columns: colsOf("employee_snapshot") } },
-      });
-      upsertAccessPack(db, "demo_plan", {
-        name: "demo_plan",
-        sources: { headcount_plan: { columns: colsOf("headcount_plan") } },
-      });
-      const cleared: Principal = {
-        userId: "demo_planner",
-        email: "demo_planner@demo.example.test",
-        name: "demo_planner",
-        role: "user",
-        orgScope: { kind: "all" },
-        packIds: ["demo_base", "demo_plan"],
-      };
-      const revoked: Principal = { ...cleared, packIds: ["demo_base"] };
-      // Nothing it reads is sensitive; only where it came from is.
-      const byOrg = (key: string, measure: object) => [
-        { id: "base", op: "scan", source: "employee_snapshot", time: "at(clock)" },
-        {
-          id: "by_org",
-          op: "aggregate",
-          from: "base",
-          by: ["group_by"],
-          measures: { [key]: measure },
-        },
-      ];
-      const { metric_id } = await defined(service, cleared, {
-        title: "月末在岗人数",
-        based_on: { unit_id: "planned_headcount" },
-        steps: byOrg("people", { op: "count_distinct", column: "employee_id", title: "在岗人数" }),
-      });
-      const ask = async (principal: Principal, clock = "2026-11", input: object = {}) =>
-        card(
-          await service.queries.runAlgebraicQuery(principal, {
-            metrics: [metric_id],
-            clock,
-            ...input,
-          }),
-        );
-      // As it reads back from storage, where an absent field is absent and not undefined.
-      const shown: CrystalBoxPayload = JSON.parse(JSON.stringify(await ask(cleared)));
-      const { run_id } = shown;
-      assert.equal(shown.diffs?.[0]?.diff.base.id, "planned_headcount");
-      const recipeOf = (principal: Principal, card: string) =>
-        service.queries.metricRecipe(principal, { run_id: card, measure: "people" });
-      assert.equal(
-        (await recipeOf(cleared, run_id)).recipe.lineage?.parent_id,
-        "planned_headcount",
-      );
-      assert.deepEqual(await service.cards.getCrystalPayload(cleared, run_id), shown);
-
-      // The run holds what it computed, and none of what a card says about it.
-      const { values_json } = db
-        .prepare("SELECT values_json FROM kernel_run WHERE id = ?")
-        .get(run_id) as { values_json: string };
-      const explaining = ["reading", "diffs", "recipe", "title", "trust_badge"];
-      assert.deepEqual(
-        Object.keys(JSON.parse(values_json)).filter((field) => explaining.includes(field)),
-        [],
-      );
-      assert.doesNotMatch(values_json, /planned_headcount|计划编制/);
-
-      const first = await ask(revoked);
-      const again = await ask(revoked);
-      const fresh = await ask(revoked, "2026-10");
-      assert.equal(again.run_id, first.run_id);
-      assert.notEqual(fresh.run_id, first.run_id);
-      const catalog = createKernelToolSurface({ kernel: service })
-        .modelToolsFor(revoked)
-        .find((t) => t.name === "catalog")!;
-      const inspected = await catalog.execute(revoked, { inspect: { run_id, measure: "people" } });
-      assert.ok(inspected.ok, JSON.stringify(inspected));
-      // Several metrics on one card, one of them derived from what its reader may no longer read.
-      const age = await defined(service, cleared, {
-        title: "月末在岗平均年龄",
-        steps: byOrg("age", { op: "avg", column: "age", title: "平均年龄" }),
-      });
-      const several = card(
-        await service.queries.runAlgebraicQuery(cleared, {
-          metrics: [metric_id, age.metric_id],
-          clock: "2026-11",
+  async ({ service, db }) => {
+    const colsOf = (id: string) =>
+      service.catalog
+        .governance()
+        .adminCatalogSources()
+        .find((s) => s.id === id)!
+        .columns.filter((c) => !c.pii)
+        .map((c) => c.name);
+    upsertAccessPack(db, "demo_base", {
+      name: "demo_base",
+      sources: { employee_snapshot: { columns: colsOf("employee_snapshot") } },
+    });
+    upsertAccessPack(db, "demo_plan", {
+      name: "demo_plan",
+      sources: { headcount_plan: { columns: colsOf("headcount_plan") } },
+    });
+    const cleared: Principal = {
+      userId: "demo_planner",
+      email: "demo_planner@demo.example.test",
+      name: "demo_planner",
+      role: "user",
+      orgScope: { kind: "all" },
+      packIds: ["demo_base", "demo_plan"],
+    };
+    const revoked: Principal = { ...cleared, packIds: ["demo_base"] };
+    // Nothing it reads is sensitive; only where it came from is.
+    const byOrg = (key: string, measure: object) => [
+      { id: "base", op: "scan", source: "employee_snapshot", time: "at(clock)" },
+      {
+        id: "by_org",
+        op: "aggregate",
+        from: "base",
+        by: ["group_by"],
+        measures: { [key]: measure },
+      },
+    ];
+    const { metric_id } = await defined(service, cleared, {
+      title: "月末在岗人数",
+      based_on: { unit_id: "planned_headcount" },
+      steps: byOrg("people", { op: "count_distinct", column: "employee_id", title: "在岗人数" }),
+    });
+    const ask = async (principal: Principal, clock = "2026-11", input: object = {}) =>
+      card(
+        await service.queries.runAlgebraicQuery(principal, {
+          metrics: [metric_id],
+          clock,
+          ...input,
         }),
       );
-      assert.match(JSON.stringify(several.diffs), /planned_headcount/);
-      const agent = await service.cards.agentContext(revoked);
-      const cards: Record<string, CrystalBoxPayload> = {
-        stored: await service.cards.getCrystalPayload(revoked, run_id),
-        resolved: (await service.cards.resolveCard(revoked, run_id)).payload,
-        several: await service.cards.getCrystalPayload(revoked, several.run_id),
-        conversation: (await agent.resolveCard(run_id)).payload as CrystalBoxPayload,
-        rerun: card(await service.queries.rerunCard(revoked, { run_id, clock: "2026-10" })),
-        compared: await ask(revoked, "2026-11", { compare_to: "mom" }),
-        first,
-        again,
-        fresh,
-      };
-      for (const [route, payload] of Object.entries(cards)) {
-        assert.equal(payload.diffs, undefined, route);
-        assert.doesNotMatch(
-          JSON.stringify([payload, await recipeOf(revoked, payload.run_id)]),
-          /planned_headcount|计划编制|restricted_plan/,
-          route,
-        );
-      }
-      assert.doesNotMatch(JSON.stringify(inspected.structured), /planned_headcount|计划编制/);
-      assert.deepEqual(cards.several!.rows, several.rows);
-      assert.deepEqual(cards.stored!.rows, shown.rows);
+    // As it reads back from storage, where an absent field is absent and not undefined.
+    const shown: CrystalBoxPayload = JSON.parse(JSON.stringify(await ask(cleared)));
+    const { run_id } = shown;
+    assert.equal(shown.diffs?.[0]?.diff.base.id, "planned_headcount");
+    const recipeOf = (principal: Principal, card: string) =>
+      service.queries.metricRecipe(principal, { run_id: card, measure: "people" });
+    assert.equal((await recipeOf(cleared, run_id)).recipe.lineage?.parent_id, "planned_headcount");
+    assert.deepEqual(await service.cards.getCrystalPayload(cleared, run_id), shown);
 
-      // What leaves the card tells no more than the card: its file and what explains it.
-      const file = await service.queries.exportCsv(revoked, { run_id });
-      assert.equal(file.row_count, shown.rows.length);
-      assert.doesNotMatch(JSON.stringify(file), /planned_headcount|计划编制|restricted_plan/);
-      const before = await service.attributions.explain(cleared, { run_id });
-      const explained = {
-        anew: await service.attributions.explain(revoked, { run_id }),
-        stored: await service.cards.openAttribution(revoked, before.run_id),
-      };
-      for (const [route, attribution] of Object.entries(explained)) {
-        assert.equal(attribution.current_total, before.current_total, route);
-        assert.doesNotMatch(
-          JSON.stringify(attribution),
-          /planned_headcount|计划编制|restricted_plan/,
-          route,
-        );
-      }
-      assert.deepEqual(cards.stored!.reading, shown.reading);
+    // The run holds what it computed, and none of what a card says about it.
+    const { values_json } = db
+      .prepare("SELECT values_json FROM kernel_run WHERE id = ?")
+      .get(run_id) as { values_json: string };
+    const explaining = ["reading", "diffs", "recipe", "title", "trust_badge"];
+    assert.deepEqual(
+      Object.keys(JSON.parse(values_json)).filter((field) => explaining.includes(field)),
+      [],
+    );
+    assert.doesNotMatch(values_json, /planned_headcount|计划编制/);
 
-      // A metric its reader may no longer read has no recipe for them, not even its latest one.
-      const plan = await ask(cleared, "2026-11", { metrics: ["planned_headcount"] });
-      const column = { run_id: plan.run_id, measure: plan.reading.measures[0]!.key };
-      assert.equal(
-        (await service.queries.metricRecipe(cleared, column)).recipe.id,
-        "planned_headcount",
+    const first = await ask(revoked);
+    const again = await ask(revoked);
+    const fresh = await ask(revoked, "2026-10");
+    assert.equal(again.run_id, first.run_id);
+    assert.notEqual(fresh.run_id, first.run_id);
+    const catalog = createKernelToolSurface({ kernel: service })
+      .modelToolsFor(revoked)
+      .find((t) => t.name === "catalog")!;
+    const inspected = await catalog.execute(revoked, { inspect: { run_id, measure: "people" } });
+    assert.ok(inspected.ok, JSON.stringify(inspected));
+    // Several metrics on one card, one of them derived from what its reader may no longer read.
+    const age = await defined(service, cleared, {
+      title: "月末在岗平均年龄",
+      steps: byOrg("age", { op: "avg", column: "age", title: "平均年龄" }),
+    });
+    const several = card(
+      await service.queries.runAlgebraicQuery(cleared, {
+        metrics: [metric_id, age.metric_id],
+        clock: "2026-11",
+      }),
+    );
+    assert.match(JSON.stringify(several.diffs), /planned_headcount/);
+    const agent = await service.cards.agentContext(revoked);
+    const cards: Record<string, CrystalBoxPayload> = {
+      stored: await service.cards.getCrystalPayload(revoked, run_id),
+      resolved: (await service.cards.resolveCard(revoked, run_id)).payload,
+      several: await service.cards.getCrystalPayload(revoked, several.run_id),
+      conversation: (await agent.resolveCard(run_id)).payload as CrystalBoxPayload,
+      rerun: card(await service.queries.rerunCard(revoked, { run_id, clock: "2026-10" })),
+      compared: await ask(revoked, "2026-11", { compare_to: "mom" }),
+      first,
+      again,
+      fresh,
+    };
+    for (const [route, payload] of Object.entries(cards)) {
+      assert.equal(payload.diffs, undefined, route);
+      assert.doesNotMatch(
+        JSON.stringify([payload, await recipeOf(revoked, payload.run_id)]),
+        /planned_headcount|计划编制|restricted_plan/,
+        route,
       );
-      await assert.rejects(
-        service.queries.metricRecipe(revoked, column),
-        (e) => e instanceof KernelRequestError && e.code === "FORBIDDEN",
-      );
-      const refused = await catalog.execute(revoked, { inspect: column });
-      assert.ok(!refused.ok);
-      assert.doesNotMatch(JSON.stringify(refused), /计划编制|"steps"/);
+    }
+    assert.doesNotMatch(JSON.stringify(inspected.structured), /planned_headcount|计划编制/);
+    assert.deepEqual(cards.several!.rows, several.rows);
+    assert.deepEqual(cards.stored!.rows, shown.rows);
 
-      // It is read anew each time, so a grant given back tells the whole again.
-      assert.deepEqual(await service.cards.getCrystalPayload(cleared, run_id), shown);
-    }),
+    // What leaves the card tells no more than the card: its file and what explains it.
+    const file = await service.queries.exportCsv(revoked, { run_id });
+    assert.equal(file.row_count, shown.rows.length);
+    assert.doesNotMatch(JSON.stringify(file), /planned_headcount|计划编制|restricted_plan/);
+    const before = await service.attributions.explain(cleared, { run_id });
+    const explained = {
+      anew: await service.attributions.explain(revoked, { run_id }),
+      stored: await service.cards.openAttribution(revoked, before.run_id),
+    };
+    for (const [route, attribution] of Object.entries(explained)) {
+      assert.equal(attribution.current_total, before.current_total, route);
+      assert.doesNotMatch(
+        JSON.stringify(attribution),
+        /planned_headcount|计划编制|restricted_plan/,
+        route,
+      );
+    }
+    assert.deepEqual(cards.stored!.reading, shown.reading);
+
+    // A metric its reader may no longer read has no recipe for them, not even its latest one.
+    const plan = await ask(cleared, "2026-11", { metrics: ["planned_headcount"] });
+    const column = { run_id: plan.run_id, measure: plan.reading.measures[0]!.key };
+    assert.equal(
+      (await service.queries.metricRecipe(cleared, column)).recipe.id,
+      "planned_headcount",
+    );
+    await assert.rejects(
+      service.queries.metricRecipe(revoked, column),
+      (e) => e instanceof KernelRequestError && e.code === "FORBIDDEN",
+    );
+    const refused = await catalog.execute(revoked, { inspect: column });
+    assert.ok(!refused.ok);
+    assert.doesNotMatch(JSON.stringify(refused), /计划编制|"steps"/);
+
+    // It is read anew each time, so a grant given back tells the whole again.
+    assert.deepEqual(await service.cards.getCrystalPayload(cleared, run_id), shown);
+  },
 );
 
 test("a revision of a metric its author may no longer read tells and takes over nothing of it", () =>

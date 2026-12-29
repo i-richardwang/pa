@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { test } from "node:test";
+import { test } from "bun:test";
 import { APIError } from "better-auth";
 import { readConfig } from "../src/config.ts";
 import {
@@ -113,7 +113,7 @@ test("user administration validates grants and packIds against live kernel gover
         revision: 2,
       });
       const store = new KernelStore(db);
-      const audit = new AuditService(store, () => new Date(), accounts.db);
+      const audit = new AuditService(store, () => new Date(), service.lifecycle, accounts.db);
       for (const action of ["inspect_records", "query"])
         store.audit({ user_id: created.id, action, outcome: "ok" });
       const entries = audit.getAuditOverview(localAdmin, {

@@ -1,5 +1,4 @@
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { apiKey } from "@better-auth/api-key";
 import { cimd } from "@better-auth/cimd";
 import { fetchClientMetadataResource } from "@better-auth/cimd/node";
@@ -56,7 +55,7 @@ function authOptions(config: Config, db: SqliteDatabase, login: LoginPolicy): Op
   return {
     baseURL: config.baseUrl,
     secret: config.authSecret,
-    database: db as BetterAuthOptions["database"],
+    database: db,
     telemetry: { enabled: false },
     disabledPaths: ["/token"],
     trustedOrigins: config.allowedOrigins,
@@ -117,14 +116,11 @@ export async function openAuth(
   deps?: LoginDependencies,
 ): Promise<Accounts> {
   if (!config.authSecret) throw new Error("PA_AUTH_SECRET required for accounts");
-  const db = await openSqlite(join(config.serverDataDir, "auth.db"));
+  const db = openSqlite(join(config.serverDataDir, "auth.db"));
   try {
     const login = createLoginPolicy(config, db, deps);
     const options: Options = { ...authOptions(config, db, login), logger };
-    await migrateDatabase(
-      db,
-      fileURLToPath(new URL("../storage/auth_migrations/", import.meta.url)),
-    );
+    await migrateDatabase(db, join(import.meta.dirname, "../storage/auth_migrations"));
     const auth = betterAuth(options);
     await auth.$context;
     const handle = auth.handler;

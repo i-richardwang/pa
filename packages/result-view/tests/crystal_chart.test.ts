@@ -1,7 +1,7 @@
 import { drawn } from "./_plot.ts";
 import { resolveStagePresentation } from "../src/compiler/stage_presentation.ts";
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test } from "bun:test";
 import type { CrystalBoxPayload, KernelCell, QuantityKind } from "@pa/kernel/protocol";
 import { compileCrystalChart, compileCrystalMatrix } from "../src/compiler/crystal_chart.ts";
 import { readoutModel } from "../src/compiler/readout.ts";

@@ -1,156 +1,13 @@
-import { afterAll, afterEach, beforeAll, describe, expect, mock, test } from "bun:test";
-import { dirname } from "node:path";
-import { Window } from "happy-dom";
-import * as React from "react";
-import { renderToStaticMarkup } from "react-dom/server";
-
-const DOM_GLOBALS = [
-  "window",
-  "self",
-  "document",
-  "navigator",
-  "HTMLElement",
-  "SVGElement",
-  "Element",
-  "Node",
-  "Text",
-  "Comment",
-  "DocumentFragment",
-  "Document",
-  "HTMLInputElement",
-  "HTMLButtonElement",
-  "HTMLDivElement",
-  "HTMLSpanElement",
-  "Event",
-  "CustomEvent",
-  "MouseEvent",
-  "KeyboardEvent",
-  "FocusEvent",
-  "PointerEvent",
-  "InputEvent",
-  "MutationObserver",
-  "ResizeObserver",
-  "getComputedStyle",
-  "requestAnimationFrame",
-  "cancelAnimationFrame",
-  "NodeFilter",
-  "Range",
-] as const;
-
-function installHappyDom(): {
-  resetBody: () => void;
-  teardown: () => Promise<void>;
-} {
-  const win = new Window({ url: "http://localhost:8788/" });
-  const saved = new Map<string, PropertyDescriptor | undefined>();
-  const globalRecord = globalThis as Record<string, unknown>;
-
-  saved.set(
-    "IS_REACT_ACT_ENVIRONMENT",
-    Object.getOwnPropertyDescriptor(globalThis, "IS_REACT_ACT_ENVIRONMENT"),
-  );
-  Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", {
-    configurable: true,
-    writable: true,
-    value: true,
-  });
-
-  for (const key of DOM_GLOBALS) {
-    saved.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
-    const value =
-      key === "window" || key === "self" ? win : (win as unknown as Record<string, unknown>)[key];
-    if (value !== undefined) {
-      const bound =
-        typeof value === "function" &&
-        (key === "getComputedStyle" ||
-          key === "requestAnimationFrame" ||
-          key === "cancelAnimationFrame")
-          ? value.bind(win)
-          : value;
-      Object.defineProperty(globalThis, key, {
-        configurable: true,
-        writable: true,
-        value: bound,
-      });
-    }
-  }
-
-  if (typeof globalRecord.PointerEvent === "undefined") {
-    Object.defineProperty(globalThis, "PointerEvent", {
-      configurable: true,
-      writable: true,
-      value: win.MouseEvent,
-    });
-  }
-  if (typeof globalRecord.ResizeObserver === "undefined") {
-    Object.defineProperty(globalThis, "ResizeObserver", {
-      configurable: true,
-      writable: true,
-      value: class {
-        observe() {}
-        unobserve() {}
-        disconnect() {}
-      },
-    });
-  }
-
-  return {
-    resetBody: () => {
-      win.document.body.innerHTML = "";
-    },
-    teardown: async () => {
-      await win.happyDOM.close();
-      for (const [key, desc] of saved) {
-        if (desc) {
-          Object.defineProperty(globalThis, key, desc);
-        } else {
-          delete globalRecord[key];
-        }
-      }
-    },
-  };
-}
+// @vitest-environment happy-dom
+import { describe, expect, test } from "bun:test";
+import * as rtl from "@testing-library/react";
+import { MonthPicker } from "./month-picker.tsx";
 
 describe("MonthPicker", () => {
-  let dom: ReturnType<typeof installHappyDom>;
-  let rtl: typeof import("@testing-library/react/pure");
-  let picker: typeof import("./month-picker.tsx");
-
-  beforeAll(async () => {
-    // Base UI 在模块首次加载时将 useIsoLayoutEffect 固定为 noop（若先跑了无 DOM 的 SSR 测试）；
-    // 在测试环境中改写为按调用期 document 动态分发，避免测试顺序耦合或全局 DOM 污染。
-    const baseUiDir = dirname(Bun.resolveSync("@base-ui/react/package.json", import.meta.dir));
-    const isoEffectPath = Bun.resolveSync("@base-ui/utils/useIsoLayoutEffect", baseUiDir);
-    const runLayoutEffect = React.useLayoutEffect;
-    mock.module(isoEffectPath, () => ({
-      useIsoLayoutEffect(effect: React.EffectCallback, deps?: React.DependencyList) {
-        if (typeof document !== "undefined") {
-          runLayoutEffect(effect, deps);
-        }
-      },
-    }));
-    dom = installHappyDom();
-    rtl = await import("@testing-library/react/pure");
-    picker = await import("./month-picker.tsx");
-  });
-
-  afterEach(() => {
-    rtl.cleanup();
-    dom.resetBody();
-  });
-
-  afterAll(async () => {
-    await dom.teardown();
-  });
-
   test("停在选中的年份，切换年份后点月份即提交", () => {
     const changes: string[] = [];
     const { baseElement } = rtl.render(
-      <picker.MonthPicker
-        latest="2026-08"
-        onValueChange={(next) => changes.push(next)}
-        value="2025-08"
-      />,
+      <MonthPicker latest="2026-08" onValueChange={(next) => changes.push(next)} value="2025-08" />,
     );
     const view = rtl.within(baseElement);
     expect(view.getByText("2025年")).toBeTruthy();
@@ -163,11 +20,7 @@ describe("MonthPicker", () => {
   test("未选月份时停在最新数据所在年份，更晚的月份不可选，选定后可恢复默认", () => {
     const changes: string[] = [];
     const panel = (value: string) => (
-      <picker.MonthPicker
-        latest="2023-11"
-        onValueChange={(next) => changes.push(next)}
-        value={value}
-      />
+      <MonthPicker latest="2023-11" onValueChange={(next) => changes.push(next)} value={value} />
     );
     const { baseElement, rerender } = rtl.render(panel(""));
     const view = rtl.within(baseElement);
@@ -181,26 +34,4 @@ describe("MonthPicker", () => {
     rtl.fireEvent.click(view.getByRole("button", { name: "恢复默认时点" }));
     expect(changes).toEqual([""]);
   });
-});
-
-test("清理 DOM 后 SSR 渲染不依赖浏览器全局对象", async () => {
-  expect(typeof window).toBe("undefined");
-  const [{ AppShell, Sidebar }, { ToastProvider }, { ToggleGroup, ToggleGroupItem }] =
-    await Promise.all([
-      import("./magpie/components/ui/index"),
-      import("./toast.tsx"),
-      import("./toggle-group.tsx"),
-    ]);
-  const markup = renderToStaticMarkup(
-    <ToastProvider>
-      <AppShell sidebar={<Sidebar logo="PA">导航</Sidebar>}>
-        <ToggleGroup defaultValue={"a"}>
-          <ToggleGroupItem value="a">按月</ToggleGroupItem>
-          <ToggleGroupItem value="b">按季</ToggleGroupItem>
-        </ToggleGroup>
-      </AppShell>
-    </ToastProvider>,
-  );
-  expect(markup).toContain("<nav");
-  expect(markup).toContain('data-slot="toggle-group"');
 });

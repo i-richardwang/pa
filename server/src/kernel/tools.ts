@@ -347,10 +347,11 @@ function toolDefiner(kernel: KernelService) {
     work: () => Promise<R>,
   ): Promise<R | { ok: false; error: DescribedKernelError }> => {
     try {
+      kernel.lifecycle.signal.throwIfAborted();
       envelope.signal?.throwIfAborted();
       return await work();
     } catch (error) {
-      if (envelope.signal?.aborted) throw error;
+      if (kernel.lifecycle.signal.aborted || envelope.signal?.aborted) throw error;
       return { ok: false, error: describeKernelError(error) };
     }
   };
@@ -495,48 +496,47 @@ function toolDefiner(kernel: KernelService) {
             );
           }),
         ),
-      propose: async (principal, input, envelope = {}) => {
-        let planned: KernelToolProposal;
-        try {
-          planned = await attempt(envelope, async () => {
-            const { expect_digest, request } = asked(principal, input);
-            const { dry_run: _, expect_digest: __, ...kept } = input as Record<string, unknown>;
-            const plan = await review(request, expect_digest, envelope);
-            return proposal(
-              principal,
-              request.entry,
-              plan,
-              kept,
-              kernel.audit.accessedSourcesOf(envelope),
-            );
-          });
-        } catch (error) {
-          await kernel.audit
-            .auditedUnlessClaimed(principal, envelope, { action: `tool.${tool.name}` }, () =>
-              Promise.reject(error),
-            )
-            .catch(() => {});
-          throw error;
-        }
-        if (!planned.ok) {
-          await auditTool(kernel, principal, envelope, tool.name, async () => planned);
-        } else if (planned.accessedSources.length && !envelope.proposalId) {
-          await kernel.audit.auditedUnlessClaimed(
-            principal,
-            envelope,
-            { action: `tool.${tool.name}` },
-            async () => ({
-              value: undefined,
-              audit: { accessed_sources: [...planned.accessedSources] },
-            }),
-          );
-        }
-        return planned;
-      },
+      propose: (principal, input, envelope = {}) =>
+        kernel.audit.auditedUnlessClaimed<KernelToolProposal>(
+          principal,
+          envelope,
+          { action: `tool.${tool.name}` },
+          async () => {
+            const planned = await attempt(envelope, async () => {
+              const { expect_digest, request } = asked(principal, input);
+              const { dry_run: _, expect_digest: __, ...kept } = input as Record<string, unknown>;
+              const plan = await review(request, expect_digest, envelope);
+              return proposal(
+                principal,
+                request.entry,
+                plan,
+                kept,
+                kernel.audit.accessedSourcesOf(envelope),
+              );
+            });
+            if (!planned.ok) {
+              return {
+                value: planned,
+                audit: { outcome: "error", error_code: toolErrorCode(planned.error) },
+              };
+            }
+            if (planned.accessedSources.length && !envelope.proposalId) {
+              return {
+                value: planned,
+                audit: { accessed_sources: [...planned.accessedSources] },
+              };
+            }
+            return { value: planned, audit: null };
+          },
+        ),
     };
   }
 
   return { defineTool, defineWriteTool };
+}
+
+function toolErrorCode({ code, diagnostics }: DescribedKernelError): string {
+  return code === "KERNEL_DIAGNOSTICS" ? (diagnostics?.[0]?.code ?? code) : code;
 }
 
 /** Records a tool call that crossed no audit boundary of its own, such as a refused one. */
@@ -555,9 +555,7 @@ export function auditTool(
     async () => {
       const value = await execute();
       if (!value.ok) {
-        const { code, diagnostics } = value.error;
-        const error_code = code === "KERNEL_DIAGNOSTICS" ? (diagnostics?.[0]?.code ?? code) : code;
-        return { value, audit: { outcome: "error", error_code } };
+        return { value, audit: { outcome: "error", error_code: toolErrorCode(value.error) } };
       }
       const { run_id } = value.structured;
       return {

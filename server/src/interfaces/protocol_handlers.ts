@@ -87,6 +87,7 @@ type Dependencies = Pick<
   | "config"
   | "db"
   | "kernel"
+  | "lifecycle"
   | "boards"
   | "terms"
   | "exports"
@@ -143,14 +144,16 @@ function handler(
         if (clientAddress) headers.set("x-pa-peer-ip", clientAddress);
         else headers.delete("x-pa-peer-ip");
         const body = await readBody(request);
-        response = await action(
-          new Request(request.url, {
-            method: request.method,
-            headers,
-            body,
-            signal: request.signal,
-          }),
-          rt,
+        response = await rt.lifecycle.run(() =>
+          action(
+            new Request(request.url, {
+              method: request.method,
+              headers,
+              body,
+              signal: rt.lifecycle.signalFor(request.signal),
+            }),
+            rt,
+          ),
         );
       }
     } catch (error) {

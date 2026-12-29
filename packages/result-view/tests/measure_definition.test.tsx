@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, test } from "bun:test";
+// @vitest-environment happy-dom
+import { describe, expect, test } from "bun:test";
 import { cleanup, fireEvent, act, render } from "./_dom.ts";
 import type { CrystalBoxPayload } from "@pa/kernel/protocol";
 import { TileCaliber } from "../src/components/CardHeader.tsx";
@@ -22,8 +23,6 @@ import {
   pressEscape,
   trend,
 } from "./_card.ts";
-
-afterEach(cleanup);
 
 const HEADCOUNT = "「在职人数」的口径";
 const RATE = "「离职率」的口径";

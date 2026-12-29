@@ -1,14 +1,13 @@
 import assert from "node:assert/strict";
 import { cp, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { test } from "node:test";
+import { spyOn, test } from "bun:test";
 import { DuckDBInstance } from "@duckdb/node-api";
 import { KernelBoardService } from "../src/kernel/boards.ts";
 import { describeKernelError } from "../src/kernel/errors.ts";
 import { signWidgetToken, verifyWidgetToken } from "../src/kernel/mcp.ts";
 import { PublicationManager } from "../src/kernel/publication_manager.ts";
 import { manageBoard } from "../src/kernel/board_actions.ts";
-import { KernelService } from "../src/kernel/service.ts";
 import { sharedToolSurface } from "../src/kernel/tools.ts";
 import { ForbiddenError, UnauthorizedError } from "../src/platform/errors.ts";
 import { upsertAccessPack } from "../src/storage/access_packs.ts";
@@ -39,13 +38,14 @@ test("authentication errors stop the model and widget grants expire at 24h per t
 });
 
 test("publication identity is stable until metadata changes, then integrity is checked again", () =>
-  withKernel(async ({ db, dir, publish }) => {
+  withKernel(async ({ db, dir, publish, service }) => {
     const instance = await DuckDBInstance.create(":memory:");
     try {
       const dataDir = join(dir, "data");
       const publications = new PublicationManager(
         { db, packageDir: join(dir, "package"), dataDir },
         instance,
+        service.lifecycle,
       );
       const first = await publications.snapshot();
       assert.equal(await publications.snapshot(), first);
@@ -87,45 +87,31 @@ test("publication identity is stable until metadata changes, then integrity is c
   }));
 
 test("unit registries reuse parsed versions and refresh on a personal write without leaking across viewers", () =>
-  withKernel(async ({ db, dir }) => {
-    let scans = 0;
-    const service = await KernelService.open({
-      db: {
-        exec: (s) => db.exec(s),
-        close: () => {},
-        prepare: (s) => {
-          if (/FROM kernel_unit WHERE space/.test(s)) scans++;
-          return db.prepare(s);
-        },
-      },
-      packageDir: join(dir, "package"),
-      dataDir: join(dir, "data"),
-    });
-    try {
-      await service.catalog.listSources(admin);
-      assert.equal(scans, 0);
-      await service.metrics.listPersonalMetrics(admin);
-      await service.metrics.listPersonalMetrics(admin);
-      assert.equal(scans, 1);
-      const created = await service.metrics.defineMetric(
-        admin,
-        filteredHeadcount("p5", "job_level = 'P5'", "P5 人数"),
-      );
-      assert.ok(created.ok);
-      assert.equal((await service.metrics.listPersonalMetrics(admin))[0]?.id, created.metric_id);
-      assert.equal(scans, 2);
-      const inspected = await service.metrics.inspectMetric(admin, created.metric_id);
-      assert.equal(inspected.reading.measures[0]?.title, "在职人数");
-      assert.equal(inspected.derived_from?.id, "headcount_by_org");
-      assert.deepEqual(inspected.calls, []);
-      assert.deepEqual(
-        (await service.metrics.inspectMetric(admin, "headcount_by_org")).downstream,
-        [],
-      );
-      assert.deepEqual(await service.metrics.listPersonalMetrics(analystA), []);
-    } finally {
-      service.close();
-    }
+  withKernel(async ({ db, service }) => {
+    using prepare = spyOn(db, "prepare");
+    const scans = () =>
+      prepare.mock.calls.filter(([sql]) => /FROM kernel_unit WHERE space/.test(sql)).length;
+    await service.catalog.listSources(admin);
+    assert.equal(scans(), 0);
+    await service.metrics.listPersonalMetrics(admin);
+    await service.metrics.listPersonalMetrics(admin);
+    assert.equal(scans(), 1);
+    const created = await service.metrics.defineMetric(
+      admin,
+      filteredHeadcount("p5", "job_level = 'P5'", "P5 人数"),
+    );
+    assert.ok(created.ok);
+    assert.equal((await service.metrics.listPersonalMetrics(admin))[0]?.id, created.metric_id);
+    assert.equal(scans(), 2);
+    const inspected = await service.metrics.inspectMetric(admin, created.metric_id);
+    assert.equal(inspected.reading.measures[0]?.title, "在职人数");
+    assert.equal(inspected.derived_from?.id, "headcount_by_org");
+    assert.deepEqual(inspected.calls, []);
+    assert.deepEqual(
+      (await service.metrics.inspectMetric(admin, "headcount_by_org")).downstream,
+      [],
+    );
+    assert.deepEqual(await service.metrics.listPersonalMetrics(analystA), []);
   }));
 
 test("card replay supports ranking, limit and comparison, and dimension probes union authorized sources", () =>

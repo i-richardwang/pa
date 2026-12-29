@@ -1,4 +1,5 @@
 import type { ActionEnvelope } from "../platform/audit.ts";
+import type { RuntimeLifecycle } from "../platform/lifecycle.ts";
 import { kernelErrors } from "./errors.ts";
 
 /** The time all queries of one action share, as the size it started with and when it runs out. */
@@ -37,6 +38,10 @@ const DEFAULT_QUERY_QUEUE = 32;
 /** An action of many queries gets the time of this many, however many it runs. */
 const ACTION_BUDGET_QUERIES = 4;
 
+export function actionBudgetMs(queryTimeoutMs = DEFAULT_QUERY_TIMEOUT_MS): number {
+  return queryTimeoutMs * ACTION_BUDGET_QUERIES;
+}
+
 export interface ExecutionGateOptions {
   queryTimeoutMs?: number;
   maxConcurrentQueries?: number;
@@ -48,13 +53,15 @@ export interface ExecutionGateOptions {
  * wait in arrival order, and each gets a deadline that interrupts it.
  */
 export class ExecutionGate {
+  private readonly lifecycle: RuntimeLifecycle;
   private readonly timeoutMs: number;
   private readonly concurrency: number;
   private readonly queue: number;
   private active = 0;
   private readonly waiting: (() => void)[] = [];
 
-  constructor(options: ExecutionGateOptions = {}) {
+  constructor(lifecycle: RuntimeLifecycle, options: ExecutionGateOptions = {}) {
+    this.lifecycle = lifecycle;
     this.timeoutMs = options.queryTimeoutMs ?? DEFAULT_QUERY_TIMEOUT_MS;
     this.concurrency = options.maxConcurrentQueries ?? DEFAULT_QUERY_CONCURRENCY;
     this.queue = options.maxQueuedQueries ?? DEFAULT_QUERY_QUEUE;
@@ -63,14 +70,21 @@ export class ExecutionGate {
   /** `envelope` with one deadline for every query run under it; an enclosing budget stays in force. */
   budgeted(envelope: ExecutionEnvelope): ExecutionEnvelope {
     if (envelope.budget) return envelope;
-    const ms = (envelope.timeoutMs ?? this.timeoutMs) * ACTION_BUDGET_QUERIES;
+    const ms = actionBudgetMs(envelope.timeoutMs ?? this.timeoutMs);
     const derived = { ...envelope, budget: { ms, deadline: performance.now() + ms } };
     actions.set(derived, actionOf(envelope));
     return derived;
   }
 
-  /** Runs `work` in a slot; its signal aborts on the caller's cancellation or the deadline. */
-  async run<T>(envelope: ExecutionEnvelope, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  /** Queueing and execution share cancellation by the caller, the deadline and shutdown. */
+  run<T>(envelope: ExecutionEnvelope, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
+    return this.lifecycle.run(() => this.execute(envelope, work));
+  }
+
+  private async execute<T>(
+    envelope: ExecutionEnvelope,
+    work: (signal: AbortSignal) => Promise<T>,
+  ): Promise<T> {
     const { budget, signal: caller } = envelope;
     const own = envelope.timeoutMs ?? this.timeoutMs;
     const left = budget ? budget.deadline - performance.now() : Infinity;
@@ -78,16 +92,17 @@ export class ExecutionGate {
     caller?.throwIfAborted();
     if (left <= 0) throw timedOut();
     const deadline = AbortSignal.timeout(Math.ceil(Math.min(own, left)));
-    const signal = caller ? AbortSignal.any([caller, deadline]) : deadline;
+    const signal = this.lifecycle.signalFor(caller, deadline);
     try {
       await this.acquire(signal);
       try {
+        signal.throwIfAborted();
         return await work(signal);
       } finally {
         this.release();
       }
     } catch (error) {
-      if (isAbort(error) && deadline.aborted && !caller?.aborted) throw timedOut();
+      if (isAbort(error) && deadline.aborted && signal.reason === deadline.reason) throw timedOut();
       throw error;
     }
   }

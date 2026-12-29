@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test } from "bun:test";
 import { KernelError } from "@pa/kernel";
 import { configureProtocolLocale } from "@pa/kernel/protocol";
 import { PlatformError, UnauthorizedError, ValidationError } from "@pa/server/errors";

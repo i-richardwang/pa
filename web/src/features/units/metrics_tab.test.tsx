@@ -1,9 +1,10 @@
-import { afterAll, afterEach, beforeAll, expect, mock, test } from "bun:test";
+// @vitest-environment happy-dom
+import { afterAll, beforeAll, expect, mock, test } from "bun:test";
+import * as rtl from "../../../tests/query_dom";
 import { resolve } from "node:path";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useState } from "react";
 import { countOf } from "../../../tests/definitions";
-import { installHappyDom } from "../../../tests/happy_dom";
 import type { UnitsNavigation } from "#/shared/assets/units_model";
 
 const METRICS = Array.from({ length: 4 }, (_, at) => ({
@@ -16,8 +17,6 @@ const METRICS = Array.from({ length: 4 }, (_, at) => ({
 
 const exploreFnPath = resolve(import.meta.dir, "../../functions/analysis.ts");
 let original: Record<string, unknown>;
-let teardown: () => Promise<void>;
-let rtl: typeof import("@testing-library/react/pure");
 let MetricsTab: typeof import("./MetricsTab").MetricsTab;
 let agent: typeof import("#/shared/agent/copilot_context");
 let offline = false;
@@ -61,17 +60,12 @@ beforeAll(async () => {
     },
     listSourcesFn: async () => ({ sources: [] }),
   }));
-  teardown = installHappyDom();
-  rtl = await import("@testing-library/react/pure");
   ({ MetricsTab } = await import("./MetricsTab"));
   agent = await import("#/shared/agent/copilot_context");
 });
 
-afterEach(() => rtl.cleanup());
-
-afterAll(async () => {
+afterAll(() => {
   mock.module(exploreFnPath, () => original);
-  await teardown();
 });
 
 function Tab({ navigation }: { navigation: UnitsNavigation }) {

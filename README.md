@@ -12,7 +12,7 @@ PA 是面向组织和人才数据的语义分析服务。用指标定义计算�
 
 ## 本地启动
 
-需要 Bun 1.4.4、Node 24、uv。在仓库根目录运行以下命令。示例使用默认密码模式创建首位管理员。需要免密码登录时，先按[企业邮箱登录](docs/email_otp_design.md)配置邮件服务并采用其中的开户命令。
+需要 uv 和根目录 [package.json](package.json) 的 `packageManager` 指定的 Bun 版本。在仓库根目录运行以下命令。示例使用默认密码模式创建首位管理员。需要免密码登录时，先按[企业邮箱登录](docs/email_otp_design.md)配置邮件服务并采用其中的开户命令。
 
 ```sh
 bun ci
@@ -38,14 +38,14 @@ bun run seed:demo admin@example.test
 bun run --filter @pa/web dev
 ```
 
-生产构建与 Node 24 启动：
+构建并启动生产服务：
 
 ```sh
-bun run check
-node --env-file=.env web/serve.js
+bun run build
+bun web/serve.ts
 ```
 
-打开 `http://127.0.0.1:8788`，使用 `Cmd/Ctrl+K` 搜索指标、视图、看板与术语。生成器默认发布最近五年的完整月份，设置 `PA_DEMO_AS_OF_MONTH=YYYY-MM` 可固定截止月。`bun run check` 包含格式、静态检查、类型检查、前端架构守卫、Bun / Node / Python 测试、全部构建和开源边界检查。完成构建后，确保本机有 OpenSSL（为临时 SMTP 服务生成本地证书），使用 `bun run test:e2e` 针对 `web/dist` 启动隔离的临时服务并运行真实浏览器验收。可通过 `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` 指定 Chromium，或执行 `bunx playwright-core install chromium`。
+打开 `http://127.0.0.1:8788`，使用 `Cmd/Ctrl+K` 搜索指标、视图、看板与术语。生成器默认发布最近五年的完整月份，设置 `PA_DEMO_AS_OF_MONTH=YYYY-MM` 可固定截止月。`bun run check` 包含格式、静态检查、类型检查、前端架构守卫、Bun 和 Python 测试、Web 构建和开源边界检查。完成构建后，确保本机有 OpenSSL（为临时 SMTP 服务生成本地证书），使用 `bun run test:e2e` 针对 `web/dist` 启动隔离的临时服务并运行真实浏览器验收。可通过 `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` 指定 Chromium，或执行 `bun --bun playwright-core install chromium`。
 
 ## 工作区结构
 
@@ -63,20 +63,21 @@ node --env-file=.env web/serve.js
 | `server/src/storage` | SQLite 连接、事务单元与顺序迁移 |
 | `server/src/cli` | 创建账户、签发密钥、校验语义包与写入 Demo 看板的命令 |
 
-SQLite 持久化账户、授权、已存视图、看板与治理资产。`web` 由 TanStack Start 统一托管控制台页面、协议路由及单文件 MCP App 卡片，生产由 `node web/serve.js` 启动。私有业务口径和真实数据通过外部语义包与快照挂载。
+SQLite 持久化账户、授权、已存视图、看板与治理资产。`web` 由 TanStack Start 统一托管控制台页面、协议路由及单文件 MCP App 卡片。私有业务口径和真实数据通过外部语义包与快照挂载。
 
 ## 单容器部署
 
-先生成 Demo Parquet 并配置本地 `.env`。Compose 挂载只读语义包、只读快照目录及可写服务状态，容器入口为 `node web/serve.js`。首次部署可在构建后初始化账户与看板，再启动服务：
+先生成 Demo Parquet 并配置本地 `.env`。Compose 挂载只读语义包、只读快照目录及可写服务状态，容器入口为 `bun web/serve.ts`。首次部署可在构建后初始化账户与看板，再启动服务：
 
 ```bash
 docker compose build
-docker compose run --rm server node server/dist/cli/seed_demo.js --packs-only
+docker compose run --rm server bun run validate-package /semantic-package --data-dir /semantic
+docker compose run --rm server bun run seed:demo --packs-only
 read -rs -p 'Admin password: ' PA_USER_PASSWORD && echo
 export PA_USER_PASSWORD
-docker compose run --rm -e PA_USER_PASSWORD server node server/dist/cli/create_user.js admin@example.test Administrator admin --all-packs
+docker compose run --rm -e PA_USER_PASSWORD server bun run user:create admin@example.test Administrator admin --all-packs
 unset PA_USER_PASSWORD
-docker compose run --rm server node server/dist/cli/seed_demo.js admin@example.test
+docker compose run --rm server bun run seed:demo admin@example.test
 docker compose up -d
 docker compose ps
 ```

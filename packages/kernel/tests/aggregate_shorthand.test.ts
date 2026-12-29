@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { after, describe, test } from "node:test";
+import { afterAll, describe, test } from "bun:test";
 import {
   compileAggregateShorthand,
   expandAggregateShorthand,
@@ -26,7 +26,7 @@ import {
 import { buildFixture, plain, VIEWERS } from "./fixture.ts";
 
 const fx = await buildFixture();
-after(() => fx.cleanup());
+afterAll(() => fx.cleanup());
 const NOV = { kind: "point", at: "2026-11" } as const;
 
 function baseRegistry() {

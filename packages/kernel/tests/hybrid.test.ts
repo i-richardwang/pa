@@ -1,8 +1,6 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { after, describe, test } from "node:test";
-import { fileURLToPath } from "node:url";
+import { afterAll, describe, test } from "bun:test";
+import pkg from "../package.json" with { type: "json" };
 import { buildExploreGuide, INSTRUCTION_LAYER_HEADINGS } from "../src/engine/instructions.ts";
 import { compileHybridSteps, compileHybridUnit, formatHybridUnit } from "../src/engine/hybrid.ts";
 import { derivedDiff } from "../src/engine/diff.ts";
@@ -24,7 +22,7 @@ import { unwrapJsonInput } from "../src/engine/json_input.ts";
 import type { ClockSpec } from "../src/protocol/clock.ts";
 import type { TimeExpr } from "../src/engine/temporal.ts";
 import type { AnalysisViewer } from "../src/engine/types.ts";
-import * as protocol from "../src/protocol.ts";
+import * as protocol from "@pa/kernel/protocol";
 import {
   promotedTurnover,
   buildFixture,
@@ -43,7 +41,7 @@ import {
 } from "./fixture.ts";
 
 const fx = await buildFixture();
-after(() => fx.cleanup());
+afterAll(() => fx.cleanup());
 
 const bin = (op: Extract<Expr, { kind: "binary" }>["op"], left: Expr, right: Expr): Expr => ({
   kind: "binary",
@@ -937,16 +935,10 @@ describe("lossless round-trip with DuckDB parity", () => {
   });
 });
 
-const SRC_DIR = join(dirname(fileURLToPath(import.meta.url)), "../src");
-
 describe("browser-safe protocol subpath", () => {
-  test("the package exports the protocol subpath", () => {
-    const pkg = JSON.parse(readFileSync(join(SRC_DIR, "../package.json"), "utf8"));
-    assert.deepEqual(pkg.exports["./protocol"], {
-      types: "./src/protocol.ts",
-      bun: "./src/protocol.ts",
-      default: "./dist/protocol.js",
-    });
+  test("the protocol subpath exposes the contract source without the engine", () => {
+    assert.equal(pkg.exports["./protocol"], "./src/protocol.ts");
+    assert.ok(!("executeUnit" in protocol));
   });
 
   test("the Crystal-Box payload contract accepts real executions and rejects tampering", async () => {
