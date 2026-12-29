@@ -1,6 +1,6 @@
 import { catalogNavigation } from "#/shared/assets/units_model";
 import type { QueryClient } from "@tanstack/react-query";
-import { useNavigate } from "@tanstack/react-router";
+import { useNavigate, useRouter } from "@tanstack/react-router";
 import { useMemo } from "react";
 import type { UnitsNavigation, UnitsTab } from "#/features/units";
 import {
@@ -29,5 +29,23 @@ export async function prefetchCatalog(
 
 export function useCatalogNavigation(): UnitsNavigation {
   const navigate = useNavigate();
-  return useMemo(() => catalogNavigation((href) => void navigate({ href })), [navigate]);
+  const router = useRouter();
+  return useMemo(
+    () =>
+      catalogNavigation((href, metric) => {
+        const source = router.state.resolvedLocation ?? router.state.location;
+        // A glossary's referenced metric belongs to the glossary visit, not the dictionary.
+        const exploreOrigin =
+          source.pathname === "/units" && metric
+            ? metric
+            : { kind: "page" as const, href: source.href, fromCover: false };
+        void navigate({
+          href,
+          state: href.startsWith("/explore?")
+            ? { exploreOrigin, sourceVisit: source.state.__TSR_key }
+            : undefined,
+        });
+      }),
+    [navigate, router],
+  );
 }

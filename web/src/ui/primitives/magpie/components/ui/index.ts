@@ -1,6 +1,6 @@
 export { CHINESE } from "./contract/labels-zh";
 export { SIDEBAR_SCRIPT, setSidebarCollapsed, useSidebarPlace } from "./contract/sidebar";
-export { AppShell, Sidebar, SidebarAccount, SidebarSearch, NavLink } from "./cromma/shell";
+export { AppShell, sidebarNarrow, Sidebar, SidebarAccount, SidebarSearch, NavLink } from "./cromma/shell";
 export { MenuItem, MenuSeparator, MenuRadioGroup, MenuRadioItem } from "./cromma/menu";
 export { UiScope } from "./contract/provider";
 export { Button } from "./cromma/button";

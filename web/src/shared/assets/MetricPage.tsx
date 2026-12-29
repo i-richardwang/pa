@@ -16,7 +16,7 @@ import { CertificationRecordDialog } from "./CertificationRecordDialog";
 import { MetricTicket } from "./MetricTicket";
 import { QueryState } from "./QueryState";
 import { MetricLineage } from "./MetricLineage";
-import type { AssetPage } from "./units_model";
+import { type AssetPage, metricSearch } from "./units_model";
 
 const NO_SOURCES: readonly WorkspaceSource[] = [];
 
@@ -85,11 +85,15 @@ export function MetricPage({
   );
   const newest = versions?.get(id);
   const superseded = metric && newest && newest !== metric.version;
+  // A versioned directory entry already identifies the visible preview while its recipe loads.
+  const reading =
+    metric ??
+    (query.isPending && inlineTitle && version ? { title: inlineTitle, version } : undefined);
   useRegisterPageContext(
-    metric && {
-      label: `指标「${metric.title}」`,
+    reading && {
+      label: `指标「${reading.title}」`,
       unit_id: id,
-      unit_version: metric.version,
+      unit_version: reading.version,
     },
   );
   if (!d || !metric)
@@ -126,15 +130,11 @@ export function MetricPage({
   return (
     <PageBody
       actions={
-        <Button icon={<PlayIcon />} onClick={() => navigation.runUnit(id)} variant="primary">
+        <Button icon={<PlayIcon />} onClick={() => navigation.runUnit(metric)} variant="primary">
           {superseded ? "查看最新版数据" : "查看数据"}
         </Button>
       }
-      link={assetLink("/units", {
-        metric: id,
-        version: metric.version,
-        tab: metric.space === "personal" ? "personal" : undefined,
-      })}
+      link={assetLink("/units", metricSearch(metric))}
       menu={
         showRecord && (
           <MenuItem onClick={() => setRecordOpen(true)} icon={<StampIcon />}>

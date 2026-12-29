@@ -21,6 +21,7 @@ export * from "./month-picker.tsx";
 export { Popover as PopoverRoot, PopoverTrigger, PopoverPopup } from "./popover.tsx";
 export * from "./scroll-area.tsx";
 export * from "./sheet.tsx";
+export { OverlayActivity } from "./overlay_session";
 export * from "./status.ts";
 export * from "./surface.tsx";
 export * from "./table.tsx";
@@ -75,3 +76,5 @@ export {
   composing as isComposingKey,
   useCommittedText,
 } from "./magpie/components/ui/contract/typing";
+export { useMediaQuery } from "@base-ui/react/unstable-use-media-query";
+export { shortcutHeard } from "./magpie/components/ui/contract/kbd";

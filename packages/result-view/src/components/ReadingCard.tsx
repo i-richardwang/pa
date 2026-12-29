@@ -8,15 +8,7 @@ import {
   dotted,
   resultContext,
 } from "@pa/kernel/protocol";
-import {
-  BookmarkPlus,
-  Copy,
-  Download,
-  Ellipsis,
-  ExternalLink,
-  Minimize2,
-  SlidersHorizontal,
-} from "lucide-react";
+import { BookmarkPlus, Copy, Download, Ellipsis, ExternalLink, Minimize2 } from "lucide-react";
 import { createPortal } from "react-dom";
 import type { ReadingCardHost, SaveSource } from "../card_host.ts";
 import { IconButton } from "./IconButton.tsx";
@@ -117,18 +109,12 @@ export function ReadingCard<H extends ReadingCardHost>({
   saveEntries,
   condensedTools,
 }: ReadingCardProps<H>) {
-  const {
-    copyText,
-    metricRecipe,
-    drilldown,
-    exportCsv,
-    fullscreen: hosted,
-    onExplore,
-  }: ReadingCardHost = provided ?? {};
+  const { copyText, metricRecipe, drilldown, exportCsv, onExplore }: ReadingCardHost =
+    provided ?? {};
   const payload = useCurrentPayload(source);
   const { fullscreen, toggleFullscreen, article } = useCardLayout(
     payload.title,
-    hosted,
+    provided,
     true,
     expanded,
     onExpandedChange,
@@ -146,8 +132,8 @@ export function ReadingCard<H extends ReadingCardHost>({
     if (onExplore)
       entries.push({
         key: "explore",
-        label: "在探索中调整",
-        icon: <SlidersHorizontal />,
+        label: "在探索中打开",
+        icon: <ExternalLink />,
         onSelect: onExplore,
       });
     if (actions.copyTable)

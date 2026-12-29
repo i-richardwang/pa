@@ -88,18 +88,18 @@
   :is(.cromma-button-sm, .cromma-button-md):not(.cromma-button-icon-only) { min-height: 36px; }
 }
 
-/* 让拖到最宽的侧栏，在较小的窗口仍给页面留下输入和操作的空间。 */
-.cromma-shell-sidebar {
-  --cromma-shell-width: clamp(220px, var(--sidebar-width, 264px), min(520px, 100vw - 26rem));
-}
-
 /* 无视觉描述的弹窗不在标题下预留一行空白。 */
 .cromma-overlay-description:has(> .sr-only:only-child) { padding-block: 0; }
 
-/* 手机将通知放在上方，给输入法和底栏操作留出空间。 */
+/* 小屏通知在导航条和页面标题下方，给操作按钮、输入法和底栏留出空间。 */
 @media (width < 48rem) {
+  [data-page-measure]:not([inert]) > [data-slot="titlebar"] {
+    anchor-name: --page-header;
+  }
   .cromma-toast-viewport {
-    top: calc(12px + env(safe-area-inset-top));
+    --notice-top: calc(6px + 48px + var(--spacing-titlebar, 50px));
+    top: calc(var(--notice-top) + 12px + env(safe-area-inset-top));
+    top: calc(anchor(--page-header bottom, var(--notice-top)) + 12px + env(safe-area-inset-top));
     bottom: auto;
     height: 0;
   }

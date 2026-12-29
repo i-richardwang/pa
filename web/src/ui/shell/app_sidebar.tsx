@@ -25,6 +25,7 @@ export function ProductMark(): React.ReactElement {
 }
 
 type AppSidebarProps = {
+  workspaceMin?: number;
   recent?: PaletteSources["boards"];
   watermark?: string;
   pathname: string;
@@ -120,7 +121,7 @@ function Places({ user, recent, pathname, onNavigate, chatHref }: AppSidebarProp
       ))}
       {section && (
         <section aria-label={section.label} className="mt-4 flex flex-col gap-0.5">
-          <h2 className="px-2.5 pb-1.5 text-micro text-ink-2 md:in-[[data-sidebar=collapsed]]:hidden">
+          <h2 className="px-2.5 pb-1.5 text-micro text-ink-2 in-[[data-sidebar=collapsed]_.cromma-shell-column]:hidden">
             {section.label}
           </h2>
           {section.items.map(({ key, icon, label, path }) => (
@@ -137,7 +138,7 @@ function Places({ user, recent, pathname, onNavigate, chatHref }: AppSidebarProp
         </section>
       )}
       {boards.length > 0 && (
-        <div className="mt-5 flex flex-col gap-0.5 md:in-[[data-sidebar=collapsed]]:hidden">
+        <div className="mt-5 flex flex-col gap-0.5 in-[[data-sidebar=collapsed]_.cromma-shell-column]:hidden">
           <h2 className="px-2.5 pb-1.5 text-micro text-ink-2">最近更新的看板</h2>
           {boards.map(({ path, title, icon }) => (
             <Magpie.NavLink
@@ -159,11 +160,12 @@ function Places({ user, recent, pathname, onNavigate, chatHref }: AppSidebarProp
 export function AppSidebar(props: AppSidebarProps): React.ReactElement {
   return (
     <Magpie.Sidebar
+      workspaceMin={props.workspaceMin}
       logo={<ProductMark />}
       search={<Magpie.SidebarSearch label="全局搜索" onClick={props.onOpenSearch} />}
       foot={
         props.watermark && (
-          <div className="px-2.5 pb-1 text-micro text-ink-2 tabular-nums md:in-[[data-sidebar=collapsed]]:hidden">
+          <div className="px-2.5 pb-1 text-micro text-ink-2 tabular-nums in-[[data-sidebar=collapsed]_.cromma-shell-column]:hidden">
             数据源最晚期 {props.watermark}
           </div>
         )

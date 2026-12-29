@@ -1,13 +1,13 @@
 import { spyOn } from "bun:test";
 import assert from "node:assert/strict";
 import { once } from "node:events";
+import { join } from "node:path";
 import { handleAuth, handleMcp } from "@pa/server/protocol";
 import * as runtime from "@pa/server/runtime";
 import { peerAddress } from "@pa/server/trusted-proxies";
-import entry from "@tanstack/react-start/server-entry";
 import { observeQueryShutdown } from "../../server/tests/shutdown_fixture.ts";
 import { listen } from "../serve.ts";
-import server from "../src/server.ts";
+import { createWebServer } from "../src/server.ts";
 
 const close = runtime.closeSharedRuntime;
 spyOn(runtime, "closeSharedRuntime").mockImplementation(async (options) => {
@@ -21,7 +21,7 @@ spyOn(runtime, "closeSharedRuntime").mockImplementation(async (options) => {
 });
 
 // Keep both sides of the request context in this process.
-spyOn(entry, "fetch").mockImplementation(async (request) => {
+const server = createWebServer(async (request) => {
   const { pathname } = new URL(request.url);
   switch (pathname) {
     case "/api/auth/oauth2/register":
@@ -49,6 +49,15 @@ spyOn(entry, "fetch").mockImplementation(async (request) => {
         }
       });
     }
+    case "/cancel-asset": {
+      // Cancel before the transport can buffer the entire file on loopback.
+      const asset = await http.fetch(new Request(new URL("/assets/chunk.js", request.url).href));
+      assert.equal(asset.status, 200);
+      await asset.body!.cancel();
+      // Collect the previous request's unreachable handles inside this isolated host.
+      Bun.gc(true);
+      return new Response(null, { status: 204 });
+    }
     case "/events":
       return new Response(
         new ReadableStream({
@@ -70,7 +79,10 @@ spyOn(entry, "fetch").mockImplementation(async (request) => {
       });
   }
 });
+const clientDir = join(process.env.PA_SERVER_DATA_DIR!, "client");
+await Bun.write(join(clientDir, "assets/chunk.js"), "export default 42;", { createPath: true });
 const http = listen({ bindHost: "127.0.0.1", port: 0, queryTimeoutMs: undefined }, server, {
+  clientDir,
   idleTimeoutSeconds: process.env.IDLE_TIMEOUT_SECONDS
     ? Number(process.env.IDLE_TIMEOUT_SECONDS)
     : undefined,

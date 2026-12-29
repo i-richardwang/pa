@@ -1,7 +1,8 @@
+import { useVisitState } from "#/shared/visit_history";
 import { matches, matchedDescription } from "#/shared/catalog";
 import { periodText } from "@pa/kernel/protocol";
 import { useQuery } from "@tanstack/react-query";
-import { type ReactElement, useMemo, useState } from "react";
+import { type ReactElement, useMemo } from "react";
 import { TIME_GRAIN_LABELS } from "#/lib/governance";
 import { workspaceQueryOptions } from "#/queries";
 import { ListTable, TableBody, TableHead, TableHeader, TableRow } from "#/ui/index";
@@ -14,7 +15,7 @@ import {
   TextCell,
   WIDE_ONLY,
 } from "#/shared/assets/list_kit";
-import { type AssetPage, filterSources, type UnitsNavigation } from "#/shared/assets/units_model";
+import { filterSources, type UnitsNavigation } from "#/shared/assets/units_model";
 
 export function SourcesTab({
   frame,
@@ -24,11 +25,9 @@ export function SourcesTab({
   navigation: UnitsNavigation;
 }): ReactElement {
   const workspace = useQuery(workspaceQueryOptions);
-  const [picked, setPage] = useState<AssetPage>();
-  const linked =
-    frame.linked && workspace.data?.sources?.find((item) => item.id === frame.linked?.id);
-  const page =
-    picked ?? (linked && { kind: "source" as const, id: linked.id, title: linked.title });
+  const [picked, setPage] = useVisitState<string | undefined>("catalog.source", undefined);
+  const selected = workspace.data?.sources.find((item) => item.id === (picked ?? frame.linked?.id));
+  const page = selected && { kind: "source" as const, id: selected.id, title: selected.title };
   const rows = useMemo(
     () => filterSources(workspace.data?.sources ?? [], frame.keyword),
     [workspace.data, frame.keyword],
@@ -58,7 +57,7 @@ export function SourcesTab({
             {rows.map((source) => (
               <AssetRow
                 key={source.id}
-                onOpen={() => setPage({ kind: "source", id: source.id, title: source.title })}
+                onOpen={() => setPage(source.id)}
                 title={source.title}
                 description={
                   matches(frame.keyword, source.title)

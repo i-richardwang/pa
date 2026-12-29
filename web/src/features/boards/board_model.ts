@@ -16,6 +16,7 @@ import {
 import type { KernelOrgDepartment, OrgScope } from "@pa/kernel/protocol";
 import { driftTargets } from "#/shared/drift";
 
+export type BoardEdit = { save: () => Promise<boolean> };
 export type TextTile = Extract<BoardTileView, { kind: "markdown" }>;
 export type ViewTile = Extract<BoardTileView, { kind: "artifact"; available: true }>;
 

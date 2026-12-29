@@ -9,6 +9,7 @@ import {
   useMemo,
   useState,
 } from "react";
+import { usePageDraft } from "#/shared/page_draft";
 import { errorText } from "#/lib/errors";
 import { governanceQueryOptions, useCreateTermMutation, useUpdateTermMutation } from "#/queries";
 import { LoadFailure } from "#/shared/LoadFailure";
@@ -104,6 +105,16 @@ function TermForm({
   const [aliasesText, setAliasesText] = useState(() => formatTermAliases(editing?.aliases ?? []));
   const [memberSearch, setMemberSearch] = useState("");
   const [selectedMembers, setSelectedMembers] = useState<string[]>(editing?.members ?? []);
+
+  const members = editing?.members ?? [];
+  usePageDraft(
+    name !== (editing?.name ?? "") ||
+      definition !== (editing?.definition ?? "") ||
+      context !== (editing?.context ?? "") ||
+      aliasesText !== formatTermAliases(editing?.aliases ?? []) ||
+      selectedMembers.length !== members.length ||
+      selectedMembers.some((id) => !members.includes(id)),
+  );
 
   const options = useMemo(
     () =>

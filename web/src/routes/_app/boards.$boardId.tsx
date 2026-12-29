@@ -1,8 +1,7 @@
 import { OrgScopeSchema, type OrgScope } from "@pa/kernel/protocol";
-import { createFileRoute, useNavigate, useBlocker, useLocation } from "@tanstack/react-router";
-import { type ReactElement, useCallback, useEffect, useRef, useState } from "react";
+import { createFileRoute, useNavigate, useLocation } from "@tanstack/react-router";
+import { type ReactElement, useCallback } from "react";
 import { BOARDS_TAB_TITLE, BoardPage, BoardsPending } from "#/features/boards";
-import { ConfirmDialog } from "#/ui/index";
 import { boardQueryOptions } from "#/queries";
 
 const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
@@ -35,86 +34,52 @@ function BoardDetailRoute(): ReactElement {
   const boardList = useLocation({ select: (location) => location.state.boardList });
   const { boardId } = Route.useParams();
   const navigate = useNavigate();
-  const [dirty, setDirty] = useState(false);
-  const saveBeforeLeave = useRef<() => Promise<boolean>>(undefined);
-  const trackDraft = useCallback((pending: boolean, save?: () => Promise<boolean>) => {
-    saveBeforeLeave.current = save;
-    setDirty(pending);
-  }, []);
-  const saveDraft = useCallback(async () => (await saveBeforeLeave.current?.()) ?? false, []);
-  // A submitted write cannot be discarded. Resolve it first and only ask about unsaved work.
-  const blocker = useBlocker({
-    disabled: !dirty,
-    shouldBlockFn: async () => !(await saveDraft()),
-    withResolver: true,
-  });
-  const proceed = blocker.proceed;
-  useEffect(() => {
-    if (!dirty) proceed?.();
-  }, [dirty, proceed]);
   const toList = useCallback(
     () =>
       void navigate({
         to: "/boards",
-        search: { scope: boardList?.scope === "all" ? undefined : boardList?.scope },
-        state: { boardList },
+        search: { scope: boardList?.scope },
+        state: { restoreVisit: boardList?.visit, focusBoard: boardId },
       }),
-    [navigate, boardList],
+    [navigate, boardList, boardId],
   );
   const openBoard = useCallback(
     (id: string) => void navigate({ to: "/boards/$boardId", params: { boardId: id }, search: {} }),
     [navigate],
   );
   return (
-    <>
-      {blocker.status === "blocked" ? (
-        <ConfirmDialog
-          open
-          title="放弃未保存的修改？"
-          description="离开后将丢失本页未保存的修改。已保存的内容不受影响。"
-          confirmLabel="放弃并离开"
-          variant="danger"
-          onConfirm={blocker.proceed}
-          onOpenChange={(open) => {
-            if (!open) blocker.reset();
-          }}
-        />
-      ) : null}
-      <BoardPage
-        onDirty={trackDraft}
-        saveDraft={dirty ? saveDraft : undefined}
-        boardId={boardId}
-        key={boardId}
-        onNavigateList={toList}
-        onOpenInExplore={({ runId, artifactId }) =>
-          void navigate({
-            to: "/explore",
-            state: { boardList, exploreOrigin: { label: "看板", href } },
-            search: runId ? { run: runId } : { artifact: artifactId },
-          })
-        }
-        onOpenBoard={openBoard}
-        onViewportChange={(v) =>
-          void navigate({
-            to: "/boards/$boardId",
-            params: { boardId },
-            replace: true,
-            state: { boardList },
-            search: {
-              org: v.org ?? undefined,
-              month: v.month ?? undefined,
-              latest: v.latest || undefined,
-              compare: v.compare,
-            },
-          })
-        }
-        viewport={{
-          org: search.org ?? null,
-          month: search.month ?? null,
-          latest: !!search.latest,
-          compare: search.compare,
-        }}
-      />
-    </>
+    <BoardPage
+      boardId={boardId}
+      key={boardId}
+      onNavigateList={toList}
+      onOpenInExplore={({ runId, artifactId }) =>
+        void navigate({
+          to: "/explore",
+          state: { boardList, exploreOrigin: { kind: "board", href } },
+          search: runId ? { run: runId } : { artifact: artifactId },
+        })
+      }
+      onOpenBoard={openBoard}
+      onViewportChange={(v) =>
+        void navigate({
+          to: "/boards/$boardId",
+          params: { boardId },
+          replace: true,
+          state: { boardList },
+          search: {
+            org: v.org ?? undefined,
+            month: v.month ?? undefined,
+            latest: v.latest || undefined,
+            compare: v.compare,
+          },
+        })
+      }
+      viewport={{
+        org: search.org ?? null,
+        month: search.month ?? null,
+        latest: !!search.latest,
+        compare: search.compare,
+      }}
+    />
   );
 }

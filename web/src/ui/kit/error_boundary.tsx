@@ -1,3 +1,4 @@
+import { Link } from "@tanstack/react-router";
 import { FileQuestionIcon, TriangleAlertIcon } from "lucide-react";
 import * as React from "react";
 import { getErrorMessage } from "#/lib/errors";
@@ -27,12 +28,12 @@ export function PageFailure({
               {retryLabel}
             </Button>
             <Button render={<a href="/boards" />} variant="tertiary">
-              返回看板
+              重新加载并前往看板
             </Button>
           </div>
         }
         description={
-          description ?? getErrorMessage(error, "请先重试。如果仍然出错，返回看板或稍后再来。")
+          description ?? getErrorMessage(error, "请先重试。如果仍然出错，前往看板或稍后再来。")
         }
         icon={<TriangleAlertIcon className="text-negative" />}
         text={title}
@@ -46,8 +47,8 @@ export function PageNotFound(): React.ReactElement {
   return (
     <EmptyPanel
       action={
-        <Button render={<a href="/boards" />} variant="primary">
-          返回看板
+        <Button render={<Link to="/boards" />} variant="primary">
+          前往看板
         </Button>
       }
       description="网址可能有误，或内容已被移走。"

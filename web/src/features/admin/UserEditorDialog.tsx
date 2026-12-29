@@ -1,5 +1,6 @@
 import type { AdminUser, AuthorizationGrant, PrincipalView } from "@pa/server/console-protocol";
 import { type FormEvent, type ReactElement, useLayoutEffect, useId, useState } from "react";
+import { usePageDraft } from "#/shared/page_draft";
 import { errorText } from "#/lib/errors";
 import { useCreateUserMutation, useUpdateUserAuthMutation } from "#/queries";
 import {
@@ -18,7 +19,6 @@ import {
   DialogBody,
   DialogFooter,
   DialogForm,
-  useOverlayDraft,
   Field,
   Sheet,
   SheetBody,
@@ -44,31 +44,57 @@ import {
   permittedGrant,
 } from "./users_helpers";
 
+type NewUserFields = PermissionPacks & {
+  passwordRequired: boolean;
+  directory: OrgDirectoryState;
+};
+
 export function CreateUserDialog({
   open,
-  passwordRequired,
   onOpenChange,
-  directory,
-  ...permissions
-}: PermissionPacks & {
+  ...fields
+}: NewUserFields & {
   open: boolean;
-  passwordRequired: boolean;
   onOpenChange: (open: boolean) => void;
-  directory: OrgDirectoryState;
 }): ReactElement {
   const createMutation = useCreateUserMutation();
   const { reset } = createMutation;
+  useLayoutEffect(() => {
+    if (open) reset();
+  }, [open, reset]);
 
-  const [form, setForm] = useOverlayDraft(open, NEW_USER_FORM);
+  return (
+    <Dialog
+      busy={createMutation.isPending}
+      title="新建成员"
+      size="lg"
+      description={<span className="sr-only">创建账号并设置可查看的数据</span>}
+      onOpenChange={onOpenChange}
+      open={open}
+    >
+      <NewUserForm {...fields} createMutation={createMutation} close={() => onOpenChange(false)} />
+    </Dialog>
+  );
+}
+
+function NewUserForm({
+  createMutation,
+  close,
+  passwordRequired,
+  directory,
+  ...permissions
+}: NewUserFields & {
+  createMutation: ReturnType<typeof useCreateUserMutation>;
+  close: () => void;
+}) {
+  const { reset } = createMutation;
+  const [form, setForm] = useState(NEW_USER_FORM);
   const { name, email, password, ...grant } = form;
+  usePageDraft(Boolean(name || email || password || changedGrant(NEW_USER_FORM, grant).length));
   const change = (patch: Partial<CreateUserForm>) => {
     reset();
     setForm((current) => ({ ...current, ...patch }));
   };
-
-  useLayoutEffect(() => {
-    if (open) reset();
-  }, [open, reset]);
 
   async function handleSubmit(event: FormEvent): Promise<void> {
     event.preventDefault();
@@ -81,7 +107,7 @@ export function CreateUserDialog({
         ...permittedGrant(grant),
       });
       toastManager.add({ type: "success", title: `已创建成员「${created.name}」` });
-      onOpenChange(false);
+      close();
     } catch {
       // The form shows why it was turned down.
     }
@@ -105,68 +131,58 @@ export function CreateUserDialog({
   );
 
   return (
-    <Dialog
-      busy={createMutation.isPending}
-      onClosed={() => setForm(NEW_USER_FORM)}
-      title="新建成员"
-      size="lg"
-      description={<span className="sr-only">创建账号并设置可查看的数据</span>}
-      onOpenChange={onOpenChange}
-      open={open}
-    >
-      <DialogForm onSubmit={(event) => void handleSubmit(event)}>
-        <DialogBody>
-          <div data-expandable-form="" inert={createMutation.isPending}>
-            <SheetSection>
-              <div className="grid gap-3 sm:grid-cols-2">
-                {!passwordRequired && emailField}
+    <DialogForm onSubmit={(event) => void handleSubmit(event)}>
+      <DialogBody>
+        <div data-expandable-form="" inert={createMutation.isPending}>
+          <SheetSection>
+            <div className="grid gap-3 sm:grid-cols-2">
+              {!passwordRequired && emailField}
+              <Field
+                validate={(value) => (String(value).trim() ? null : "请填写姓名")}
+                label="姓名"
+              >
+                <Input
+                  maxLength={300}
+                  onChange={(event) => change({ name: event.target.value })}
+                  value={name}
+                />
+              </Field>
+              {passwordRequired && emailField}
+              {passwordRequired && (
                 <Field
-                  validate={(value) => (String(value).trim() ? null : "请填写姓名")}
-                  label="姓名"
+                  className="relative"
+                  validate={(value) => passwordProblem(String(value))}
+                  label="初始密码（至少 8 位）"
                 >
-                  <Input
-                    maxLength={300}
-                    onChange={(event) => change({ name: event.target.value })}
-                    value={name}
+                  <PasswordInput
+                    autoComplete="new-password"
+                    maxLength={128}
+                    onChange={(event) => change({ password: event.target.value })}
+                    value={password}
                   />
                 </Field>
-                {passwordRequired && emailField}
-                {passwordRequired && (
-                  <Field
-                    className="relative"
-                    validate={(value) => passwordProblem(String(value))}
-                    label="初始密码（至少 8 位）"
-                  >
-                    <PasswordInput
-                      autoComplete="new-password"
-                      maxLength={128}
-                      onChange={(event) => change({ password: event.target.value })}
-                      value={password}
-                    />
-                  </Field>
-                )}
-                <RoleSelect onChange={(next) => change({ role: next })} role={grant.role} />
-              </div>
-            </SheetSection>
-            <AccessFields {...permissions} directory={directory} grant={grant} onChange={change} />
-          </div>
-        </DialogBody>
-        <FormError>{error}</FormError>
-        <DialogFooter>
-          {!passwordRequired && email.trim() && (
-            <span className="mr-auto max-h-20 min-w-0 overflow-y-auto wrap-anywhere text-caption text-secondary">
-              登录邮箱 {email.trim()}
-            </span>
-          )}
-          <DialogClose disabled={createMutation.isPending} render={<Button variant="tertiary" />}>
-            取消
-          </DialogClose>
-          <Button loading={createMutation.isPending} type="submit" variant="primary">
-            创建成员
-          </Button>
-        </DialogFooter>
-      </DialogForm>
-    </Dialog>
+              )}
+              <RoleSelect onChange={(next) => change({ role: next })} role={grant.role} />
+            </div>
+          </SheetSection>
+          <AccessFields {...permissions} directory={directory} grant={grant} onChange={change} />
+        </div>
+      </DialogBody>
+      <FormError>{error}</FormError>
+      <DialogFooter>
+        {!passwordRequired && email.trim() && (
+          <span className="mr-auto max-h-20 min-w-0 overflow-y-auto wrap-anywhere text-caption text-secondary">
+            登录邮箱 {email.trim()}
+          </span>
+        )}
+        <DialogClose disabled={createMutation.isPending} render={<Button variant="tertiary" />}>
+          取消
+        </DialogClose>
+        <Button loading={createMutation.isPending} type="submit" variant="primary">
+          创建成员
+        </Button>
+      </DialogFooter>
+    </DialogForm>
   );
 }
 
@@ -274,6 +290,7 @@ function EditAuthorizationForm({
   };
 
   const changes = changedGrant(user, grant);
+  usePageDraft(changes.length > 0);
   const selfId = currentPrincipal.userId;
   const isSelf = isSelfAccount(user.id, selfId);
 

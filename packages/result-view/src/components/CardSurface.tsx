@@ -21,18 +21,19 @@ export function useCurrentPayload(source: CrystalBoxPayload) {
 
 export function useCardLayout(
   title: string,
-  hosted: ReadingCardHost["fullscreen"],
+  host: Pick<ReadingCardHost, "fullscreen" | "isolatePreview"> | undefined,
   embedded: boolean,
   expanded?: boolean,
   onExpandedChange?: (expanded: boolean) => void,
 ) {
   const root = useRef<HTMLElement>(null);
+  const hosted = host?.fullscreen;
   const [selfExpanded, setSelfExpanded] = useState(false);
   const overlay = !hosted && (expanded ?? selfExpanded);
   const fullscreen = hosted?.active ?? overlay;
   const setOverlay = onExpandedChange ?? setSelfExpanded;
   const toggleFullscreen = hosted ? hosted.toggle : () => setOverlay(!overlay);
-  useModalSurface(overlay, root);
+  useModalSurface(overlay, root, host?.isolatePreview);
   useEscapeLayer("fullscreen", overlay, root, () => setOverlay(false));
   const layout = overlay
     ? "fixed inset-0 z-40 flex flex-col gap-4 overflow-auto overscroll-contain bg-surface-primary p-4 outline-none sm:p-6"

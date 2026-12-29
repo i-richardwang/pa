@@ -265,7 +265,7 @@ export function ExplorePage({
           )}
           {(!inspecting || (!current && cards.failure != null)) && (
             <HeaderTextAction
-              variant={tab === "saved" ? "ghost" : "primary"}
+              variant="primary"
               icon={<PlusIcon />}
               aria-label="选择指标分析"
               title="选择指标分析"
@@ -276,7 +276,7 @@ export function ExplorePage({
           )}
         </>
       ),
-      [inspecting, alternatives, current, cards.failure, on, tab, openingRecent],
+      [inspecting, alternatives, current, cards.failure, on, openingRecent],
     ),
   );
   const pins = current?.pins;
@@ -335,7 +335,7 @@ export function ExplorePage({
                       variant="tertiary"
                       size="xs"
                       disabled={cards.opening}
-                      onClick={() => cards.start({ kind: "artifact", id: original.artifact })}
+                      onClick={() => cards.restoreOriginal(original.artifact)}
                     >
                       回到原视图
                     </Button>
@@ -358,7 +358,7 @@ export function ExplorePage({
                     ? {
                         measure: search.measure,
                         row: search.row,
-                        dismiss: () => onSearchChange({ run: search.run }, true),
+                        dismiss: () => onSearchChange({ run: search.run }, { replace: true }),
                       }
                     : undefined
                 }

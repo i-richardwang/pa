@@ -1,3 +1,4 @@
+import { useVisitState, useVisitBookmark } from "#/shared/visit_history";
 import type {
   AccessPack,
   AdminCatalogSource,
@@ -94,11 +95,18 @@ export function UsersPanel({
   packsQuery: { error: unknown; refetch: () => unknown };
 }): ReactElement {
   const authEnabled = authMode !== null;
-  const [roleFilter, setRoleFilter] = useState<RoleFilterValue>("all");
-  const [searchInput, setSearchInput] = useState("");
-  const [debouncedSearch, setDebouncedSearch] = useState("");
-  const [sort, setSort] = useState<NonNullable<SortState<UserSortKey>>>(DEFAULT_USER_SORT);
-  const [page, setPage] = useState(1);
+  const bookmark = useVisitBookmark("UsersPanel");
+  const [roleFilter, setRoleFilter] = useVisitState<RoleFilterValue>(
+    "UsersPanel.roleFilter",
+    "all",
+  );
+  const [searchInput, setSearchInput] = useVisitState("UsersPanel.searchInput", "");
+  const [debouncedSearch, setDebouncedSearch] = useVisitState("UsersPanel.appliedSearch", "");
+  const [sort, setSort] = useVisitState<NonNullable<SortState<UserSortKey>>>(
+    "UsersPanel.sort",
+    DEFAULT_USER_SORT,
+  );
+  const [page, setPage] = useVisitState("UsersPanel.page", 1);
 
   const [createOpen, setCreateOpen] = useState(false);
   const [editTarget, setEditTarget] = useState<AdminUser | null>(null);
@@ -113,7 +121,7 @@ export function UsersPanel({
       setPage(1);
     }, USERS_SEARCH_DEBOUNCE_MS);
     return () => clearTimeout(timer);
-  }, [debouncedSearch, searchInput]);
+  }, [debouncedSearch, searchInput, setDebouncedSearch, setPage]);
 
   const queryParams = useMemo(
     () => buildUsersQueryParams({ search: debouncedSearch, roleFilter, sort, page }),
@@ -133,7 +141,7 @@ export function UsersPanel({
     if (!data || updating) return;
     const clamped = clampPage(page, data.total, data.page_size);
     if (clamped !== page) setPage(clamped);
-  }, [data, page, updating]);
+  }, [data, page, updating, setPage]);
 
   useSetTitlebarActions(
     useMemo(
@@ -229,7 +237,10 @@ export function UsersPanel({
         }
       />
 
-      <ListScrollBody resetKey={updating ? undefined : JSON.stringify(queryParams)}>
+      <ListScrollBody
+        bookmark={bookmark}
+        resetKey={updating ? undefined : JSON.stringify(queryParams)}
+      >
         {data?.users.length && updating ? <PanelProgress updating /> : null}
         {failed ? (
           <div className="mb-4">

@@ -1,5 +1,6 @@
+import { useVisitState } from "#/shared/visit_history";
 import { useQuery } from "@tanstack/react-query";
-import { type ReactElement, useMemo, useState } from "react";
+import { type ReactElement, useMemo } from "react";
 import {
   workspaceQueryOptions,
   certifiedUnitsQueryOptions,
@@ -31,7 +32,7 @@ export function TermsTab({
   onCloseLinked: () => void;
 }): ReactElement {
   const query = useQuery(visibleTermsQueryOptions);
-  const [picked, setPicked] = useState<string>();
+  const [picked, setPicked] = useVisitState<string | undefined>("catalog.term", undefined);
   const workspace = useQuery(workspaceQueryOptions);
   const units = useQuery(certifiedUnitsQueryOptions);
   const members = useMemo(

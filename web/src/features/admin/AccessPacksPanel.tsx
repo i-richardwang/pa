@@ -1,3 +1,4 @@
+import { useVisitState, useVisitBookmark } from "#/shared/visit_history";
 import type { AccessPack } from "@pa/server/console-protocol";
 import { useQuery } from "@tanstack/react-query";
 import { PencilIcon, PlusIcon, Trash2Icon } from "lucide-react";
@@ -57,8 +58,12 @@ export function AccessPacksPanel(): ReactElement {
   const deleteMutation = useDeleteAccessPackMutation();
 
   const [editor, setEditor] = useState<{ pack: AccessPack | null } | null>(null);
-  const [filter, setFilter] = useState<(typeof FILTERS)[number]["value"]>("all");
-  const [keyword, setKeyword] = useState("");
+  const bookmark = useVisitBookmark("AccessPacksPanel");
+  const [filter, setFilter] = useVisitState<(typeof FILTERS)[number]["value"]>(
+    "AccessPacksPanel.filter",
+    "all",
+  );
+  const [keyword, setKeyword] = useVisitState("AccessPacksPanel.keyword", "");
   const [deleteTarget, setDeleteTarget] = useState<AccessPack | null>(null);
   const { shown: deleting, onClosed } = useOverlayTarget(deleteTarget);
 
@@ -173,7 +178,7 @@ export function AccessPacksPanel(): ReactElement {
           ) : null
         }
       />
-      <ListScrollBody resetKey={JSON.stringify([filter, keyword.trim()])}>
+      <ListScrollBody bookmark={bookmark} resetKey={JSON.stringify([filter, keyword.trim()])}>
         <div className="flex flex-col gap-4">
           {failed ? <LoadFailure error={failed.error} retry={() => void failed.refetch()} /> : null}
 

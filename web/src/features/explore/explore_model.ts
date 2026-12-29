@@ -29,7 +29,10 @@ export type ExploreSearch = {
   tab?: "saved";
 };
 
-export type ChangeExploreSearch = (next: ExploreSearch, replace?: boolean) => void;
+export type ChangeExploreSearch = (
+  next: ExploreSearch,
+  options?: { replace?: boolean; newVisit?: boolean },
+) => void;
 
 const SEARCH_KEYS = ["run", "view", "metrics", "unit", "artifact"] as const;
 const METRIC_IDENT_RE = /^[a-z][a-z0-9_]*$/;

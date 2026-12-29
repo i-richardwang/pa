@@ -1,6 +1,11 @@
 import { referenceVersion } from "@pa/kernel/protocol";
 import { defaultStringifySearch } from "@tanstack/react-router";
-import { type ArtifactView, pinnedLogic, type WorkspaceSource } from "@pa/server/console-protocol";
+import {
+  type ArtifactView,
+  type MetricInspection,
+  pinnedLogic,
+  type WorkspaceSource,
+} from "@pa/server/console-protocol";
 import { matches } from "#/shared/catalog";
 import { artifactMetricSummary } from "#/shared/saved_view";
 
@@ -66,8 +71,14 @@ export const pageKey = (page: AssetPage): string =>
 export const metricKey = (id: string, version: string | undefined): string =>
   `metric:${id}${version === undefined ? "" : `@${version}`}`;
 
+type MetricLocation = Pick<MetricInspection["metric"], "id" | "version" | "space">;
+
+export function metricSearch({ id, version, space }: MetricLocation) {
+  return { metric: id, version, tab: space === "personal" ? "personal" : undefined };
+}
+
 export type UnitsNavigation = {
-  runUnit: (unitId: string) => void;
+  runUnit: (metric: MetricLocation) => void;
   runView: (viewId: string) => void;
 
   openArtifact: (artifactId: string) => void;
@@ -77,13 +88,19 @@ export type UnitsNavigation = {
 /** Stands for a metric the caller may not see, or that is gone. */
 export const UNSEEN_METRIC_TITLE = "已不可见的指标";
 
-export function catalogNavigation(navigate: (href: string) => void): UnitsNavigation {
-  const explore = (search: Record<string, string>) =>
-    navigate(`/explore${defaultStringifySearch(search)}`);
+export function catalogNavigation(
+  navigate: (href: string, origin?: { kind: "metric"; href: string }) => void,
+): UnitsNavigation {
+  const explore = (search: Record<string, string>) => `/explore${defaultStringifySearch(search)}`;
   return {
-    runUnit: (unit) => explore({ unit }),
-    runView: (view) => explore({ view }),
-    openArtifact: (artifact) => explore({ artifact }),
+    // Explore runs the latest definition. The way back names the exact version being read.
+    runUnit: (metric) =>
+      navigate(explore({ unit: metric.id }), {
+        kind: "metric",
+        href: `/units${defaultStringifySearch(metricSearch(metric))}`,
+      }),
+    runView: (view) => navigate(explore({ view })),
+    openArtifact: (artifact) => navigate(explore({ artifact })),
     openBoard: (id) => navigate(`/boards/${encodeURIComponent(id)}`),
   };
 }

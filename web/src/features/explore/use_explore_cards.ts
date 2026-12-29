@@ -54,9 +54,9 @@ export function useExploreCards({
   const lineages = useRef(0);
   const shown = useRef<string | null>(null);
 
-  function address(next: ExploreTarget): void {
+  function address(next: ExploreTarget, newVisit = false): void {
     shown.current = targetKey(next);
-    onSearchChange(targetSearch(next));
+    onSearchChange(targetSearch(next), { newVisit });
   }
   function show(entry: ExploreEntry): void {
     setCurrent(entry);
@@ -72,12 +72,12 @@ export function useExploreCards({
   /** Shows a card visit as the newest entry and points the address at its run. */
   function record(
     entry: Pick<ExploreEntry, "visit" | "pins" | "original">,
-    lineage = ++lineages.current,
+    lineage?: number,
   ): void {
     abandonLaunch();
     const nextTarget: ExploreTarget = { kind: "run", id: entry.visit.payload.run_id };
-    show({ ...entry, lineage, addressKey: targetKey(nextTarget) });
-    address(nextTarget);
+    show({ ...entry, lineage: lineage ?? ++lineages.current, addressKey: targetKey(nextTarget) });
+    address(nextTarget, lineage === undefined);
   }
   function launch(next: ExploreTarget): void {
     const handle = launches.begin();
@@ -100,8 +100,8 @@ export function useExploreCards({
       },
     );
   }
-  function start(next: ExploreTarget): void {
-    address(next);
+  function start(next: ExploreTarget, newVisit = true): void {
+    address(next, newVisit);
     launch(next);
   }
   // Edits supply the visit before the router commits its address.
@@ -157,6 +157,7 @@ export function useExploreCards({
     failure: open.error,
     retry: () => target && launch(target),
     start,
+    restoreOriginal: (id: string) => start({ kind: "artifact", id }, false),
     openSavedMetric: (payload: CrystalBoxPayload) =>
       record({ visit: cardVisit(payload), pins: null }),
     /** Shows the card visit an edit of the one on screen produced. */

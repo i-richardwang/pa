@@ -1,3 +1,4 @@
+import { usePageDraft } from "./page_draft";
 import { useAgentCopilot } from "#/shared/agent/copilot_context";
 import { MetricDomainInput } from "#/shared/MetricDomainInput";
 import { cardCalls, type CrystalBoxPayload, type DefinitionDiff } from "@pa/kernel/protocol";
@@ -161,6 +162,14 @@ function CertifyForm({
   const [version, setVersion] = useState("1");
   const [drafts, setDrafts] = useState<readonly CheckDraft[]>([]);
   const [rejection, setRejection] = useState<string[]>();
+  usePageDraft(
+    title !== (personal.title ?? metric.title) ||
+      description !== (metric.description ?? "") ||
+      typedDomain !== undefined ||
+      unitId !== "" ||
+      version !== "1" ||
+      drafts.length > 0,
+  );
 
   const subject = { metric_id: personal.id, version_to_certify: personal.version };
   // A metric with nothing to show on its own is computed the way the first check asks for it.

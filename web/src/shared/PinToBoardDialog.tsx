@@ -1,3 +1,4 @@
+import { usePageDraft } from "./page_draft";
 import type { CrystalBoxPayload } from "@pa/kernel/protocol";
 import { LoadingMark, type SaveSource } from "@pa/result-view";
 import {
@@ -133,6 +134,13 @@ function PinToBoardForm({
   const [newBoardVisibility, setNewBoardVisibility] = useState<BoardVisibility>("private");
   const [intentOverride, setIntentOverride] = useState<"live" | "snapshot" | null>(null);
 
+  usePageDraft(
+    title !== payload.title ||
+      newBoardTitle !== "" ||
+      newBoardLayout !== "grid" ||
+      newBoardVisibility !== "private" ||
+      intentOverride !== null,
+  );
   const liveBoard =
     choice.kind === "board" ? editableBoards.find((b) => b.id === choice.id) : undefined;
   const targetMissing = choice.kind === "board" && boards.data !== undefined && !liveBoard;

@@ -45,12 +45,14 @@ import { useRegisterPageContext } from "#/shared/agent/copilot_context";
 import { driftTargets } from "#/shared/drift";
 import { mayPass } from "#/shared/LoadFailure";
 import { PageFailure } from "#/shared/PageFailure";
+import { usePageDraft } from "#/shared/page_draft";
 import { useEscape } from "#/shared/use_escape";
 import {
   Button,
   DocumentColumn,
   toastManager,
   toastMutationFailure,
+  useExclusivePage,
   useSetDetailCrumb,
   useSetTitlebarActions,
   Empty,
@@ -68,6 +70,7 @@ import { BoardMasthead } from "./BoardMasthead";
 import { BoardNotice, UpgradeBoardDialog } from "./BoardNotices";
 import { BoardTile, type ExploreTarget } from "./BoardTile";
 import {
+  type BoardEdit,
   type BoardViewport,
   driftedParts,
   driftedTiles,
@@ -97,8 +100,6 @@ function CanvasActions({ actions }: { actions: ReactNode }) {
 }
 
 type BoardNavigation = {
-  saveDraft?: () => Promise<boolean>;
-  onDirty?: (dirty: boolean, save?: () => Promise<boolean>) => void;
   viewport: BoardViewport;
   onViewportChange: (viewport: BoardViewport) => void;
   onOpenBoard: (id: string) => void;
@@ -108,10 +109,11 @@ type BoardNavigation = {
 
 export function BoardPage({
   boardId,
-  saveDraft,
   ...navigation
 }: BoardNavigation & { boardId: string }): ReactElement {
   const { onNavigateList } = navigation;
+  const [draft, setDraft] = useState<BoardEdit>();
+  usePageDraft(!!draft, draft?.save);
   const { data, error, refetch } = useQuery(boardQueryOptions(boardId));
   const failed = errorText(error) !== null && (!data || !mayPass(error));
   const board = failed ? undefined : data;
@@ -130,7 +132,7 @@ export function BoardPage({
         board.owner === "self" && !board.archived && isWorkingCopy(board)
           ? board.revision
           : undefined,
-      saveDraft,
+      saveDraft: draft?.save,
     },
   );
   useSetDetailCrumb(
@@ -160,7 +162,7 @@ export function BoardPage({
     );
   }
   if (!board) return <BoardsPending />;
-  return <BoardCanvas {...navigation} board={board} heading={setHeading} />;
+  return <BoardCanvas {...navigation} board={board} heading={setHeading} onDraft={setDraft} />;
 }
 
 /** What is laid over the board. One at a time. */
@@ -173,13 +175,17 @@ type Overlay =
 function BoardCanvas({
   board,
   heading,
-  onDirty,
+  onDraft,
   viewport,
   onViewportChange,
   onOpenBoard,
   onNavigateList,
   onOpenInExplore,
-}: BoardNavigation & { board: BoardView; heading: React.Ref<HTMLHeadingElement> }): ReactElement {
+}: BoardNavigation & {
+  onDraft: (draft?: BoardEdit) => void;
+  board: BoardView;
+  heading: React.Ref<HTMLHeadingElement>;
+}): ReactElement {
   /** May change the board, whether or not it is being edited right now. */
   const canEdit = board.owner === "self" && !board.archived;
   // An empty board has nothing to read yet.
@@ -205,6 +211,7 @@ function BoardCanvas({
   const asOf = watermark?.slice(0, 7) ?? null;
 
   const root = useRef<HTMLDivElement>(null);
+  useExclusivePage(root, presenting);
   // Mutation success can precede the render that mounts the saved block.
   const returnTo = useRef<{ id: string; revision: number } | undefined>(undefined);
   useLayoutEffect(() => {
@@ -295,11 +302,12 @@ function BoardCanvas({
   }, []);
   const read = useCallback(() => {
     if (flow) remember();
+    if (presenting) root.current?.focus({ preventScroll: true });
     moveFocus.current = editing;
     setInsertFirst(false);
     setFocusTile(undefined);
     setMode("read");
-  }, [editing, flow, remember]);
+  }, [editing, flow, presenting, remember]);
   useEscape(mode !== "read" && !writingDocument && !draft && !edits.pending, read);
   // The offer to undo belongs to the editing it came from.
   useEffect(() => (editing ? withdrawUndo : undefined), [editing, withdrawUndo]);
@@ -465,7 +473,7 @@ function BoardCanvas({
               focusTile={focusTile}
               insertFirst={insertFirst}
               restorePosition={restore}
-              onDirty={onDirty}
+              onDraft={onDraft}
               onDone={read}
             >
               {filters}
@@ -484,6 +492,7 @@ function BoardCanvas({
       )}
       ref={root}
       data-mode={mode}
+      tabIndex={-1}
       data-slot="board"
     >
       <CanvasActions actions={presenting ? null : actions} />
@@ -613,7 +622,7 @@ function BoardCanvas({
                       error={
                         conflict ? "看板已更新，请复制草稿后取消，重新打开最新内容。" : edits.error
                       }
-                      onDirty={onDirty}
+                      onDraft={onDraft}
                       onView={draft.tile ? undefined : () => addView(after)}
                     />
                   </Suspense>

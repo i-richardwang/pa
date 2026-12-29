@@ -163,9 +163,12 @@ describe("ExhibitCard 只读简报", () => {
       ).toEqual([queryKeys.shownCards.detail(run_id)]);
       expect(client.getMutationCache().getAll()).toHaveLength(0);
     }
-    await press("在探索中打开");
+    const preview = rtl.within(view.getByRole("dialog"));
+    await rtl.act(async () => {
+      rtl.fireEvent.click(preview.getByRole("button", { name: "在探索中打开" }));
+    });
     expect(view.queryByRole("dialog")).toBeNull();
-    await press("在探索中调整");
+    await press("在探索中打开");
     expect(inspect.mock.calls).toEqual(Array(2).fill([run_id]));
   });
 
@@ -258,7 +261,7 @@ describe("ExhibitCard 只读简报", () => {
       await click(header.getByRole("button", { name: "卡片操作" }));
       await click(view.getByRole("menuitem", { name: /口径|运行依据/ }));
       await click(view.getByRole("button", { name: "返回卡片操作" }));
-      for (const name of ["另存为视图", "添加到看板", "复制表格", "在探索中调整"])
+      for (const name of ["另存为视图", "添加到看板", "复制表格", "在探索中打开"])
         expect(view.getByRole("menuitem", { name })).toBeTruthy();
       await click(view.getByRole("menuitem", { name: "查看待确认提案" }));
       expect(review).toHaveBeenCalledTimes(1);

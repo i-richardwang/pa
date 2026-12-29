@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { ArchiveIcon, BadgeCheckIcon, PlayIcon } from "lucide-react";
 import { type ReactElement, useState } from "react";
 import { personalMetricsQueryOptions, sessionQueryOptions, useAssetMutation } from "#/queries";
-import { useAgentCopilot } from "#/shared/agent/copilot_context";
+import { useAgentCopilot, useOpenCopilot } from "#/shared/agent/copilot_context";
 import { CertifyDialog } from "#/shared/CertifyDialog";
 import { matchedDescription, matches } from "#/shared/catalog";
 import {
@@ -34,7 +34,8 @@ export function PersonalTab({
 }): ReactElement {
   const query = useQuery(personalMetricsQueryOptions);
   const admin = useQuery(sessionQueryOptions).data?.principal?.role === "admin";
-  const copilot = useAgentCopilot();
+  const { enabled } = useAgentCopilot();
+  const openCopilot = useOpenCopilot();
   const change = useAssetMutation();
 
   const [certifying, setCertifying] = useState<PersonalMetric>();
@@ -49,15 +50,17 @@ export function PersonalTab({
   return (
     <>
       <MetricBrowser
+        space="personal"
         rows={rows}
+        catalog={query.data}
         navigation={navigation}
         empty={{
           text: "还没有自己的指标",
-          description: copilot.enabled
+          description: enabled
             ? "在 AI 助手中派生或新建指标，确认保存后可在这里查看。"
             : "通过已接入的 MCP 客户端派生或新建指标，保存后可在这里查看。",
-          action: copilot.enabled ? (
-            <Button onClick={copilot.openCopilot} variant="secondary">
+          action: openCopilot ? (
+            <Button onClick={openCopilot} variant="secondary">
               打开 AI 助手
             </Button>
           ) : undefined,
@@ -88,7 +91,16 @@ export function PersonalTab({
                   >
                     <ControlCell>
                       <RowMenu label={`指标操作：${metric.title}`}>
-                        <MenuItem onClick={() => navigation.runUnit(metric.id)} icon={<PlayIcon />}>
+                        <MenuItem
+                          onClick={() =>
+                            navigation.runUnit({
+                              id: metric.id,
+                              version: metric.version,
+                              space: "personal",
+                            })
+                          }
+                          icon={<PlayIcon />}
+                        >
                           查看数据
                         </MenuItem>
                         {admin ? (

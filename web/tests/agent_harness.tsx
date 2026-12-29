@@ -321,7 +321,7 @@ export async function agentHarness() {
 
   type ChatRoute = Pick<
     ComponentProps<typeof AgentCopilotProvider>,
-    "chatId" | "expandSlot" | "onChatChange"
+    "chatId" | "continueChat" | "onChatChange"
   >;
   async function mount(children: ReactNode, enabled = true, route?: ChatRoute) {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });

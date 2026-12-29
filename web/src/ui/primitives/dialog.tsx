@@ -2,8 +2,8 @@ import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
 import { mergeProps } from "@base-ui/react/merge-props";
 import { useRender } from "@base-ui/react/use-render";
 import { cva, type VariantProps } from "class-variance-authority";
-import { usePopupSession } from "@pa/result-view";
-import { Fragment, type ComponentProps } from "react";
+import { OverlaySession } from "./overlay_session";
+import type { ComponentProps } from "react";
 import { Dialog as StandardDialog } from "./magpie/components/ui/index";
 import { cn } from "#/lib/cn";
 import { CloseButton } from "./magpie/components/ui/cromma/close-button";
@@ -11,12 +11,12 @@ import { ScrollArea } from "#/ui/primitives/scroll-area";
 
 import { innermostEscape } from "./magpie/components/ui/contract/overlay";
 
-// Keep the moving portal and its focus trail. Only a new opening replaces the draft.
 export function Dialog({ children, ...props }: ComponentProps<typeof StandardDialog>) {
-  const session = usePopupSession(props.open);
   return (
     <StandardDialog {...props}>
-      <Fragment key={session}>{children}</Fragment>
+      <OverlaySession open={props.open} busy={props.busy}>
+        {children}
+      </OverlaySession>
     </StandardDialog>
   );
 }

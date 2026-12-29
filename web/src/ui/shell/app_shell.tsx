@@ -1,12 +1,13 @@
-import { isComposingKey } from "#/ui/primitives/index";
-import { ChevronLeftIcon } from "lucide-react";
+import { shellShortcut } from "./workspace_keys";
+import { ChevronLeftIcon, XIcon } from "lucide-react";
 import type * as React from "react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { cn } from "#/lib/cn";
 import { hasPrimaryModifier, isEditableTarget } from "#/lib/keyboard";
 import { usePageTitle, useRoutePageTitle } from "#/lib/page_title";
 import { ErrorBoundary } from "#/ui/kit/error_boundary";
 import * as Magpie from "#/ui/primitives/magpie/components/ui/index";
+import { useMediaQuery } from "#/ui/primitives/index";
 import { Titlebar } from "#/ui/primitives/titlebar";
 import { AppSidebar, type ShellUser } from "./app_sidebar.tsx";
 import { CommandPalette } from "./command_palette.tsx";
@@ -26,21 +27,18 @@ import {
   routeTitle,
   searchablePages,
 } from "./navigation.ts";
-import type { PaletteItem, PaletteSources } from "./palette_item.tsx";
+import type { PaletteSources } from "./palette_item.tsx";
+import { type AssistantPresentation, WORKSPACE_GAP, WORKSPACE_MIN } from "./workspace_layout";
 import { ShortcutsDialog } from "./view_chrome.tsx";
 
 /** The built-in agent as the shell knows it: something to open, which may be at work. */
 type ShellCopilot = {
-  open: boolean;
-  /** The docked assistant covers the page on narrow viewports. */
-  covering?: boolean;
+  presentation: AssistantPresentation;
   running: boolean;
   finished?: boolean;
   chatHref?: string;
   workspaceRef?: React.Ref<HTMLDivElement>;
   onToggle: () => void;
-  /** The page on screen is the conversation itself, so the title bar offers no way to it. */
-  onPage?: boolean;
 };
 
 type AppShellProps = {
@@ -57,7 +55,7 @@ type AppShellProps = {
   watermark?: string;
   paletteSources?: PaletteSources;
   onPaletteOpenChange?: (open: boolean) => void;
-  onPaletteSelect?: (item: PaletteItem) => void;
+  onCreateBoard?: () => void;
   title?: string;
   listChrome?: boolean;
   /** The page brings tabs to the title bar, which keeps their row free until it has mounted. */
@@ -81,7 +79,7 @@ export function AppShell({
   watermark,
   paletteSources,
   onPaletteOpenChange,
-  onPaletteSelect,
+  onCreateBoard,
   title,
   listChrome = false,
   tabbed = false,
@@ -91,6 +89,9 @@ export function AppShell({
 }: AppShellProps): React.ReactElement {
   const isAdmin = user.isAdmin ?? user.role === "admin";
   const hasCopilot = copilot !== undefined;
+  const workspaceMin = hasCopilot ? WORKSPACE_MIN : undefined;
+  const narrow = useMediaQuery(Magpie.sidebarNarrow(workspaceMin), {});
+  const shortcuts = useMemo(() => availableShortcuts(hasCopilot, narrow), [hasCopilot, narrow]);
   const flatNavItems = useMemo(() => searchablePages(isAdmin, hasCopilot), [isAdmin, hasCopilot]);
 
   const [paletteOpen, setPaletteOpenState] = useState(false);
@@ -108,24 +109,22 @@ export function AppShell({
   useEffect(() => {
     if (typeof window === "undefined") return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.repeat || isComposingKey(event)) return;
+      if (event.repeat || event.defaultPrevented) return;
       const primaryModifier = hasPrimaryModifier(event);
-      const shortcut = availableShortcuts(hasCopilot).find(
+      const key = event.code === "BracketLeft" ? "[" : event.key.toLowerCase();
+      const shortcut = shortcuts.find(
         (item) =>
-          item.key === event.key.toLowerCase() &&
+          item.keys.some((value) => value === key) &&
           item.primaryModifier === primaryModifier &&
-          (primaryModifier ? !event.shiftKey : !event.altKey) &&
+          !event.altKey &&
+          (!primaryModifier || !event.shiftKey) &&
           (item.withinEditable || !isEditableTarget(event.target)),
       );
-      if (
-        !shortcut ||
-        (shortcut.id === "toggle_sidebar" && window.matchMedia("(width < 768px)").matches)
-      )
-        return;
+      if (!shortcut || !shellShortcut(event)) return;
       event.preventDefault();
       switch (shortcut.id) {
         case "command_palette":
-          setPaletteOpen(!paletteOpen);
+          setPaletteOpen(true);
           break;
         case "toggle_sidebar":
           Magpie.setSidebarCollapsed(document.documentElement.dataset.sidebar !== "collapsed");
@@ -140,7 +139,7 @@ export function AppShell({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [paletteOpen, setPaletteOpen, hasCopilot, toggleCopilot]);
+  }, [setPaletteOpen, shortcuts, toggleCopilot]);
 
   const resolvedTitle = title ?? routeTitle(shownPathname);
   useRoutePageTitle(resolvedTitle);
@@ -148,8 +147,10 @@ export function AppShell({
   return (
     <ShellChromeProvider>
       <Magpie.AppShell
+        className="overflow-clip"
         sidebar={
           <AppSidebar
+            workspaceMin={workspaceMin}
             chatHref={copilot?.chatHref}
             recent={paletteSources?.boards?.slice(0, 4)}
             watermark={watermark}
@@ -184,11 +185,11 @@ export function AppShell({
         onOpenChange={setPaletteOpen}
         onOpenKeys={onOpenKeys}
         onOpenSettings={onOpenSettings}
-        onSelectItem={onPaletteSelect}
+        onCreateBoard={onCreateBoard}
         open={paletteOpen}
         sources={paletteSources}
       />
-      <ShortcutsDialog copilot={hasCopilot} onOpenChange={setShortcutsOpen} open={shortcutsOpen} />
+      <ShortcutsDialog shortcuts={shortcuts} onOpenChange={setShortcutsOpen} open={shortcutsOpen} />
     </ShellChromeProvider>
   );
 }
@@ -224,20 +225,23 @@ function MainColumn({
   return (
     <div
       ref={copilot?.workspaceRef}
-      className="@container/workspace flex min-h-0 min-w-0 flex-1 [--workspace-gap:6px] gap-(--workspace-gap)"
+      className="@container/workspace relative flex min-h-0 min-w-0 flex-1 overflow-clip"
+      style={{ gap: WORKSPACE_GAP }}
     >
       <div
         data-page-measure={measure}
         data-split-view={split || undefined}
-        inert={copilot?.covering || undefined}
+        inert={
+          copilot?.presentation === "cover" || copilot?.presentation === "expanded" || undefined
+        }
         className={cn(
           "@container/page relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-3xl bg-page",
           PAGE_WIDTH[measure],
-          copilot?.onPage && "hidden",
+          copilot?.presentation === "hidden" && "[--assistant-inset:54px]",
+          copilot?.presentation === "full" && "hidden",
         )}
       >
         <ShellTitlebar
-          copilot={copilot}
           listChrome={listChrome}
           onNavigate={onNavigate}
           tabbed={tabbed}
@@ -253,6 +257,7 @@ function MainColumn({
         </div>
       </div>
       {aside}
+      {copilot && <AssistantToggle copilot={copilot} />}
     </div>
   );
 }
@@ -262,19 +267,17 @@ function ShellTitlebar({
   tabbed,
   title,
   onNavigate,
-  copilot,
 }: {
   listChrome: boolean;
   tabbed: boolean;
   title: string;
   onNavigate: (path: string) => void;
-  copilot: ShellCopilot | undefined;
 }): React.ReactElement {
   const titlebarTitle = useTitlebarTitle();
   const detailCrumb = useDetailCrumb();
   const titlebarActions = useTitlebarActions();
   const titlebarTabs = useTitlebarTabs();
-  const showCopilot = copilot && !copilot.onPage;
+
   const hasTabs = tabbed || Boolean(titlebarTabs);
   usePageTitle(detailCrumb?.current);
   const [pastHeading, setPastHeading] = useState(false);
@@ -353,42 +356,68 @@ function ShellTitlebar({
           {titlebarTabs}
         </div>
       )}
-      <div
-        className={cn(
-          "flex min-w-0 max-w-[80%] items-center gap-1 text-caption",
-          showCopilot && "pa-titlebar-actions",
-        )}
-      >
+      <div className="pa-titlebar-actions flex min-w-0 max-w-[80%] items-center gap-1 text-caption">
         {titlebarActions}
       </div>
-      {showCopilot ? (
-        <div className="absolute end-2.5 top-0 flex h-titlebar items-center">
-          <Magpie.IconButton
-            aria-expanded={copilot.open}
-            size="lg"
-            keys={["mod", COPILOT_KEY.toUpperCase()]}
-            label={`${copilot.open ? "收起" : "打开"} AI 助手侧栏${copilot.running ? "（正在分析）" : copilot.finished ? "（分析结束）" : ""}`}
-            pressed={copilot.open}
-            side="bottom"
-            onClick={copilot.onToggle}
-            icon={
-              <>
-                {/* Mirror Cromma's navigation fold key on the opposite edge. */}
-                <Magpie.Glyph d="M6.5 4h11a5 5 0 0 1 5 5v6a5 5 0 0 1-5 5h-11a5 5 0 0 1-5-5V9a5 5 0 0 1 5-5m11 3.5v9" />
-                {copilot.running || copilot.finished ? (
-                  <span
-                    className={cn(
-                      "absolute top-0 right-0 size-1.5 rounded-full bg-excite",
-                      copilot.running && "animate-pulse",
-                    )}
-                    data-slot={copilot.running ? "copilot-running" : "copilot-finished"}
-                  />
-                ) : null}
-              </>
-            }
-          />
-        </div>
-      ) : null}
     </Titlebar>
+  );
+}
+
+function AssistantToggle({ copilot }: { copilot: ShellCopilot }) {
+  const key = useRef<HTMLButtonElement>(null);
+  const previous = useRef(copilot.presentation);
+  useLayoutEffect(() => {
+    // An empty-state action can unmount as soon as it opens the assistant.
+    // Give focus a stable home only when the original opener could not take it back.
+    const wasSidebar = previous.current !== "hidden" && previous.current !== "full";
+    const focused = document.activeElement;
+    if (
+      wasSidebar &&
+      copilot.presentation === "hidden" &&
+      (focused === document.body || focused?.closest('[data-presentation="hidden"]'))
+    )
+      key.current?.focus({ preventScroll: true });
+    previous.current = copilot.presentation;
+  }, [copilot.presentation]);
+  if (copilot.presentation === "full") return null;
+  const sidebarOpen = copilot.presentation !== "hidden";
+  return (
+    <div
+      className={cn(
+        "absolute z-20 end-2.5 top-0 flex h-titlebar items-center",
+        copilot.presentation === "expanded" && "hidden",
+      )}
+    >
+      <Magpie.IconButton
+        ref={key}
+        data-assistant-toggle=""
+        aria-expanded={sidebarOpen}
+        size="lg"
+        keys={["mod", COPILOT_KEY.toUpperCase()]}
+        label={`${sidebarOpen ? "收起" : "打开"} AI 助手侧栏${sidebarOpen ? "" : copilot.running ? "（正在分析）" : copilot.finished ? "（分析结束）" : ""}`}
+        pressed={sidebarOpen}
+        side="bottom"
+        onClick={copilot.onToggle}
+        icon={
+          copilot.presentation === "cover" ? (
+            <XIcon />
+          ) : (
+            <>
+              {/* Mirror Cromma's navigation fold key on the opposite edge. */}
+              <Magpie.Glyph d="M6.5 4h11a5 5 0 0 1 5 5v6a5 5 0 0 1-5 5h-11a5 5 0 0 1-5-5V9a5 5 0 0 1 5-5m11 3.5v9" />
+              {!sidebarOpen && (copilot.running || copilot.finished) ? (
+                <span
+                  className={cn(
+                    "absolute top-0 right-0 size-1.5 rounded-full bg-excite",
+                    copilot.running && "animate-pulse",
+                  )}
+                  data-slot={copilot.running ? "copilot-running" : "copilot-finished"}
+                />
+              ) : null}
+            </>
+          )
+        }
+      />
+    </div>
   );
 }

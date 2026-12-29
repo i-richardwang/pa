@@ -1975,7 +1975,16 @@ test("对比主表只画前 500 行并说明总数，整体差值始终在列", 
 });
 
 test("全屏只切换同一节点的布局：视图、表内筛选与列头排序都留在原处，Esc 逐层退出", async () => {
-  const { host } = recorder({ dimensions });
+  let preview: HTMLElement | undefined;
+  const { host } = recorder({
+    dimensions,
+    isolatePreview(surface) {
+      preview = surface;
+      return () => {
+        preview = undefined;
+      };
+    },
+  });
   const { container } = render(<CrystalBoxCard payload={wide} host={host} />);
   const article = container.querySelector("article")!;
   await presentation(container, "表格");
@@ -1998,10 +2007,12 @@ test("全屏只切换同一节点的布局：视图、表内筛选与列头排�
     "分组 1",
   ]);
   expect(article.getAttribute("role")).toBeNull();
+  expect(preview).toBeUndefined();
 
   await click(labelled(container, "全屏"));
   expect(container.querySelector("article")).toBe(article);
   expect(article.getAttribute("role")).toBe("dialog");
+  expect(preview === article).toBe(true);
   expect(article.getAttribute("aria-modal")).toBe("true");
   expect(article.getAttribute("aria-label")).toBe("在职人数（按组织） · 全屏预览");
   expect(article.className).toContain("fixed inset-0");
@@ -2013,14 +2024,17 @@ test("全屏只切换同一节点的布局：视图、表内筛选与列头排�
   await pressEscape();
   expect(popupOpen("选择观察时点")).toBe(false);
   expect(article.getAttribute("role")).toBe("dialog");
+  expect(preview === article).toBe(true);
   await pressEscape();
   expect(article.getAttribute("role")).toBeNull();
+  expect(preview).toBeUndefined();
   expect(container.querySelector("article")).toBe(article);
   expect(state()).toEqual(before);
 
   await click(labelled(container, "全屏"));
   await click(labelled(container, "退出全屏"));
   expect(article.getAttribute("role")).toBeNull();
+  expect(preview).toBeUndefined();
   expect(state()).toEqual(before);
 });
 

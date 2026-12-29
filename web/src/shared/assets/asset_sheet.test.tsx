@@ -14,7 +14,7 @@ import { useState } from "react";
 import { cityDiff, countOf, ratioOf } from "../../../tests/definitions";
 import { metricLineage, traceLineage } from "./lineage_model";
 import type { AgentCopilot } from "#/shared/agent/copilot_context";
-import type { AssetPage, UnitsNavigation } from "./units_model";
+import { type AssetPage, catalogNavigation } from "./units_model";
 
 const TITLES: Record<string, string> = {
   headcount: "在职人数",
@@ -151,9 +151,7 @@ describe("字典详情抽屉", () => {
   let copilot: AgentCopilot;
   /** What the pages asked to be opened elsewhere: the action, then what it was given. */
   let left: unknown[][] = [];
-  const navigation = {
-    runUnit: (...given: unknown[]) => left.push(["runUnit", ...given]),
-  } as unknown as UnitsNavigation;
+  const navigation = catalogNavigation((...args) => left.push(args));
 
   beforeAll(async () => {
     original = { ...(await import(exploreFnPath)) };
@@ -336,7 +334,12 @@ describe("字典详情抽屉", () => {
       unit_version: "0",
     });
     await click(page.getByRole("button", { name: "查看最新版数据" }));
-    expect(left).toEqual([["runUnit", "headcount"]]);
+    expect(left).toEqual([
+      [
+        "/explore?unit=headcount",
+        { kind: "metric", href: "/units?metric=headcount&version=%220%22" },
+      ],
+    ]);
     await rtl.act(async () => copilot.openCopilot());
     expect(copilot.mentions).toMatchObject([{ kind: "metric", id: old.id, version: "0" }]);
     expect(copilot.page?.unit_version).toBe("0");

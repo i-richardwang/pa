@@ -1,11 +1,13 @@
 // @vitest-environment happy-dom
-import { describe, expect, test } from "bun:test";
+import { describe, expect, mock, test } from "bun:test";
 import * as rtl from "@testing-library/react";
-import { createRef, type ReactElement } from "react";
+import { createRef, type ReactElement, type ReactNode, useRef } from "react";
 import { ErrorBoundary } from "../kit/error_boundary.tsx";
 import { ToastProvider } from "../primitives/toast.tsx";
 import { TooltipProvider } from "../primitives/tooltip.tsx";
 import { AppShell } from "./app_shell.tsx";
+import { CommandPalette } from "./command_palette.tsx";
+import { useExclusivePage } from "./workspace_keys";
 import {
   DocumentColumn,
   ListPageBody,
@@ -36,7 +38,7 @@ describe("ShellChromeProvider 交互", () => {
     expect(view.container.textContent).toBe("");
   });
 
-  test("同一批可见性通知里，面包屑只跟随最终的正文标题位置", () => {
+  test("同一批可见性通知里，面包屑只跟随最终的正文标题位置", async () => {
     const heading = createRef<HTMLHeadingElement>();
     const crumb = { parentHref: "/boards", parentLabel: "看板", current: "月报", heading };
     function Page() {
@@ -72,9 +74,9 @@ describe("ShellChromeProvider 交互", () => {
         </TooltipProvider>,
       );
       const trail = view.getByRole("navigation", { name: "面包屑" });
-      rtl.act(() => deliver([{ isIntersecting: true }, { isIntersecting: false }]));
+      await rtl.act(async () => deliver([{ isIntersecting: true }, { isIntersecting: false }]));
       expect(trail.textContent).toContain("月报");
-      rtl.act(() => deliver([{ isIntersecting: false }, { isIntersecting: true }]));
+      await rtl.act(async () => deliver([{ isIntersecting: false }, { isIntersecting: true }]));
       expect(trail.textContent).not.toContain("月报");
     } finally {
       if (previous) Object.defineProperty(globalThis, "IntersectionObserver", previous);
@@ -127,9 +129,100 @@ describe("ShellChromeProvider 交互", () => {
     }
   });
 
+  test("全局搜索在原页发起新建，修饰键仍可打开创建链接", async () => {
+    const onNavigate = mock(() => {});
+    const onCreateBoard = mock(() => {});
+    const onOpenChange = mock((_open: boolean) => {});
+    const view = rtl.render(
+      <CommandPalette
+        navItems={[]}
+        onNavigate={onNavigate}
+        onCreateBoard={onCreateBoard}
+        onOpenChange={onOpenChange}
+        open
+      />,
+    );
+    const create = view.getByRole("option", { name: "新建看板或报告" });
+    expect(create.getAttribute("href")).toBe("/boards?create=true");
+    // 在浏览器执行默认行为前拦下链接，验证面板本身没有接管修饰键。
+    const defaultPrevented: boolean[] = [];
+    document.addEventListener(
+      "click",
+      (event) => {
+        defaultPrevented.push(event.defaultPrevented);
+        event.preventDefault();
+      },
+      { once: true },
+    );
+    rtl.fireEvent.click(create, { metaKey: true });
+    expect(defaultPrevented).toEqual([false]);
+    expect(onOpenChange).not.toHaveBeenCalled();
+    expect(onCreateBoard).not.toHaveBeenCalled();
+
+    expect(rtl.fireEvent.click(create)).toBe(false);
+    expect(onCreateBoard).toHaveBeenCalledTimes(1);
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+    expect(onNavigate).not.toHaveBeenCalled();
+    await rtl.act(() => Promise.resolve());
+  });
+
+  test("演示内打开全屏预览只恢复本层操作，退出演示后两组折叠键才可用", async () => {
+    function Surface({ active, children }: { active: boolean; children: ReactNode }) {
+      const root = useRef<HTMLDivElement>(null);
+      useExclusivePage(root, active);
+      return <div ref={root}>{children}</div>;
+    }
+    const onToggle = mock(() => {});
+    const render = (presenting: boolean, expanded: boolean) => (
+      <TooltipProvider>
+        <ToastProvider>
+          <AppShell
+            onNavigate={() => {}}
+            onSignOut={() => {}}
+            pathname="/boards/demo"
+            user={{ email: "alice@example.com", name: "Alice", role: "user" }}
+            copilot={{ presentation: "docked", running: false, onToggle }}
+            aside={<aside>助手</aside>}
+          >
+            <Surface active={presenting}>
+              <button type="button">演示操作</button>
+              <Surface active={expanded}>预览</Surface>
+            </Surface>
+          </AppShell>
+        </ToastProvider>
+      </TooltipProvider>
+    );
+    const view = rtl.render(render(true, false));
+    const previous = document.documentElement.dataset.sidebar;
+    const press = (key: string) =>
+      rtl.fireEvent.keyDown(view.getByText("预览"), {
+        key,
+        code: key === "[" ? "BracketLeft" : undefined,
+        ctrlKey: true,
+      });
+    for (const expanded of [true, false]) {
+      await rtl.act(async () => view.rerender(render(true, expanded)));
+      expect(view.getByText("演示操作").inert).toBe(expanded);
+      expect(view.getByText("助手").inert).toBe(true);
+      for (const key of ["b", "[", "j", "k"]) {
+        press(key);
+        expect(document.documentElement.dataset.sidebar).toBe(previous);
+      }
+      expect(onToggle).not.toHaveBeenCalled();
+      expect(view.queryByRole("combobox", { name: "全局搜索" })).toBeNull();
+    }
+    await rtl.act(async () => view.rerender(render(false, false)));
+    expect(view.getByText("助手").inert).toBe(false);
+    press("[");
+    expect(document.documentElement.dataset.sidebar).not.toBe(previous);
+    press("b");
+    expect(document.documentElement.dataset.sidebar).toBe(previous);
+  });
+
   test("AppShell 支持 Cmd/Ctrl+K 命令面板、Cmd/Ctrl+B 切换侧栏与 ? 快捷键说明", async () => {
     const paletteEvents: boolean[] = [];
     const navigated: string[] = [];
+    const onCreateBoard = mock(() => {});
 
     const { baseElement } = rtl.render(
       <TooltipProvider>
@@ -137,6 +230,7 @@ describe("ShellChromeProvider 交互", () => {
           <AppShell
             onNavigate={(path) => navigated.push(path)}
             onPaletteOpenChange={(open) => paletteEvents.push(open)}
+            onCreateBoard={onCreateBoard}
             onSignOut={() => {}}
             paletteSources={{
               boards: [{ id: "b1", title: "人力总览", preset: "dashboard" }],
@@ -175,6 +269,7 @@ describe("ShellChromeProvider 交互", () => {
 
     rtl.fireEvent.click(view.getByRole("option", { name: /人力总览/ }));
     expect(navigated).toEqual(["/boards/b1"]);
+    expect(onCreateBoard).not.toHaveBeenCalled();
     expect(paletteEvents).toEqual([true, false]);
 
     rtl.fireEvent.keyDown(window, { key: "?" });
@@ -202,7 +297,7 @@ describe("ShellChromeProvider 交互", () => {
       expect(view.getByRole("alert")).toBeTruthy();
       expect(view.getByText("页面出错了")).toBeTruthy();
       expect(view.getByText("渲染测试异常")).toBeTruthy();
-      expect(view.getByText("返回看板").getAttribute("href")).toBe("/boards");
+      expect(view.getByText("重新加载并前往看板").getAttribute("href")).toBe("/boards");
 
       shouldThrow = false;
       rtl.fireEvent.click(view.getByRole("button", { name: "重试" }));

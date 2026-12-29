@@ -19,7 +19,7 @@ import { type NavEntry, SHELL_PATHS } from "./navigation.ts";
 type PaletteBoard = Pick<BoardSummary, "id" | "title" | "preset" | "layout_mode">;
 
 export type PaletteItem =
-  | { kind: "action"; id: string; label: string; path?: string }
+  | { kind: "create-board"; label: string }
   | ({ kind: "nav" } & Pick<NavEntry, "key" | "path" | "label" | "icon" | "keywords">)
   | { kind: "settings"; tab?: "account" | "keys"; label?: string }
   | { kind: "view"; id: string; title: string; description: string; domain?: string }
@@ -54,7 +54,7 @@ export type PaletteSources = {
 
 export function itemText(item: PaletteItem): string {
   switch (item.kind) {
-    case "action":
+    case "create-board":
       return item.label;
     case "nav":
       return [item.label, item.key, ...(item.keywords ?? [])].join(" ");
@@ -75,7 +75,7 @@ export function itemText(item: PaletteItem): string {
 
 export function itemLabel(item: PaletteItem): string {
   switch (item.kind) {
-    case "action":
+    case "create-board":
     case "nav":
       return item.label;
     case "settings":
@@ -92,8 +92,8 @@ export function itemLabel(item: PaletteItem): string {
 
 export function itemKey(item: PaletteItem): string {
   switch (item.kind) {
-    case "action":
-      return `action:${item.id}`;
+    case "create-board":
+      return item.kind;
     case "nav":
       return `nav:${item.key}`;
     case "settings":
@@ -110,7 +110,7 @@ export function itemKey(item: PaletteItem): string {
 
 export function itemIcon(item: PaletteItem): React.ReactElement {
   switch (item.kind) {
-    case "action":
+    case "create-board":
       return <PlusIcon />;
     case "nav":
       return <NavIcon name={item.icon} />;
@@ -135,7 +135,7 @@ export function itemIcon(item: PaletteItem): React.ReactElement {
 /** What kind of object a result is; commands and pages name themselves. */
 export function itemHint(item: PaletteItem): string | null {
   switch (item.kind) {
-    case "action":
+    case "create-board":
     case "nav":
     case "settings":
       return null;
@@ -154,11 +154,11 @@ export function itemHint(item: PaletteItem): string | null {
   }
 }
 
-/** Where selecting an item navigates; `null` for items that open a dialog instead. */
+/** Link for opening a result independently, including commands that also run in place. */
 export function paletteItemPath(item: PaletteItem): string | null {
   switch (item.kind) {
-    case "action":
-      return item.path ?? null;
+    case "create-board":
+      return `${SHELL_PATHS.boards}?create=true`;
     case "nav":
       return item.path;
     case "view":
@@ -187,7 +187,7 @@ export function buildPaletteGroups(
   } = {},
 ): PaletteGroup[] {
   const quickActions: PaletteItem[] = [
-    { kind: "action", id: "create", label: "新建看板或报告", path: "/boards?create=true" },
+    { kind: "create-board", label: "新建看板或报告" },
     ...navItems.map(
       ({ key, path, label, icon, keywords }): PaletteItem => ({
         kind: "nav",
@@ -253,7 +253,7 @@ export function idlePaletteGroups(groups: readonly PaletteGroup[]): PaletteGroup
       value: "快捷操作",
       items: itemsOf("快捷操作").filter(
         (item) =>
-          item.kind === "action" ||
+          item.kind === "create-board" ||
           (item.kind === "nav" && (item.key === "explore" || item.key === "chat")),
       ),
     },

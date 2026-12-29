@@ -164,14 +164,21 @@ export function AgentComposer({
     input.current?.setSelectionRange(position, position);
   }, [picking]);
 
+  // Recheck at delivery too. A modal can open between a focus request and its effect.
+  function availableInput() {
+    const field = input.current;
+    return field?.closest('[inert], [aria-hidden="true"]') ? null : field;
+  }
+
   // biome-ignore lint/correctness/useExhaustiveDependencies: focusKey 的变化就是取得焦点的时机
   useEffect(() => {
-    if (claimFocus() && (draft || !typesOnScreen())) input.current?.focus();
+    if (claimFocus() && (draft || !typesOnScreen()))
+      availableInput()?.focus({ preventScroll: true });
   }, [focusKey, claimFocus]);
 
   const ref = pageReference(page);
   function returnToDraft(): void {
-    if (!typesOnScreen()) input.current?.focus({ preventScroll: true });
+    if (!typesOnScreen()) availableInput()?.focus({ preventScroll: true });
   }
   const offerPage = ref && !mentions.some((m) => mentionKey(m) === mentionKey(ref)) && (
     <Button
@@ -191,7 +198,7 @@ export function AgentComposer({
     </Button>
   );
   function send(): void {
-    if (!canSend) return;
+    if (!canSend || !availableInput()) return;
     copilot.sendDraft(undefined, editing);
     if (typesOnScreen()) input.current?.blur();
     else returnToDraft();

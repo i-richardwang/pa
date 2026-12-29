@@ -1,4 +1,5 @@
-import { type ReactElement, useMemo, useState } from "react";
+import { useVisitState, useVisitBookmark } from "#/shared/visit_history";
+import { type ReactElement, useMemo } from "react";
 import { TextTab, TextTabs, TextTabsList, useDetachedTabs, useSetTitlebarTabs } from "#/ui/index";
 import type { TabFrame } from "#/shared/assets/list_kit";
 import { MetricsTab } from "./MetricsTab";
@@ -21,7 +22,7 @@ export function UnitsPage({
   onTabChange?: (tab: UnitsTab) => void;
   navigation: UnitsNavigation;
 }): ReactElement {
-  const [keyword, setKeyword] = useState("");
+  const [keyword, setKeyword] = useVisitState("catalog.search", "");
 
   const { tabProps, panelProps } = useDetachedTabs(tab);
 
@@ -53,6 +54,7 @@ export function UnitsPage({
 
   const frame: TabFrame = {
     linked,
+    bookmark: useVisitBookmark(tab),
     keyword,
     onKeyword: setKeyword,
     panelProps: scopes ? panelProps : {},

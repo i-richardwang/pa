@@ -43,17 +43,20 @@ function moveFocus(event: KeyboardEvent<HTMLElement>): void {
 /** The conversation on screen by name, and the list to open or delete another one from. */
 export function SessionSwitcher({
   onOpen,
+  visible,
   className,
 }: {
   onOpen: (id: string) => void;
+  visible: boolean;
   className?: string;
 }): ReactElement {
   const { sessionId, runningSessionId } = useAgentCopilot();
   const sessions = useQuery(agentSessionsQueryOptions);
   const title = useSessionTitle();
   const [open, setOpen] = useState(false);
+  if (open && !visible) setOpen(false);
   const [search, setSearch] = useState("");
-  const visible = sessions.data?.filter((session) => matches(search, session.title)) ?? [];
+  const filtered = sessions.data?.filter((session) => matches(search, session.title)) ?? [];
   function show(next: boolean) {
     if (next) setSearch("");
     setOpen(next);
@@ -92,14 +95,14 @@ export function SessionSwitcher({
                   />
                 </div>
               )}
-              {visible.length === 0 && (
+              {filtered.length === 0 && (
                 <p role="status" className="px-4 py-3 text-caption text-ink-2">
                   没有匹配的对话
                 </p>
               )}
               <ScrollArea scrollFade>
                 <ul className="p-1.5">
-                  {visible.map(({ id, title: name, updated_at }) => (
+                  {filtered.map(({ id, title: name, updated_at }) => (
                     <li
                       className={cn(
                         "group/session flex items-center rounded-xl hover:bg-hover focus-within:bg-hover",
