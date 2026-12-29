@@ -3,6 +3,7 @@ import { type FormEvent, type ReactElement, useLayoutEffect, useId, useState } f
 import { errorText } from "#/lib/errors";
 import { useCreateUserMutation, useUpdateUserAuthMutation } from "#/queries";
 import {
+  CopyButton,
   useOverlayTarget,
   DialogClose,
   Form,
@@ -45,11 +46,13 @@ import {
 
 export function CreateUserDialog({
   open,
+  passwordRequired,
   onOpenChange,
   directory,
   ...permissions
 }: PermissionPacks & {
   open: boolean;
+  passwordRequired: boolean;
   onOpenChange: (open: boolean) => void;
   directory: OrgDirectoryState;
 }): ReactElement {
@@ -74,7 +77,7 @@ export function CreateUserDialog({
       const created = await createMutation.mutateAsync({
         name: name.trim(),
         email: email.trim(),
-        password,
+        ...(passwordRequired && { password }),
         ...permittedGrant(grant),
       });
       toastManager.add({ type: "success", title: `已创建成员「${created.name}」` });
@@ -111,7 +114,10 @@ export function CreateUserDialog({
                     value={name}
                   />
                 </Field>
-                <Field validate={(value) => emailProblem(String(value))} label="邮箱">
+                <Field
+                  validate={(value) => emailProblem(String(value))}
+                  label={passwordRequired ? "邮箱" : "工作邮箱"}
+                >
                   <Input
                     autoCapitalize="none"
                     autoComplete="off"
@@ -120,18 +126,20 @@ export function CreateUserDialog({
                     value={email}
                   />
                 </Field>
-                <Field
-                  className="relative"
-                  validate={(value) => passwordProblem(String(value))}
-                  label="初始密码（至少 8 位）"
-                >
-                  <PasswordInput
-                    autoComplete="new-password"
-                    maxLength={128}
-                    onChange={(event) => change({ password: event.target.value })}
-                    value={password}
-                  />
-                </Field>
+                {passwordRequired && (
+                  <Field
+                    className="relative"
+                    validate={(value) => passwordProblem(String(value))}
+                    label="初始密码（至少 8 位）"
+                  >
+                    <PasswordInput
+                      autoComplete="new-password"
+                      maxLength={128}
+                      onChange={(event) => change({ password: event.target.value })}
+                      value={password}
+                    />
+                  </Field>
+                )}
                 <RoleSelect onChange={(next) => change({ role: next })} role={grant.role} />
               </div>
             </SheetSection>
@@ -140,6 +148,11 @@ export function CreateUserDialog({
         </DialogBody>
         <FormError>{error}</FormError>
         <DialogFooter>
+          {!passwordRequired && email.trim() && (
+            <span className="mr-auto min-w-0 text-caption text-secondary [overflow-wrap:anywhere]">
+              登录邮箱 {email.trim()}
+            </span>
+          )}
           <DialogClose disabled={createMutation.isPending} render={<Button variant="tertiary" />}>
             取消
           </DialogClose>
@@ -286,6 +299,17 @@ function EditAuthorizationForm({
   return (
     <>
       <SheetBody>
+        <div className="mb-3 flex items-center gap-1 text-caption text-secondary">
+          <span className="shrink-0">成员 ID</span>
+          <code className="min-w-0 select-all wrap-anywhere">{user.id}</code>
+          <CopyButton
+            iconOnly
+            label="复制成员 ID"
+            size="icon-xs"
+            value={user.id}
+            variant="tertiary-subtle"
+          />
+        </div>
         <Form id={formId} onSubmit={(event) => void handleSubmit(event)}>
           <div inert={updateMutation.isPending}>
             <SheetSection>

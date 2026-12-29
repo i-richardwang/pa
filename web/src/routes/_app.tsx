@@ -40,7 +40,7 @@ import {
 export const Route = createFileRoute("/_app")({
   beforeLoad: async ({ context, location }) => {
     const session = await context.queryClient.ensureQueryData(sessionQueryOptions);
-    if (session.authEnabled && (!session.authenticated || !session.principal)) {
+    if (!session.principal) {
       const target = location.href || SHELL_PATHS.boards;
       throw redirect({
         href: `/login?${new URLSearchParams({ redirect: target }).toString()}`,
@@ -185,7 +185,7 @@ function AppLayout({
   );
 
   const handleSignOut = useCallback(async () => {
-    if (session.authEnabled) {
+    if (session.authMode) {
       const response = await fetch("/api/auth/sign-out", {
         method: "POST",
         credentials: "include",
@@ -202,7 +202,7 @@ function AppLayout({
     }
     queryClient.clear();
     void router.navigate({ href: "/login", replace: true });
-  }, [queryClient, router, session.authEnabled]);
+  }, [queryClient, router, session.authMode]);
 
   const paletteSources = useMemo<PaletteSources>(() => {
     if (!paletteOpen) return { boards: boardsQuery.data };

@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, describe, expect, mock, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, mock, spyOn, test } from "bun:test";
 import { resolve } from "node:path";
 import type { AccessPack, AdminUser, PrincipalView } from "@pa/server/console-protocol";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -34,18 +34,28 @@ const PACK_CREATED_BY_B: AccessPack = {
   updated_at: "2026-12-02T00:00:00Z",
 };
 
-describe("EditAuthorizationSheet 未知权限包保护与会话重置", () => {
+describe("成员开通与授权", () => {
   const adminFnPath = resolve(import.meta.dir, "../../functions/admin.ts");
   let originalAdminExports: Record<string, unknown>;
   let teardown: () => Promise<void>;
   let rtl: typeof import("@testing-library/react/pure");
   let EditAuthorizationSheet: typeof import("./UserEditorDialog").EditAuthorizationSheet;
+  let CreateUserDialog: typeof import("./UserEditorDialog").CreateUserDialog;
+  let RevokeCredentialsDialog: typeof import("./UserActionDialogs").RevokeCredentialsDialog;
   let submittedPayloads: Array<Record<string, unknown>> = [];
 
   beforeAll(async () => {
     originalAdminExports = { ...(await import(adminFnPath)) };
     mock.module(adminFnPath, () => ({
       ...originalAdminExports,
+      createUserFn: async ({ data }: { data: Record<string, unknown> }) => {
+        submittedPayloads.push(data);
+        return data;
+      },
+      revokeUserCredentialsFn: async ({ data }: { data: Record<string, unknown> }) => {
+        submittedPayloads.push(data);
+        return { ok: true };
+      },
       updateUserAuthFn: async ({ data }: { data: Record<string, unknown> }) => {
         submittedPayloads.push(data);
         return {
@@ -59,7 +69,8 @@ describe("EditAuthorizationSheet 未知权限包保护与会话重置", () => {
 
     teardown = installHappyDom();
     rtl = await import("@testing-library/react/pure");
-    ({ EditAuthorizationSheet } = await import("./UserEditorDialog"));
+    ({ CreateUserDialog, EditAuthorizationSheet } = await import("./UserEditorDialog"));
+    ({ RevokeCredentialsDialog } = await import("./UserActionDialogs"));
   });
 
   afterEach(() => {
@@ -80,6 +91,103 @@ describe("EditAuthorizationSheet 未知权限包保护与会话重置", () => {
       rtl.render(<QueryClientProvider client={client}>{node}</QueryClientProvider>),
     );
   }
+
+  test("邮箱验证码模式开通成员时不显示或提交密码", async () => {
+    const { baseElement } = await renderQuery(
+      <CreateUserDialog
+        open
+        passwordRequired={false}
+        directory={{
+          data: { organizations: [], departments: [] },
+          isLoading: false,
+          error: null,
+          retry: () => {},
+        }}
+        onOpenChange={() => {}}
+        packs={[]}
+      />,
+    );
+    const view = rtl.within(baseElement);
+    expect(view.queryByLabelText(/密码/)).toBeNull();
+    rtl.fireEvent.change(view.getByLabelText("姓名"), { target: { value: "陈明" } });
+    rtl.fireEvent.change(view.getByLabelText("工作邮箱"), {
+      target: { value: "member@example.test" },
+    });
+    expect(view.getByText("登录邮箱 member@example.test")).toBeTruthy();
+    rtl.fireEvent.click(view.getByRole("button", { name: "创建成员" }));
+    await rtl.waitFor(() => expect(submittedPayloads).toHaveLength(1));
+    expect(submittedPayloads[0]).toEqual({
+      name: "陈明",
+      email: "member@example.test",
+      role: "user",
+      orgScope: { kind: "scoped" },
+      packIds: [],
+    });
+  });
+
+  test("撤销访问凭据明确提示自动化中断，确认后仅提交该成员 ID", async () => {
+    const { baseElement } = await renderQuery(
+      <RevokeCredentialsDialog
+        currentPrincipal={ADMIN_PRINCIPAL}
+        onClose={() => {}}
+        user={{
+          id: "member",
+          revision: 1,
+          name: "陈明",
+          email: "member@example.test",
+          banned: false,
+          role: "user",
+          orgScope: { kind: "all" },
+          packIds: [],
+        }}
+      />,
+    );
+    const view = rtl.within(baseElement);
+    expect(view.getByText(/自动化任务会中断/)).toBeTruthy();
+    expect(submittedPayloads).toHaveLength(0);
+    rtl.fireEvent.click(view.getByRole("button", { name: "撤销凭据" }));
+    await rtl.waitFor(() => expect(submittedPayloads).toEqual([{ id: "member" }]));
+  });
+
+  test("权限抽屉可复制停用成员的完整 ID，不提交授权变更", async () => {
+    const id = "targetMember1234567890";
+    const { baseElement } = await renderQuery(
+      <EditAuthorizationSheet
+        currentPrincipal={ADMIN_PRINCIPAL}
+        directory={{
+          data: { organizations: [], departments: [] },
+          isLoading: false,
+          error: null,
+          retry: () => {},
+        }}
+        onClose={() => {}}
+        packs={[]}
+        user={{
+          id,
+          revision: 1,
+          name: "陈明",
+          email: "member@example.test",
+          banned: true,
+          role: "user",
+          orgScope: { kind: "all" },
+          packIds: [],
+        }}
+      />,
+    );
+    const view = rtl.within(baseElement);
+    expect(view.getByText(id)).toBeTruthy();
+    expect(view.getByText(/member@example.test · 已停用/)).toBeTruthy();
+    const write = spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+    try {
+      await rtl.act(async () => {
+        rtl.fireEvent.click(view.getByRole("button", { name: "复制成员 ID" }));
+      });
+      expect(write).toHaveBeenCalledWith(id);
+      expect(submittedPayloads).toHaveLength(0);
+    } finally {
+      write.mockRestore();
+    }
+  });
 
   test("历史授权在已选范围和预览中显示名称，保存时仅保留原始编号", async () => {
     const { baseElement } = await renderQuery(

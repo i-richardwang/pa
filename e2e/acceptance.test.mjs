@@ -8,10 +8,12 @@ import { createServer as createHttpServer } from "node:http";
 import { createRequire } from "node:module";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
+import { DatabaseSync } from "node:sqlite";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
+import { startSmtpFixture } from "./smtp_fixture.mjs";
 
 const { DuckDBInstance } = createRequire(new URL("../server/package.json", import.meta.url))(
   "@duckdb/node-api",
@@ -2807,6 +2809,10 @@ async function verifyConsent(page, base) {
     .waitFor();
   assert.ok(!(await page.locator("body").innerText()).includes("unverified"));
 
+  await verifyClientConsent(page, base);
+}
+
+async function verifyClientConsent(page, base, signIn) {
   const redirect = `${base}/callback`;
   const registration = await fetch(`${base}/api/auth/oauth2/register`, {
     method: "POST",
@@ -2834,8 +2840,13 @@ async function verifyConsent(page, base) {
   });
   const res = await page.request.get(`/api/auth/oauth2/authorize?${query}`, { maxRedirects: 0 });
   const location = res.headers().location ?? (await res.json()).url;
-  assert.equal(new URL(location, base).pathname, "/consent");
+  assert.equal(new URL(location, base).pathname, signIn ? "/login" : "/consent");
   await page.goto(location);
+  if (signIn) {
+    await page.getByText(/登录后继续授权给.*Acceptance client/).waitFor();
+    await signIn();
+    await page.waitForURL(/\/consent\?/);
+  }
   await page.getByRole("heading", { name: /Acceptance client/ }).waitFor();
   await page.getByText("请求详情", { exact: true }).click();
   await page.getByText(client.client_id).first().waitFor();
@@ -5422,6 +5433,120 @@ async function verifyMobileAndDarkTheme(page, boardPath) {
   );
 }
 
+async function startServer(env) {
+  const server = spawn(process.execPath, ["web/serve.js"], {
+    cwd: root,
+    env,
+    stdio: ["ignore", "inherit", "inherit"],
+  });
+  try {
+    const deadline = Date.now() + 30000;
+    while (!(await fetch(`${env.PA_BASE_URL}/readyz`).catch(() => null))?.ok) {
+      assert.ok(
+        server.exitCode === null && Date.now() < deadline,
+        "TanStack Start server failed readiness",
+      );
+      await delay(100);
+    }
+
+    return server;
+  } catch (error) {
+    await stopServer(server);
+    throw error;
+  }
+}
+async function stopServer(server) {
+  if (server && server.exitCode === null && server.signalCode === null) {
+    const stopped = once(server, "exit");
+    server.kill("SIGTERM");
+    await stopped;
+  }
+}
+
+async function verifyWorkEmail(newPage, env, dir) {
+  const smtp = await startSmtpFixture(dir);
+  let server;
+  try {
+    const otpEnv = {
+      ...env,
+      ...smtp.env,
+      PA_AUTH_MODE: "email_otp",
+      PA_AUTH_EMAIL_ALLOWED_DOMAINS: "example.test",
+      PA_SERVER_DATA_DIR: join(dir, "otp"),
+    };
+    delete otpEnv.PA_USER_PASSWORD;
+    execFileSync(
+      process.execPath,
+      ["server/dist/cli/create_user.js", adminEmail, "验收管理员", "admin"],
+      { cwd: root, env: otpEnv },
+    );
+    server = await startServer(otpEnv);
+    async function signIn(page, email) {
+      await page.getByLabel("工作邮箱", { exact: true }).fill(email);
+      assert.equal(await page.locator('input[type="password"]').count(), 0);
+      await button(page, "发送验证码").click();
+      const input = page.locator('input[autocomplete="one-time-code"]');
+      await input.waitFor();
+      assert.equal(await input.getAttribute("inputmode"), "numeric");
+      await input.pressSequentially("012a3");
+      assert.equal(await input.inputValue(), "0123");
+      assert.equal(await page.getByText(/请只粘贴/).count(), 0);
+      await input.evaluate(
+        (field, message) => {
+          const clipboardData = new DataTransfer();
+          clipboardData.setData("text/plain", message);
+          field.dispatchEvent(
+            new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }),
+          );
+        },
+        await smtp.nextMessage(),
+      );
+    }
+    const admin = await newPage();
+    await admin.goto("/admin/users");
+    await signIn(admin, adminEmail);
+    await admin.waitForURL(/\/admin\/users/);
+    await button(admin, "新建成员").waitFor();
+    // Age just the temporary fixture's first session past its daily renewal interval.
+    const authDb = new DatabaseSync(join(otpEnv.PA_SERVER_DATA_DIR, "auth.db"));
+    try {
+      authDb
+        .prepare("UPDATE session SET expiresAt=?")
+        .run(new Date(Date.now() + 5 * 86400000).toISOString());
+    } finally {
+      authDb.close();
+    }
+    const renewal = await admin.reload();
+    assert.ok(
+      (await renewal.headerValues("set-cookie")).some((value) => value.includes("Max-Age=604800")),
+      "session renewal must reach the browser",
+    );
+    await button(admin, "新建成员").click();
+    const dialog = admin.getByRole("dialog", { name: "新建成员" });
+    await dialog.getByLabel("姓名", { exact: true }).fill("验收成员");
+    await dialog.getByLabel("工作邮箱", { exact: true }).fill(viewerEmail);
+    assert.equal(await dialog.locator('input[type="password"]').count(), 0);
+    await button(dialog, "创建成员").click();
+    await dialog.waitFor({ state: "hidden" });
+    const member = admin.getByRole("row").filter({ hasText: viewerEmail });
+    await member.waitFor();
+    const phone = await newPage({ hasTouch: true, viewport: { width: 360, height: 740 } });
+    await verifyClientConsent(phone, env.PA_BASE_URL, () => signIn(phone, viewerEmail));
+    await member.getByRole("button", { name: /成员操作/ }).click();
+    assert.equal(await admin.getByRole("menuitem", { name: /重置密码/ }).count(), 0);
+    await admin.getByRole("menuitem", { name: "撤销全部访问凭据" }).click();
+    await button(admin, "撤销凭据").click();
+    await admin.getByRole("alertdialog").waitFor({ state: "hidden" });
+    await phone.goto("/boards");
+    await phone.waitForURL(/\/login\?redirect=/);
+    await phone.context().close();
+    await admin.context().close();
+  } finally {
+    await stopServer(server);
+    await smtp.close();
+  }
+}
+
 async function main() {
   const mockLlm = await startMockOpenAiServer();
   const socket = createServer();
@@ -5439,6 +5564,7 @@ async function main() {
     PA_BIND_HOST: "127.0.0.1",
     PA_AUTH_SECRET: randomBytes(32).toString("hex"),
     PA_ALLOW_OPEN: "0",
+    PA_AUTH_MODE: "password",
     PA_USER_PASSWORD: password,
     PA_SERVER_DATA_DIR: dir,
     PA_SEMANTIC_PACKAGE_DIR: "demo",
@@ -5464,20 +5590,6 @@ async function main() {
     const apiKey = cli("issue_key", adminEmail, "acceptance-mcp").trim();
     const dashboard = { id: dashboardId, title: "演示经营看板 · 人员分析" };
     const report = { id: reportId, title: "演示定稿汇报 · 组织健康" };
-
-    server = spawn(process.execPath, ["web/serve.js"], {
-      cwd: root,
-      env,
-      stdio: ["ignore", "inherit", "inherit"],
-    });
-    const deadline = Date.now() + 30000;
-    while (!(await fetch(`${baseURL}/readyz`).catch(() => null))?.ok) {
-      assert.ok(
-        server.exitCode === null && Date.now() < deadline,
-        "TanStack Start server failed readiness",
-      );
-      await delay(100);
-    }
 
     const chrome = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
     browser = await chromium.launch({
@@ -5516,6 +5628,11 @@ async function main() {
       return context.newPage();
     }
 
+    await verifyWorkEmail(newPage, env, dir);
+    console.log(
+      "✓ 企业邮箱登录 · STARTTLS、整封邮件粘贴、深链回跳、无密码开户、移动端 MCP 授权与凭据撤销",
+    );
+    server = await startServer(env);
     const admin = await newPage();
     const zeroPackAdmin = await newPage();
     const viewer = await newPage();
@@ -5632,11 +5749,7 @@ async function main() {
     console.log("ALL E2E ACCEPTANCE CHECKS PASSED (0 browser & HTTP>=400 errors)");
   } finally {
     await browser?.close();
-    if (server && server.exitCode === null && server.signalCode === null) {
-      const stopped = once(server, "exit");
-      server.kill("SIGTERM");
-      await stopped;
-    }
+    await stopServer(server);
     await mockLlm.close();
     await rm(dir, { recursive: true, force: true });
   }

@@ -1,7 +1,13 @@
-import { createFileRoute, redirect, useRouter } from "@tanstack/react-router";
+import {
+  createFileRoute,
+  type ErrorComponentProps,
+  redirect,
+  useRouter,
+} from "@tanstack/react-router";
 import type { ReactElement } from "react";
 import { LoginPage, sanitizeRedirect } from "#/features/auth";
 import { sessionQueryOptions } from "#/queries";
+import { PageFailure } from "#/ui/index";
 
 type LoginSearch = Record<string, unknown> & {
   redirect?: string;
@@ -19,30 +25,40 @@ function validateLoginSearch(search: Record<string, unknown>): LoginSearch {
 export const Route = createFileRoute("/login")({
   validateSearch: validateLoginSearch,
   beforeLoad: async ({ context, search }) => {
-    // 外部应用的授权登录带有签名参数，须由登录接口接着处理。
-    if ("sig" in search) return;
-    // 重新询问会话：缓存里过期的登录态会与应用路由的守卫互相跳转。
-    const session = await context.queryClient
-      .fetchQuery({ ...sessionQueryOptions, staleTime: 0, retry: false })
-      .catch(() => null);
-    if (session && (!session.authEnabled || session.authenticated))
+    const oauth = "sig" in search || "client_id" in search;
+    // Always refresh the mode and session, even for MCP login. Only the signed flow can
+    // decide whether to reuse an existing session or ask the user to sign in again.
+    const session = await context.queryClient.fetchQuery({
+      ...sessionQueryOptions,
+      staleTime: 0,
+      retry: false,
+    });
+    if (!session.authMode || (session.principal && !oauth))
       throw redirect({ href: sanitizeRedirect(search.redirect), replace: true });
+    return { authMode: session.authMode, oauth };
   },
+  errorComponent: LoginFailure,
   head: () => ({
     meta: [{ title: "登录 · PA 人员分析" }],
   }),
   component: LoginRoute,
 });
 
+function LoginFailure({ error }: ErrorComponentProps): ReactElement {
+  const router = useRouter();
+  return <PageFailure error={error} retry={() => void router.invalidate()} />;
+}
+
 function LoginRoute(): ReactElement {
+  const { authMode, oauth } = Route.useRouteContext();
   const search = Route.useSearch();
   const router = useRouter();
 
   return (
     <LoginPage
-      onNavigate={(target) => {
-        void router.navigate({ href: target, replace: true });
-      }}
+      authMode={authMode}
+      oauth={oauth}
+      onNavigate={(target) => router.navigate({ href: target, replace: true })}
       redirect={search.redirect}
     />
   );

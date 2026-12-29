@@ -5,7 +5,7 @@ import { cimd } from "@better-auth/cimd";
 import { fetchClientMetadataResource } from "@better-auth/cimd/node";
 import { mcp, requireMcpAuth } from "@better-auth/mcp";
 import { type BetterAuthOptions, betterAuth } from "better-auth";
-import { admin, jwt } from "better-auth/plugins";
+import { admin, jwt, type emailOTP } from "better-auth/plugins";
 import { z } from "zod";
 import type { Config } from "../config.ts";
 import { summarizeAccessPack } from "../platform/access.ts";
@@ -16,6 +16,14 @@ import { AuthorizationGrantSchema, effectiveFieldGrants } from "../protocol/acco
 import { packsForUsers } from "../storage/access_packs.ts";
 import { migrateDatabase } from "../storage/migrator.ts";
 import { openSqlite, type SqliteDatabase } from "../storage/sqlite.ts";
+import {
+  createLoginPolicy,
+  isBanned,
+  isLoginPath,
+  otpRateRules,
+  sourceLimit,
+  type LoginDependencies,
+} from "./login.ts";
 
 const API_KEY_PREFIX = "pa_";
 /**
@@ -35,6 +43,7 @@ export const localAdmin: Principal = {
 };
 type Options = Omit<BetterAuthOptions, "plugins"> & {
   plugins: (
+    | ReturnType<typeof emailOTP>
     | ReturnType<typeof jwt>
     | ReturnType<typeof mcp>
     | ReturnType<typeof cimd>
@@ -42,7 +51,8 @@ type Options = Omit<BetterAuthOptions, "plugins"> & {
     | ReturnType<typeof apiKey>
   )[];
 };
-function authOptions(config: Config, db: SqliteDatabase): Options {
+type LoginPolicy = ReturnType<typeof createLoginPolicy>;
+function authOptions(config: Config, db: SqliteDatabase, login: LoginPolicy): Options {
   return {
     baseURL: config.baseUrl,
     secret: config.authSecret,
@@ -51,8 +61,11 @@ function authOptions(config: Config, db: SqliteDatabase): Options {
     disabledPaths: ["/token"],
     trustedOrigins: config.allowedOrigins,
     advanced: { ipAddress: { ipAddressHeaders: ["x-pa-peer-ip"] } },
-    emailAndPassword: { enabled: true, disableSignUp: true },
+    // PA counts all OTP requests before member lookup. Do not count just members again.
+    ...(login.plugin && { rateLimit: { customRules: otpRateRules } }),
+    emailAndPassword: { enabled: login.mode === "password", disableSignUp: true },
     plugins: [
+      ...(login.plugin ? [login.plugin] : []),
       jwt({ disableSettingJwtHeader: true }),
       mcp({
         resource: `${config.baseUrl}/mcp`,
@@ -81,8 +94,6 @@ function authOptions(config: Config, db: SqliteDatabase): Options {
   };
 }
 const CLIENT_LIMIT = 10_000;
-/** Addresses whose registration rate is tracked at once; the longest tracked makes room. */
-const REGISTRANT_LIMIT = 2048;
 /** An authorization flow finishes within minutes; a client still tokenless after this is abandoned. */
 const CLIENT_GRACE_MS = 60 * 60 * 1000;
 
@@ -99,15 +110,17 @@ function pruneAbandonedClients(db: SqliteDatabase, now: number): void {
 }
 
 export type Auth = ReturnType<typeof betterAuth<ReturnType<typeof authOptions>>>;
-export type Accounts = { auth: Auth; db: SqliteDatabase };
+export type Accounts = { login: LoginPolicy; auth: Auth; db: SqliteDatabase };
 export async function openAuth(
   config: Config,
   logger?: BetterAuthOptions["logger"],
+  deps?: LoginDependencies,
 ): Promise<Accounts> {
   if (!config.authSecret) throw new Error("PA_AUTH_SECRET required for accounts");
   const db = await openSqlite(join(config.serverDataDir, "auth.db"));
   try {
-    const options: Options = { ...authOptions(config, db), logger };
+    const login = createLoginPolicy(config, db, deps);
+    const options: Options = { ...authOptions(config, db, login), logger };
     await migrateDatabase(
       db,
       fileURLToPath(new URL("../storage/auth_migrations/", import.meta.url)),
@@ -115,24 +128,22 @@ export async function openAuth(
     const auth = betterAuth(options);
     await auth.$context;
     const handle = auth.handler;
-    const registrations = new Map<string, { until: number; count: number }>();
+    const registrationLimited = sourceLimit(10);
     let pending = 0;
     auth.handler = async (request) => {
-      if (
-        request.method !== "POST" ||
-        new URL(request.url).pathname !== "/api/auth/oauth2/register"
-      )
-        return handle(request);
-      const now = Date.now();
-      for (const [key, v] of registrations) if (v.until <= now) registrations.delete(key);
-      const ip = request.headers.get("x-pa-peer-ip") ?? "unknown";
-      let rate = registrations.get(ip);
-      if (!rate) {
-        if (registrations.size >= REGISTRANT_LIMIT)
-          registrations.delete(registrations.keys().next().value!);
-        rate = { until: now + 60000, count: 0 };
-        registrations.set(ip, rate);
+      if (request.method !== "POST") return handle(request);
+      const path = new URL(request.url).pathname;
+      if (login.handle && isLoginPath(login.mode, path)) {
+        return login.handle(request, handle, async (query) => {
+          const client_id = new URLSearchParams(query).get("client_id") ?? "";
+          await auth.api.getOAuthClientPublicPrelogin({
+            headers: request.headers,
+            body: { client_id, oauth_query: query },
+          });
+        });
       }
+      if (path !== "/api/auth/oauth2/register") return handle(request);
+      const now = Date.now();
       const clients = () =>
         pending + (db.prepare("SELECT count(*) AS n FROM oauthClient").get() as { n: number }).n;
       const full = () => {
@@ -140,7 +151,7 @@ export async function openAuth(
         pruneAbandonedClients(db, now);
         return clients() >= CLIENT_LIMIT;
       };
-      if (++rate.count > 10 || full())
+      if (registrationLimited(request) || full())
         return Response.json(
           { error: "temporarily_unavailable" },
           { status: 429, headers: { "Retry-After": "60" } },
@@ -152,7 +163,7 @@ export async function openAuth(
         pending--;
       }
     };
-    return { auth, db };
+    return { auth, db, login };
   } catch (e) {
     db.close();
     throw e;
@@ -194,10 +205,6 @@ export function effectiveGrant(
     packIds: [...new Set(packIds)].sort(),
   });
 }
-function isBanned(banned: boolean, expires: Date | null | undefined): boolean {
-  return banned && (!expires || expires.getTime() >= Date.now());
-}
-
 /** Read under the application's write lock. Account bans live in Better Auth, grants in the app. */
 export function currentAuthorization(
   db: SqliteDatabase,
@@ -300,8 +307,16 @@ export function createAuthentication(
   return {
     /** The account as authorized now; rejects one that was removed or suspended. */
     resolvePrincipal: (userId: string): Promise<Principal> => resolveId(userId),
-    async session(headers: Headers) {
-      return resolveId(auth ? (await auth.api.getSession({ headers }))?.user.id : undefined);
+    async session(headers: Headers, forwardCookie?: (value: string) => void) {
+      if (!auth) return resolveId();
+      // Only renew when the host can carry the matching expiry back to the browser.
+      const result = await auth.api.getSession({
+        headers,
+        returnHeaders: true,
+        query: { disableRefresh: !forwardCookie },
+      });
+      if (forwardCookie) for (const cookie of result.headers.getSetCookie()) forwardCookie(cookie);
+      return resolveId(result.response?.user.id);
     },
     async mcp(request: Request, serve: (p: Principal) => Promise<Response>) {
       if (!auth) return serve(await resolveId());

@@ -74,7 +74,7 @@ export function AdminPage({ tab, onLeave }: AdminPageProps): ReactElement {
     <ListPageBody className="@container/admin">
       {tab === "users" ? (
         <UsersPanel
-          authEnabled={sessionQuery.data?.authEnabled ?? false}
+          authMode={sessionQuery.data?.authMode ?? null}
           catalogSources={governanceQuery.error ? undefined : governanceQuery.data?.catalog_sources}
           currentPrincipal={principal}
           directory={{

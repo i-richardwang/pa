@@ -44,18 +44,20 @@ if (import.meta.main) {
       "all-packs": { type: "boolean" },
     },
   });
-  if (!email || !name || !process.env.PA_USER_PASSWORD)
+  if (!email || !name)
     throw new Error(
-      "Usage: PA_USER_PASSWORD=... create_user <email> <name> [user|admin] [--org name] [--dept id] [--pack id-or-name] [--pack-id id] [--all-packs]",
+      "Usage: create_user <email> <name> [user|admin] [--org name] [--dept id] [--pack id-or-name] [--pack-id id] [--all-packs]",
     );
-  const user = await withAccounts(({ users, accessPacks }) => {
+  const user = await withAccounts(({ users, accessPacks, authMode }) => {
+    if (authMode === "password" && !process.env.PA_USER_PASSWORD)
+      throw new Error("密码登录模式须设置 PA_USER_PASSWORD");
     const known = accessPacks.list(localAdmin);
     const packIds = resolveCliPackIds(known, { allPacks, pack, packId });
     return users.create(localAdmin, {
       email,
       name,
       role,
-      password: process.env.PA_USER_PASSWORD,
+      ...(authMode === "password" && { password: process.env.PA_USER_PASSWORD }),
       orgScope:
         role === "admin" && !org && !dept
           ? { kind: "all" }

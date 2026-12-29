@@ -12,7 +12,7 @@ PA 是面向组织和人才数据的语义分析服务。用指标定义计算�
 
 ## 本地启动
 
-需要 Bun 1.4.4、Node 24、uv。在仓库根目录运行以下命令。示例为首次部署创建管理员，密码由当前终端输入。
+需要 Bun 1.4.4、Node 24、uv。在仓库根目录运行以下命令。示例使用默认密码模式创建首位管理员。需要免密码登录时，先按[企业邮箱登录](docs/email_otp_design.md)配置邮件服务并采用其中的开户命令。
 
 ```sh
 bun ci
@@ -21,7 +21,7 @@ bun run validate-package demo --data-dir data/demo_semantic_data
 cp .env.example .env
 ```
 
-在本地 `.env` 设置 `PA_AUTH_SECRET` 为 `openssl rand -hex 32` 生成的值，并保留该密钥供后续启动使用。以下命令适用于 Bash。
+在本地 `.env` 设置 `PA_AUTH_SECRET` 为 `openssl rand -hex 32` 生成的值，并保留该密钥供后续启动使用。以下命令适用于 Bash。邮箱验证码模式无需设置或输入管理员密码。
 
 ```bash
 bun run seed:demo --packs-only
@@ -45,7 +45,7 @@ bun run check
 node --env-file=.env web/serve.js
 ```
 
-打开 `http://127.0.0.1:8788`，使用 `Cmd/Ctrl+K` 搜索指标、视图、看板与术语。生成器默认发布最近五年的完整月份，设置 `PA_DEMO_AS_OF_MONTH=YYYY-MM` 可固定截止月。`bun run check` 包含格式、静态检查、类型检查、前端架构守卫、Bun / Node / Python 测试、全部构建和开源边界检查。完成构建后，使用 `bun run test:e2e` 针对 `web/dist` 启动隔离的临时服务并运行真实浏览器验收。可通过 `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` 指定 Chromium，或执行 `bunx playwright-core install chromium`。
+打开 `http://127.0.0.1:8788`，使用 `Cmd/Ctrl+K` 搜索指标、视图、看板与术语。生成器默认发布最近五年的完整月份，设置 `PA_DEMO_AS_OF_MONTH=YYYY-MM` 可固定截止月。`bun run check` 包含格式、静态检查、类型检查、前端架构守卫、Bun / Node / Python 测试、全部构建和开源边界检查。完成构建后，确保本机有 OpenSSL（为临时 SMTP 服务生成本地证书），使用 `bun run test:e2e` 针对 `web/dist` 启动隔离的临时服务并运行真实浏览器验收。可通过 `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` 指定 Chromium，或执行 `bunx playwright-core install chromium`。
 
 ## 工作区结构
 

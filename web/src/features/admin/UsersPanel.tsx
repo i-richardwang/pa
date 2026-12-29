@@ -3,10 +3,12 @@ import type {
   AdminCatalogSource,
   AdminUser,
   PrincipalView,
+  SessionInfo,
 } from "@pa/server/console-protocol";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import {
   KeyRoundIcon,
+  LogOutIcon,
   PencilIcon,
   PlusIcon,
   ShieldIcon,
@@ -49,7 +51,11 @@ import {
 } from "#/ui/index";
 import { summarizeAccessPack } from "./access_packs_helpers";
 import { PanelProgress } from "./PanelProgress";
-import { BanUserAlertDialog, ResetPasswordDialog } from "./UserActionDialogs";
+import {
+  BanUserAlertDialog,
+  ResetPasswordDialog,
+  RevokeCredentialsDialog,
+} from "./UserActionDialogs";
 import { CreateUserDialog, EditAuthorizationSheet } from "./UserEditorDialog";
 import type { OrgDirectoryState } from "./UserPermissionFields";
 import {
@@ -71,7 +77,7 @@ import {
 } from "./users_helpers";
 
 export function UsersPanel({
-  authEnabled,
+  authMode,
   directory,
   packs,
   packsLoaded = true,
@@ -79,7 +85,7 @@ export function UsersPanel({
   currentPrincipal,
   packsQuery,
 }: {
-  authEnabled: boolean;
+  authMode: SessionInfo["authMode"];
   directory: OrgDirectoryState;
   packs: readonly AccessPack[];
   packsLoaded?: boolean;
@@ -87,6 +93,7 @@ export function UsersPanel({
   currentPrincipal: PrincipalView;
   packsQuery: { error: unknown; refetch: () => unknown };
 }): ReactElement {
+  const authEnabled = authMode !== null;
   const [roleFilter, setRoleFilter] = useState<RoleFilterValue>("all");
   const [searchInput, setSearchInput] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
@@ -96,6 +103,7 @@ export function UsersPanel({
   const [createOpen, setCreateOpen] = useState(false);
   const [editTarget, setEditTarget] = useState<AdminUser | null>(null);
   const [resetTarget, setResetTarget] = useState<AdminUser | null>(null);
+  const [revokeTarget, setRevokeTarget] = useState<AdminUser | null>(null);
   const [banTarget, setBanTarget] = useState<AdminUser | null>(null);
 
   useEffect(() => {
@@ -285,7 +293,8 @@ export function UsersPanel({
                     key={user.id}
                     onBan={() => setBanTarget(user)}
                     onEdit={() => setEditTarget(user)}
-                    onReset={() => setResetTarget(user)}
+                    onReset={authMode === "password" ? () => setResetTarget(user) : undefined}
+                    onRevoke={() => setRevokeTarget(user)}
                     packsById={packsById}
                     access={
                       user.packIds.some((id) => summaries.get(id)?.hasPersonalDetails)
@@ -316,6 +325,7 @@ export function UsersPanel({
 
       <CreateUserDialog
         {...permissions}
+        passwordRequired={authMode === "password"}
         directory={directory}
         onOpenChange={setCreateOpen}
         open={createOpen}
@@ -327,7 +337,14 @@ export function UsersPanel({
         onClose={() => setEditTarget(null)}
         user={editTarget}
       />
-      <ResetPasswordDialog onClose={() => setResetTarget(null)} user={resetTarget} />
+      {authMode === "password" && (
+        <ResetPasswordDialog onClose={() => setResetTarget(null)} user={resetTarget} />
+      )}
+      <RevokeCredentialsDialog
+        currentPrincipal={currentPrincipal}
+        onClose={() => setRevokeTarget(null)}
+        user={revokeTarget}
+      />
       <BanUserAlertDialog
         currentPrincipal={currentPrincipal}
         onClose={() => setBanTarget(null)}
@@ -345,6 +362,7 @@ function UserRow({
   access,
   onEdit,
   onReset,
+  onRevoke,
   onBan,
 }: {
   user: AdminUser;
@@ -353,7 +371,8 @@ function UserRow({
   access?: string;
   packsById: ReadonlyMap<string, AccessPack>;
   onEdit: () => void;
-  onReset: () => void;
+  onReset?: () => void;
+  onRevoke: () => void;
   onBan: () => void;
 }): ReactElement {
   const isSelf = isSelfAccount(user.id, currentUserId);
@@ -431,10 +450,15 @@ function UserRow({
           <MenuItem onClick={onEdit} icon={<PencilIcon />}>
             编辑权限
           </MenuItem>
-          <MenuItem onClick={onReset} icon={<KeyRoundIcon />}>
-            重置密码
-          </MenuItem>
+          {onReset && (
+            <MenuItem onClick={onReset} icon={<KeyRoundIcon />}>
+              重置密码
+            </MenuItem>
+          )}
           <PopupSection>
+            <MenuItem onClick={onRevoke} icon={<LogOutIcon />} variant="danger">
+              撤销全部访问凭据
+            </MenuItem>
             <MenuItem
               disabled={!banGuard.allowed}
               onClick={banGuard.allowed ? onBan : undefined}

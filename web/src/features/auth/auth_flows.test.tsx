@@ -247,8 +247,7 @@ describe("Auth / Consent / Account / API Keys 交互", () => {
       ...originalSessionExports,
       getSessionFn: async () => ({
         principal: principalImpl,
-        authenticated: principalImpl !== null,
-        authEnabled: true,
+        authMode: "password",
       }),
       getPublicOAuthClientFn: (opts: { data: { client_id: string; oauth_query: string } }) =>
         publicClientImpl(opts),
@@ -300,6 +299,226 @@ describe("Auth / Consent / Account / API Keys 交互", () => {
     };
   }
 
+  test("工作邮箱只发登录码，粘贴带前导零的验证码自动提交一次并回到原链接", async () => {
+    const { LoginPage } = authMod;
+    const calls: unknown[] = [];
+    const verified = Promise.withResolvers<Response>();
+    const navigated: string[] = [];
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push([String(input), JSON.parse(String(init?.body))]);
+      return calls.length === 1 ? Response.json({ success: true }) : verified.promise;
+    }) as typeof fetch;
+    const target = "/boards/board_1?tab=overview#top";
+    const { container, queryClient } = renderWithQuery(
+      <LoginPage
+        authMode="email_otp"
+        redirect={target}
+        onNavigate={(url) => navigated.push(url)}
+      />,
+    );
+    for (const name of ["subject-data", "admin", "session", "public"])
+      queryClient.setQueryData([name, "old"], 1);
+    const view = rtl.within(container);
+    const email = "member@example.com";
+    const input = view.getByLabelText("工作邮箱");
+    expect(document.activeElement).toBe(input);
+    expect(view.queryByLabelText("密码")).toBeNull();
+    rtl.fireEvent.change(input, { target: { value: email } });
+    rtl.fireEvent.click(view.getByRole("button", { name: "发送验证码" }));
+    const code = (await view.findByLabelText("验证码")) as HTMLInputElement;
+    expect(document.activeElement).toBe(code);
+    expect(code.autocomplete).toBe("one-time-code");
+    expect(code.inputMode).toBe("numeric");
+    expect(view.getByText(email)).toBeTruthy();
+    expect(view.getByText(/已开通的邮箱会收到/)).toBeTruthy();
+    expect(
+      (view.getByRole("button", { name: /秒后可重新发送/ }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+    rtl.fireEvent.change(code, { target: { value: "01234" } });
+    rtl.fireEvent.change(code, { target: { value: "01234a" } });
+    expect(code.value).toBe("01234");
+    expect(view.queryByText(/请只粘贴/)).toBeNull();
+    expect(calls).toEqual([
+      ["/api/auth/email-otp/send-verification-otp", { email, type: "sign-in" }],
+    ]);
+    rtl.fireEvent.paste(code, { clipboardData: { getData: () => "012 345" } });
+    rtl.fireEvent.submit(code.form!);
+    expect(calls.slice(1)).toEqual([["/api/auth/sign-in/email-otp", { email, otp: "012345" }]]);
+    expect(navigated).toEqual([]);
+    verified.resolve(Response.json({ user: { id: "new" } }));
+    await rtl.waitFor(() => expect(navigated).toEqual([target]));
+    expect(code.readOnly).toBe(true);
+    rtl.fireEvent.submit(code.form!);
+    expect(calls).toHaveLength(2);
+    expect(
+      queryClient
+        .getQueryCache()
+        .getAll()
+        .map((query) => query.queryKey),
+    ).toEqual([["public", "old"]]);
+  });
+
+  test("整封邮件只采纳唯一的验证码，网络或服务异常时保留它供手动重试", async () => {
+    const { LoginPage } = authMod;
+    const attempts: string[] = [];
+    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const { otp } = JSON.parse(String(init?.body));
+      if (!otp) return Response.json({ success: true });
+      attempts.push(otp);
+      if (attempts.length === 1) throw new TypeError("Failed to fetch");
+      if (attempts.length === 2) return Response.json({}, { status: 503 });
+      if (attempts.length === 3) return Response.json({}, { status: 429 });
+      return Response.json({ user: { id: "current" } });
+    }) as typeof fetch;
+    const navigated: string[] = [];
+    const { container } = renderWithQuery(
+      <LoginPage authMode="email_otp" onNavigate={(url) => navigated.push(url)} />,
+    );
+    const view = rtl.within(container);
+    rtl.fireEvent.change(view.getByLabelText("工作邮箱"), {
+      target: { value: "member@example.com" },
+    });
+    rtl.fireEvent.click(view.getByRole("button", { name: "发送验证码" }));
+    const code = (await view.findByLabelText("验证码")) as HTMLInputElement;
+    const paste = (text: string) =>
+      rtl.fireEvent.paste(code, { clipboardData: { getData: () => text } });
+    const message = [
+      "请在 PA 登录页输入以下验证码，请勿转发或告知他人。",
+      "",
+      "012345",
+      "",
+      "发码时间 2026-12-29 16:21:15 UTC，5 分钟内有效。",
+      "如收到多封邮件，请使用发码时间最新的一封。若非本人操作，请忽略此邮件。",
+    ].join("\n");
+    paste(`${message}\n旧验证码 654 321`);
+    await view.findByText("请只粘贴一组 6 位验证码");
+    expect(attempts).toEqual([]);
+    paste(message);
+    for (const failure of [/请检查网络连接后重试/, /服务暂时不可用/, /请求次数过多/]) {
+      await view.findByText(failure);
+      expect(code.value).toBe("012345");
+      rtl.fireEvent.click(view.getByRole("button", { name: "重试登录" }));
+    }
+    await rtl.waitFor(() => expect(navigated).toEqual(["/boards"]));
+    expect(attempts).toEqual(Array(4).fill("012345"));
+  });
+
+  for (const target of ["desktop-app://app/oauth?code=abc", "/consent?sig=abc"]) {
+    test(`MCP 登录回跳 ${target}，仅桌面程序显示收尾和重新打开入口`, async () => {
+      const { LoginPage } = authMod;
+      const redirected: string[] = [];
+      const responses = [
+        Response.json({ success: true }),
+        Response.json({ redirect: true, url: target }),
+      ];
+      globalThis.fetch = (async () => responses.shift()) as unknown as typeof fetch;
+      const { container } = renderWithQuery(
+        <LoginPage
+          authMode="email_otp"
+          oauth
+          searchStr="?client_id=mcp&sig=test"
+          onRedirect={(url) => redirected.push(url)}
+        />,
+      );
+      const view = rtl.within(container);
+      rtl.fireEvent.change(await view.findByLabelText("工作邮箱"), {
+        target: { value: "member@example.com" },
+      });
+      rtl.fireEvent.click(view.getByRole("button", { name: "发送验证码" }));
+      const code = (await view.findByLabelText("验证码")) as HTMLInputElement;
+      expect(code.hasAttribute("maxlength")).toBe(false);
+      rtl.fireEvent.change(code, { target: { value: "012 345" } });
+      await rtl.waitFor(() => expect(redirected).toEqual([target]));
+      if (target.startsWith("/")) {
+        expect(view.queryByText(/可以关闭此页/)).toBeNull();
+        expect(code.readOnly).toBe(true);
+      } else {
+        expect(await view.findByText("已允许「默认应用」访问 PA")).toBeTruthy();
+        expect(view.queryByLabelText("验证码")).toBeNull();
+        rtl.fireEvent.click(view.getByRole("button", { name: "应用没有打开？再试一次" }));
+        expect(redirected).toEqual([target, target]);
+      }
+    });
+  }
+
+  test("改动发码中的邮箱后忽略迟到响应，邮件服务故障时可原地重试", async () => {
+    const { LoginPage } = authMod;
+    const stale = Promise.withResolvers<Response>();
+    const responses = [
+      stale.promise,
+      Response.json({ code: "MAIL_UNAVAILABLE" }, { status: 503 }),
+      Response.json({ success: true }),
+      Response.json({ code: "INVALID_OTP" }, { status: 400 }),
+    ];
+    globalThis.fetch = (async () => responses.shift()) as unknown as typeof fetch;
+    const { container } = renderWithQuery(<LoginPage authMode="email_otp" />);
+    const view = rtl.within(container);
+    const send = () => rtl.fireEvent.click(view.getByRole("button", { name: "发送验证码" }));
+    const input = view.getByLabelText("工作邮箱");
+    rtl.fireEvent.change(input, { target: { value: "old@example.com" } });
+    send();
+    rtl.fireEvent.change(input, { target: { value: "new@example.com" } });
+    send();
+    await view.findByText("邮件服务暂时不可用，请稍后重试");
+    await rtl.act(async () => stale.resolve(Response.json({ success: true })));
+    expect(view.queryByLabelText("验证码")).toBeNull();
+    send();
+    const code = (await view.findByLabelText("验证码")) as HTMLInputElement;
+    rtl.fireEvent.change(code, { target: { value: "123456" } });
+    await view.findByText("验证码有误或已过期，请重试");
+    expect(code.value).toBe("");
+    expect(document.activeElement).toBe(code);
+    rtl.fireEvent.click(view.getByRole("button", { name: "修改" }));
+    const amended = view.getByLabelText("工作邮箱") as HTMLInputElement;
+    expect(amended.value).toBe("new@example.com");
+    expect(document.activeElement).toBe(amended);
+    expect(view.queryByRole("alert")).toBeNull();
+    expect(responses).toEqual([]);
+  });
+
+  test("MCP 登录只在验码时原样续接已验证的授权请求，签名过期不回到首页", async () => {
+    const { LoginPage } = authMod;
+    const query = "client_id=mcp&scope=mcp%20openid&sig=abc%2B1&state=a%2fb";
+    const calls: unknown[] = [];
+    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push(JSON.parse(String(init?.body)));
+      return calls.length === 1
+        ? Response.json({ success: true })
+        : Response.json({ error: "invalid_signature" }, { status: 400 });
+    }) as typeof fetch;
+    const navigated: string[] = [];
+    const { container } = renderWithQuery(
+      <LoginPage
+        oauth
+        authMode="email_otp"
+        searchStr={`?${query}`}
+        onNavigate={(url) => navigated.push(url)}
+      />,
+    );
+    const view = rtl.within(container);
+    await view.findByText("登录后继续授权给「默认应用」");
+    const email = "member@example.com";
+    rtl.fireEvent.change(view.getByLabelText("工作邮箱"), { target: { value: email } });
+    rtl.fireEvent.click(view.getByRole("button", { name: "发送验证码" }));
+    rtl.fireEvent.change(await view.findByLabelText("验证码"), { target: { value: "123456" } });
+    await view.findByText("授权请求签名无效或已过期，请从客户端重新连接");
+    expect(calls).toEqual([
+      { email, type: "sign-in" },
+      { email, otp: "123456", oauth_query: query },
+    ]);
+    expect(navigated).toEqual([]);
+  });
+
+  test("MCP 请求未通过校验时不显示客户端名称和登录表单", () => {
+    const { LoginPage } = authMod;
+    const { container } = renderWithQuery(
+      <LoginPage authMode="email_otp" oauth searchStr="?client_id=untrusted" />,
+    );
+    expect(container.textContent).toContain("授权请求无效或已过期");
+    expect(container.textContent).not.toContain("untrusted");
+    expect(container.querySelector("form")).toBeNull();
+  });
+
   test("LoginPage 自动聚焦邮箱、支持密码显隐、过滤非法跳转并在成功后导航", async () => {
     const { LoginPage } = authMod;
     const navigated: string[] = [];
@@ -315,6 +534,7 @@ describe("Auth / Consent / Account / API Keys 交互", () => {
 
     const { container } = renderWithQuery(
       <LoginPage
+        authMode="password"
         onNavigate={(target) => navigated.push(target)}
         redirect="/explore?unit=active_headcount"
       />,
@@ -350,7 +570,7 @@ describe("Auth / Consent / Account / API Keys 交互", () => {
       requests += 1;
       return new Response("{}");
     }) as unknown as typeof fetch;
-    const { container } = renderWithQuery(<LoginPage />);
+    const { container } = renderWithQuery(<LoginPage authMode="password" />);
     const view = rtl.within(container);
     const email = view.getByLabelText("邮箱");
     const password = view.getByLabelText("密码");
@@ -388,7 +608,11 @@ describe("Auth / Consent / Account / API Keys 交互", () => {
       )) as unknown as typeof fetch;
 
     const { container } = renderWithQuery(
-      <LoginPage onNavigate={(target) => navigated.push(target)} redirect="//evil.com" />,
+      <LoginPage
+        authMode="password"
+        onNavigate={(target) => navigated.push(target)}
+        redirect="//evil.com"
+      />,
     );
     const view = rtl.within(container);
 
@@ -422,7 +646,7 @@ describe("Auth / Consent / Account / API Keys 交互", () => {
         headers: { "Content-Type": "application/json" },
       })) as unknown as typeof fetch;
 
-    const login = renderWithQuery(<LoginPage />);
+    const login = renderWithQuery(<LoginPage authMode="password" />);
     const loginView = rtl.within(login.container);
     rtl.fireEvent.change(loginView.getByLabelText("邮箱"), { target: { value: "a@example.com" } });
     rtl.fireEvent.change(loginView.getByLabelText("密码"), { target: { value: "secret123" } });

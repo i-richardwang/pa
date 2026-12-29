@@ -63,6 +63,8 @@ const AUDIT_ACTION_LABELS: Record<string, string> = {
   user_create: "创建成员",
   user_auth_update: "调整成员权限",
   user_password_reset: "重置成员密码",
+  user_credentials_revoke: "撤销成员全部访问凭据",
+  user_email_correct: "更正成员邮箱",
   user_ban: "停用成员",
   user_unban: "恢复成员",
   access_pack_create: "新建数据权限包",

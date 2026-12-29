@@ -8,6 +8,7 @@ import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { z } from "zod";
 import type { AgentModelProvider } from "../src/agent/index.ts";
+import { createLoginMailer } from "../src/core/login_mail.ts";
 import { readConfig } from "../src/config.ts";
 import {
   type Accounts,
@@ -65,7 +66,12 @@ interface Harness {
  * are produced; `secure` enables accounts, `provider` configures the built-in agent.
  */
 async function fixture(
-  options: { secure: boolean; provider?: AgentModelProvider; oauthCimd?: string },
+  options: {
+    secure: boolean;
+    provider?: AgentModelProvider;
+    oauthCimd?: string;
+    mailer?: import("../src/core/login.ts").LoginDependencies["mailer"];
+  },
   fn: (h: Harness) => Promise<void>,
 ) {
   await withKernel(async ({ db, service, dir, webDir }) => {
@@ -107,6 +113,12 @@ async function fixture(
       const config = readConfig({
         PA_BASE_URL: base,
         PA_OAUTH_CIMD: options.oauthCimd,
+        ...(options.mailer && {
+          PA_AUTH_MODE: "email_otp",
+          PA_AUTH_EMAIL_ALLOWED_DOMAINS: "example.test, example.com",
+          PA_SMTP_HOST: "smtp.example.test",
+          PA_SMTP_FROM: "pa@example.test",
+        }),
         PA_WEB_DIR: webDir,
         PA_SERVER_DATA_DIR: dir,
         PA_ALLOWED_ORIGINS: "https://host.example",
@@ -116,17 +128,21 @@ async function fixture(
       });
       const authErrors: string[] = [];
       accounts = options.secure
-        ? await openAuth(config, {
-            level: "warn",
-            log: (_level, message, ...args) => {
-              if (
-                message === "Failed to validate API key:" &&
-                ["INVALID_API_KEY", "RATE_LIMITED"].includes(args[0]?.body?.code)
-              )
-                return;
-              authErrors.push(message);
+        ? await openAuth(
+            config,
+            {
+              level: "warn",
+              log: (_level, message, ...args) => {
+                if (
+                  message === "Failed to validate API key:" &&
+                  ["INVALID_API_KEY", "RATE_LIMITED"].includes(args[0]?.body?.code)
+                )
+                  return;
+                authErrors.push(message);
+              },
             },
-          })
+            { appDb: db, mailer: options.mailer },
+          )
         : undefined;
       const exports = { baseUrl: config.baseUrl, tickets: new ExportTicketStore() };
       const agent =
@@ -239,7 +255,11 @@ const startTurn = (base: string, body: unknown, headers: Record<string, string> 
 const followTurn = (base: string, turnId: number, headers: Record<string, string> = {}) =>
   fetch(`${base}/api/agent/turns/${turnId}/stream`, { headers });
 
-async function oauthToken(base: string, cookie: string) {
+async function oauthToken(
+  base: string,
+  login: string | ((query: string) => Promise<{ cookie: string; url: string }>),
+) {
+  let cookie = typeof login === "string" ? login : "";
   const metadata = await json(await fetch(`${base}/.well-known/oauth-protected-resource/mcp`));
   assert.equal(metadata.resource, `${base}/mcp`);
   const issuer = new URL(metadata.authorization_servers[0]);
@@ -275,7 +295,13 @@ async function oauthToken(base: string, cookie: string) {
   const location =
     redirect.headers.get("location") ??
     z.object({ redirect: z.literal(true), url: z.string() }).parse(await json(redirect)).url;
-  const consent = new URL(location, base);
+  let consent = new URL(location, base);
+  if (typeof login === "function") {
+    assert.equal(consent.pathname, "/login");
+    const result = await login(consent.search.slice(1));
+    cookie = result.cookie;
+    consent = new URL(result.url, base);
+  }
   assert.equal(consent.pathname, "/consent");
   const details = await json(
     await post(base, "/api/auth/oauth2/public-client", {
@@ -906,8 +932,11 @@ test("auth migration 0002 frees keys locked by the plugin's default and leaves c
     setLimit(daily, perDay);
     assert.deepEqual(await calls(legacy, 1), [429]);
 
-    db.prepare("DELETE FROM schema_migrations WHERE version = 2").run();
-    assert.deepEqual(await migrateDatabase(db, resolve("server/src/storage/auth_migrations")), [2]);
+    db.prepare("DELETE FROM schema_migrations WHERE version >= 2").run();
+    assert.deepEqual(
+      await migrateDatabase(db, resolve("server/src/storage/auth_migrations")),
+      [2, 3],
+    );
     assert.deepEqual(limit(legacy), {
       rateLimitTimeWindow: API_KEY_RATE_LIMIT_WINDOW_MS,
       rateLimitMax: API_KEY_RATE_LIMIT_MAX,
@@ -1084,3 +1113,277 @@ test("a full client table frees abandoned registrations instead of locking regis
     assert.equal(count("clientId LIKE 'live_%' OR clientId LIKE 'owned_%'"), 3);
     assert.equal(count(), 4);
   }));
+
+const sendCodePath = "/api/auth/email-otp/send-verification-otp";
+const verifyCodePath = "/api/auth/sign-in/email-otp";
+
+test("work email requires explicit mail and domain configuration even with local demo enabled", () => {
+  const env = {
+    PA_ALLOW_OPEN: "1",
+    PA_AUTH_MODE: "email_otp",
+    PA_SMTP_HOST: "smtp.example.test",
+    PA_SMTP_FROM: "pa@example.test",
+    PA_AUTH_EMAIL_ALLOWED_DOMAINS: "example.test",
+  };
+  assert.throws(() => readConfig(env), /PA_AUTH_SECRET/);
+  const secure = { ...env, PA_AUTH_SECRET: randomBytes(32).toString("hex") };
+  for (const domains of [
+    undefined,
+    "",
+    "*.example.test",
+    "example.test,",
+    "@example.test",
+    "example.test.",
+    "127.0.0.1",
+  ])
+    assert.throws(
+      () => readConfig({ ...secure, PA_AUTH_EMAIL_ALLOWED_DOMAINS: domains }),
+      /PA_AUTH_EMAIL_ALLOWED_DOMAINS/,
+    );
+  assert.throws(() => readConfig({ ...secure, PA_SMTP_HOST: "" }), /PA_SMTP_HOST/);
+  assert.equal(readConfig(secure).authMode, "email_otp");
+});
+
+test("email OTP only admits provisioned members; revocation, resend and attempt limits survive code rotation", async () => {
+  let online = true;
+  const delivered: { email: string; otp: string }[] = [];
+  await fixture(
+    {
+      secure: true,
+      mailer: {
+        available: async () => online,
+        send: async (email, otp) => {
+          delivered.push({ email, otp });
+        },
+      },
+    },
+    async ({ base, accounts, services, identity }) => {
+      assert.ok(accounts);
+      const { db } = accounts;
+      const email = "person@example.test";
+      const send = (to = email) => post(base, sendCodePath, { email: to, type: "sign-in" });
+      const verify = (otp: string) => post(base, verifyCodePath, { email, otp });
+      const u = await services.users.create(localAdmin, { email, name: "Fixture" });
+      assert.equal(
+        (await post(base, "/api/auth/sign-in/email", { email, password: "disabled" })).status,
+        404,
+      );
+      assert.equal(
+        (await post(base, sendCodePath, { email, type: "forget-password" })).status,
+        400,
+      );
+      assert.equal(
+        (await post(base, "/api/auth/email-otp/check-verification-otp", { email })).status,
+        404,
+      );
+      for (const to of ["unknown@example.test", "someone@outside.test"])
+        assert.deepEqual(await json(await send(to)), { success: true });
+      await accounts.auth.api.createUser({
+        body: { email: "incomplete@example.test", name: "Incomplete" },
+      });
+      await send("incomplete@example.test");
+      assert.equal(delivered.length, 0);
+      assert.equal(db.prepare("SELECT * FROM verification").all().length, 0);
+      online = false;
+      for (const to of [email, "unknown@example.test"]) assert.equal((await send(to)).status, 503);
+      online = true;
+      await Promise.all([send(" Person@EXAMPLE.test "), send()]);
+      assert.equal(delivered.length, 1);
+      const first = delivered[0]!;
+      assert.equal(first.email, email);
+      assert.match(first.otp, /^\d{6}$/);
+      assert.ok(
+        !JSON.stringify(db.prepare("SELECT value FROM verification").all()).includes(
+          `${first.otp}:`,
+        ),
+      );
+      await services.users.setBanned(localAdmin, u.id, true);
+      assert.deepEqual(await json(await send()), { success: true });
+      assert.equal((await verify(first.otp)).status, 400);
+      assert.equal(delivered.length, 1);
+      await services.users.setBanned(localAdmin, u.id, false);
+      assert.equal((await verify(first.otp)).status, 400);
+      assert.equal(
+        (
+          db.prepare("SELECT emailVerified AS verified FROM user WHERE id=?").get(u.id) as {
+            verified: number;
+          }
+        ).verified,
+        0,
+      );
+      const advance = () =>
+        db.prepare("UPDATE login_attempt SET at_ms=at_ms-61000 WHERE user_id=?").run(u.id);
+      for (let i = 0; i < 2; i++) {
+        advance();
+        await send();
+        assert.equal(db.prepare("SELECT id FROM verification").all().length, 1);
+        const wrong = delivered.at(-1)!.otp === "000000" ? "111111" : "000000";
+        for (let j = 0; j < 5; j++) assert.equal((await verify(wrong)).status, 400);
+      }
+      assert.equal(delivered.length, 3);
+      advance();
+      await send();
+      assert.equal(delivered.length, 3);
+      db.prepare("UPDATE login_attempt SET at_ms=at_ms-901000").run();
+      await send();
+      assert.equal(delivered.length, 4);
+      const otp = delivered.at(-1)!.otp;
+      const results = await Promise.all([verify(otp), verify(otp)]);
+      assert.deepEqual(results.map((r) => r.status).sort(), [200, 400]);
+      const headers = new Headers({
+        cookie: results
+          .find((r) => r.ok)!
+          .headers.getSetCookie()[0]!
+          .split(";")[0]!,
+      });
+      const principal = await identity.session(headers);
+      assert.equal(principal.userId, u.id);
+      assert.deepEqual(principal.packIds, []);
+      // Simulate a visit two days later without sleeping or changing the system clock.
+      db.prepare("UPDATE session SET expiresAt=? WHERE userId=?").run(
+        new Date(Date.now() + 5 * 86400000).toISOString(),
+        u.id,
+      );
+      const renewed: string[] = [];
+      await identity.session(headers, (value) => renewed.push(value));
+      assert.ok(renewed.some((value) => value.includes("Max-Age=604800")));
+      advance();
+      await send();
+      const expired = delivered.at(-1)!.otp;
+      db.prepare("UPDATE verification SET expiresAt=?").run(new Date(0).toISOString());
+      assert.equal((await verify(expired)).status, 400);
+      advance();
+      await send();
+      const fresh = delivered.at(-1)!.otp;
+      const revoke = services.users.revokeCredentials(localAdmin, u.id);
+      const issue = services.keys.create(
+        principal,
+        { name: "queued" },
+        { envelope: { channel: "web" }, headers },
+      );
+      await Promise.all([revoke, assert.rejects(issue, UnauthorizedError)]);
+      assert.deepEqual(await services.keys.list(principal), []);
+      assert.equal((await verify(fresh)).status, 400);
+      await assert.rejects(identity.session(headers), UnauthorizedError);
+    },
+  );
+});
+
+test("signed MCP authorization continues through OTP login; revoking access also forgets consent", async () => {
+  let code = "";
+  await fixture(
+    {
+      secure: true,
+      mailer: {
+        available: async () => true,
+        send: async (_email, otp) => {
+          code = otp;
+        },
+      },
+    },
+    async ({ base, accounts, services }) => {
+      const email = "owner@example.test";
+      const member = await services.users.create(localAdmin, {
+        email,
+        name: "Owner",
+        role: "admin",
+      });
+      const token = await oauthToken(base, async (oauth_query) => {
+        await json(await post(base, sendCodePath, { email, type: "sign-in" }));
+        assert.ok(code);
+        const r = await post(base, verifyCodePath, { email, otp: code, oauth_query });
+        const { redirect, url } = await json(r);
+        assert.equal(redirect, true);
+        return {
+          url,
+          cookie: r.headers
+            .getSetCookie()
+            .map((c) => c.split(";")[0])
+            .join("; "),
+        };
+      });
+      assert.equal((await rpc(base, "tools/list", {}, token)).status, 200);
+      const consents = () =>
+        accounts!.db.prepare("SELECT id FROM oauthConsent WHERE userId=?").all(member.id);
+      assert.ok(consents().length);
+      await services.users.revokeCredentials(localAdmin, member.id);
+      assert.equal(consents().length, 0);
+      assert.equal((await rpc(base, "tools/list", {}, token)).status, 401);
+    },
+  );
+});
+
+test("OTP request checks apply before membership, independently of NODE_ENV", async () => {
+  const mailer = {
+    available: async () => true,
+    send: async () => {
+      throw new Error("unexpected delivery");
+    },
+  };
+  await fixture({ secure: true, mailer }, async ({ base, services }) => {
+    const active = "member@example.test";
+    const stopped = "off@example.test";
+    const absent = "unknown@example.test";
+    await services.users.create(localAdmin, { name: "Member", email: active });
+    const off = await services.users.create(localAdmin, { name: "Off", email: stopped });
+    await services.users.setBanned(localAdmin, off.id, true);
+    const verify = (email: string) =>
+      post(base, verifyCodePath, {
+        email,
+        otp: "123456",
+        oauth_query: "client_id=fixture&sig=expired",
+      });
+    const send = (email: string) => post(base, sendCodePath, { email, type: "sign-in" });
+    for (const email of [active, stopped, absent]) {
+      assert.deepEqual(await json(await verify(email), 400), {
+        error: {
+          code: "VALIDATION_ERROR",
+          message: "授权请求签名无效或已过期，请从客户端重新连接",
+        },
+      });
+    }
+    for (let i = 3; i < 120; i++) assert.equal((await verify(absent)).status, 400);
+    for (let i = 0; i < 120; i++) assert.equal((await send(absent)).status, 200);
+    for (const email of [active, stopped, absent]) {
+      for (const run of [verify, send])
+        assert.deepEqual(await json(await run(email), 429), { code: "TOO_MANY_REQUESTS" });
+    }
+  });
+});
+
+test("a gateway outage is visible across resend windows before issuing codes or spending member quota", async () => {
+  let now = 0;
+  let online = false;
+  let probes = 0;
+  let deliveries = 0;
+  const mailer = createLoginMailer(
+    { host: "smtp.example.test", port: 587, auth: undefined, from: "pa@example.test" },
+    {
+      verify: async () => {
+        probes++;
+        if (!online) throw Object.assign(new Error("gateway unavailable"), { code: "ETLS" });
+      },
+      deliver: async () => {
+        deliveries++;
+      },
+    },
+    () => now,
+  );
+  await fixture({ secure: true, mailer }, async ({ services, base, accounts }) => {
+    const email = "member@example.test";
+    await services.users.create(localAdmin, { name: "Member", email });
+    const send = (email: string) => post(base, sendCodePath, { email, type: "sign-in" });
+    for (let attempt = 0; attempt < 3; attempt++) {
+      for (const to of [email, "other@example.test"])
+        assert.deepEqual(await json(await send(to), 503), { code: "MAIL_UNAVAILABLE" });
+      now += 60_000;
+    }
+    assert.equal(probes, 3);
+    assert.equal(deliveries, 0);
+    assert.equal(accounts!.db.prepare("SELECT * FROM login_attempt").all().length, 0);
+    assert.equal(accounts!.db.prepare("SELECT * FROM verification").all().length, 0);
+    online = true;
+    await json(await send(email));
+    assert.equal(deliveries, 1);
+  });
+});

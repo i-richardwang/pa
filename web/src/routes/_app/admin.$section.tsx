@@ -28,7 +28,7 @@ export const Route = createFileRoute("/_app/admin/$section")({
           queryClient.prefetchQuery(adminOrgDirectoryQueryOptions),
           queryClient.prefetchQuery(accessPacksQueryOptions),
         );
-        if (context.session.authEnabled) {
+        if (context.session.authMode) {
           tasks.push(queryClient.prefetchQuery(usersQueryOptions(DEFAULT_USERS_QUERY)));
         }
         break;

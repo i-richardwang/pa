@@ -1,11 +1,12 @@
 import { join } from "node:path";
 import { defineCatalog, parsePolicy } from "@pa/kernel";
 import { configureProtocolLocale } from "@pa/kernel/protocol";
-import { readConfig } from "../config.ts";
+import { type Config, readConfig } from "../config.ts";
 import { createAccessPackService } from "../core/access_pack_service.ts";
 import { type Auth, openAuth } from "../core/auth.ts";
 import { createKeyService } from "../core/key_service.ts";
 import { createUserService } from "../core/user_service.ts";
+import { AuditService } from "../kernel/audit_service.ts";
 import {
   governingPolicy,
   type KernelPackage,
@@ -14,6 +15,7 @@ import {
   readDocument,
   semanticDir,
 } from "../kernel/catalog_loader.ts";
+import { KernelStore } from "../kernel/store.ts";
 import { buildAdminCatalogSources } from "../platform/access.ts";
 import type { GovernanceDirectory } from "../platform/governance.ts";
 import { resolveInside } from "../platform/resolve_inside.ts";
@@ -24,6 +26,7 @@ import { openSqlite, type SqliteDatabase } from "../storage/sqlite.ts";
 export async function withAccounts<T>(
   fn: (context: {
     auth: Auth;
+    authMode: Config["authMode"];
     db: SqliteDatabase;
     governance: GovernanceDirectory;
     users: ReturnType<typeof createUserService>;
@@ -92,13 +95,15 @@ export async function withAccounts<T>(
     };
     const accounts = await openAuth(config);
     try {
+      const audit = new AuditService(new KernelStore(db), () => new Date(), accounts.db);
       return await fn({
         auth: accounts.auth,
+        authMode: accounts.login.mode,
         db,
         governance,
-        users: createUserService(db, governance, accounts),
+        users: createUserService(db, governance, accounts, audit),
         accessPacks: createAccessPackService(db, governance),
-        keys: createKeyService(accounts.auth),
+        keys: createKeyService(accounts),
       });
     } finally {
       accounts.db.close();

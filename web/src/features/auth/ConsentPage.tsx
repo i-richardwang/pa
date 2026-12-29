@@ -1,18 +1,16 @@
-import { LoadingMark } from "@pa/result-view";
 import { useQuery } from "@tanstack/react-query";
 import { CheckIcon, ChevronRightIcon } from "lucide-react";
-import { type ReactElement, useEffect, useId, useMemo, useState } from "react";
+import { type ReactElement, useId, useState } from "react";
 import { cn } from "#/lib/cn";
 import { parseAppErrorPayload } from "#/lib/errors";
-import { publicOAuthClientQueryOptions, sessionQueryOptions } from "#/queries";
-import { mayPass } from "#/shared/LoadFailure";
+import { sessionQueryOptions } from "#/queries";
 import { Button, MetaList } from "#/ui/index";
 import { AuthFrame } from "./AuthFrame";
+import { type OAuthRequest, VerifiedOAuthRequest } from "./VerifiedOAuthRequest";
 import {
   describeAccountClaims,
   describeOAuthScope,
   describeRedirectTarget,
-  parseOAuthConsentParams,
   resolveAuthErrorMessage,
 } from "./auth_format";
 
@@ -27,45 +25,24 @@ type ConsentResponse = {
 };
 
 export function ConsentPage({ searchStr, onRedirect }: ConsentPageProps): ReactElement {
-  const [rawBrowserSearch, setRawBrowserSearch] = useState("");
-  const [hydrated, setHydrated] = useState(searchStr !== undefined);
-  useEffect(() => {
-    if (searchStr === undefined && typeof window !== "undefined") {
-      setRawBrowserSearch(window.location.search);
-      setHydrated(true);
-    }
-  }, [searchStr]);
+  return (
+    <VerifiedOAuthRequest searchStr={searchStr} onRedirect={onRedirect}>
+      {(request) => <ConsentForm key={request.oauthQuery} parsed={request} />}
+    </VerifiedOAuthRequest>
+  );
+}
 
-  const effectiveSearch = searchStr ?? rawBrowserSearch;
-  const parsed = useMemo(() => parseOAuthConsentParams(effectiveSearch), [effectiveSearch]);
-
-  const clientQuery = useQuery({
-    ...publicOAuthClientQueryOptions({
-      client_id: parsed.clientId,
-      oauth_query: parsed.oauthQuery,
-    }),
-    enabled: hydrated && parsed.isSigned,
-  });
-
-  const verifiedClient =
-    parsed.isSigned && clientQuery.isSuccess && clientQuery.data.client_id === parsed.clientId
-      ? clientQuery.data
-      : null;
-  const isChecking = !hydrated || (parsed.isSigned && clientQuery.isPending);
-  const verified = verifiedClient !== null;
-  const account = useQuery({ ...sessionQueryOptions, enabled: verified }).data?.principal;
+function ConsentForm({ parsed }: { parsed: OAuthRequest }): ReactElement {
+  const { clientName } = parsed;
+  const account = useQuery(sessionQueryOptions).data?.principal;
 
   const [pendingDecision, setPendingDecision] = useState<"accept" | "deny" | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
-  /** The answer went to a program, which leaves this page open behind it. */
-  const [answered, setAnswered] = useState<{ accepted: boolean; url: string } | null>(null);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const detailsId = useId();
 
-  const clientName = verifiedClient?.client_name?.trim() || verifiedClient?.client_id || "";
-
   async function decide(accept: boolean): Promise<void> {
-    if (!verified || pendingDecision !== null) return;
+    if (pendingDecision !== null) return;
     setPendingDecision(accept ? "accept" : "deny");
     setSubmitError(null);
     try {
@@ -88,12 +65,7 @@ export function ConsentPage({ searchStr, onRedirect }: ConsentPageProps): ReactE
       }
       const payload = (body ?? {}) as ConsentResponse;
       if (typeof payload.url === "string" && payload.url) {
-        if (onRedirect) {
-          onRedirect(payload.url);
-        } else if (typeof window !== "undefined") {
-          window.location.assign(payload.url);
-        }
-        if (!/^https?:/i.test(payload.url)) setAnswered({ accepted: accept, url: payload.url });
+        parsed.redirect(payload.url, accept);
         return;
       }
       setSubmitError("未收到有效的回调地址，请从客户端重新连接");
@@ -102,51 +74,6 @@ export function ConsentPage({ searchStr, onRedirect }: ConsentPageProps): ReactE
       setSubmitError(parseAppErrorPayload(caught)?.message ?? "提交失败，请重试或从客户端重新连接");
       setPendingDecision(null);
     }
-  }
-
-  if (isChecking) {
-    return (
-      <AuthFrame title="正在验证授权请求…">
-        <LoadingMark className="mt-8" decorative />
-      </AuthFrame>
-    );
-  }
-  if (clientQuery.isError && mayPass(clientQuery.error)) {
-    return (
-      <AuthFrame description="没能连上 PA，请求本身可能没有问题。" title="暂时无法验证授权请求">
-        <Button
-          className="mt-8 h-11 w-full text-sm md:h-11"
-          loading={clientQuery.isFetching}
-          onClick={() => void clientQuery.refetch()}
-          variant="primary"
-        >
-          重试
-        </Button>
-      </AuthFrame>
-    );
-  }
-  if (!verifiedClient) {
-    return (
-      <AuthFrame description="请关闭此页，从客户端重新发起连接。" title="授权请求无效或已过期" />
-    );
-  }
-
-  if (answered) {
-    return (
-      <AuthFrame
-        description="结果已交给应用，可以关闭此页。"
-        title={
-          answered.accepted ? `已允许「${clientName}」访问 PA` : `已拒绝「${clientName}」的请求`
-        }
-      >
-        <Button
-          className="mt-8 h-11 w-full text-sm md:h-11"
-          onClick={() => window.location.assign(answered.url)}
-        >
-          应用没有打开？再试一次
-        </Button>
-      </AuthFrame>
-    );
   }
 
   const permissions = [
@@ -203,7 +130,7 @@ export function ConsentPage({ searchStr, onRedirect }: ConsentPageProps): ReactE
           <MetaList
             className="gap-x-4 gap-y-1.5 leading-5 [&_dd]:text-balance [&_dd]:break-all"
             items={[
-              { label: "客户端标识", value: verifiedClient.client_id },
+              { label: "客户端标识", value: parsed.clientId },
               { label: "返回地址", value: parsed.redirectUri },
             ]}
           />

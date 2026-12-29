@@ -18,8 +18,10 @@ import {
   TermRevisionInputSchema,
   TermUpdateInputSchema,
   UpdateUserAuthorizationInputSchema,
+  UserPasswordSchema,
 } from "@pa/server/console-protocol";
 import { auditExportInput, auditOverviewInput } from "@pa/server/kernel";
+import { getRequestHeaders } from "@tanstack/react-start/server";
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { access } from "./access";
@@ -52,10 +54,17 @@ export const updateUserAuthFn = createServerFn({ method: "POST" })
   });
 
 export const resetUserPasswordFn = createServerFn({ method: "POST" })
-  .validator(validate(byId.extend({ password: CreateUserInputSchema.shape.password })))
+  .validator(validate(byId.extend({ password: UserPasswordSchema })))
   .handler(async ({ data }) => {
     const { runtime, principal, envelope } = await access("admin");
     return runtime.users.resetPassword(principal, data.id, data.password, envelope);
+  });
+
+export const revokeUserCredentialsFn = createServerFn({ method: "POST" })
+  .validator(validate(byId))
+  .handler(async ({ data }) => {
+    const { runtime, principal, envelope } = await access("admin");
+    return runtime.users.revokeCredentials(principal, data.id, envelope);
   });
 
 export const setUserBannedFn = createServerFn({ method: "POST" })
@@ -181,7 +190,7 @@ export const createApiKeyFn = createServerFn({ method: "POST" })
   .validator(validate(CreateApiKeyInputSchema))
   .handler(async ({ data }): Promise<CreatedApiKey> => {
     const { runtime, principal, envelope } = await access();
-    return runtime.keys.create(principal, data, envelope);
+    return runtime.keys.create(principal, data, { envelope, headers: getRequestHeaders() });
   });
 
 export const revokeApiKeyFn = createServerFn({ method: "POST" })

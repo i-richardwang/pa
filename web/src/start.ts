@@ -1,3 +1,4 @@
+import { browserSession } from "./functions/access";
 import { configureProtocolLocale } from "@pa/kernel/protocol";
 import { UnauthorizedError } from "@pa/server/errors";
 import { getSharedRuntime } from "@pa/server/runtime";
@@ -22,7 +23,7 @@ const requireSession = createMiddleware().server(
     const runtime = await getSharedRuntime();
     if (runtime.auth) {
       try {
-        await runtime.identity.session(request.headers);
+        await browserSession(runtime.identity, request.headers);
       } catch (error) {
         if (!(error instanceof UnauthorizedError)) throw error;
         if (request.method !== "GET" && request.method !== "HEAD")
