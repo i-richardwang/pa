@@ -18,11 +18,22 @@ import {
   ListPlus,
   SlidersHorizontal,
 } from "lucide-react";
-import { type ComponentType, type ReactNode, useState } from "react";
+import { type ComponentType, type ReactNode, useContext, useState } from "react";
 import type { CardHost } from "../card_host.ts";
 import { allDrillBacks, type DrillBack, type DrillHistoryEntry, sortable } from "../view_edit.ts";
+import type { MenuEntry } from "./CardMenu.tsx";
+import { usePanelNavigation } from "./use_panel_navigation.ts";
+import { CardPopup } from "./CardPopup.tsx";
 import { compareSummary } from "./ComparisonView.tsx";
-import { chip, chipButton, ControlPopup, menuItem } from "./control_kit.tsx";
+import {
+  chip,
+  chipButton,
+  ControlPopup,
+  iconTrigger,
+  menuItem,
+  PanelBack,
+  QueryActionRef,
+} from "./control_kit.tsx";
 import { ClockPanel } from "./controls/ClockPanel.tsx";
 import { ComparePanel } from "./controls/ComparePanel.tsx";
 import type { ControlProps, PanelProps } from "./controls/control_props.ts";
@@ -84,6 +95,19 @@ function conditionsOf(props: ControlProps): Condition[] {
       hideLabel: true,
       Panel: OrgPanel,
     },
+    ...(host.edit && availableMetrics.length > 0
+      ? [
+          {
+            key: "metrics",
+            label: "指标",
+            icon: <ListPlus />,
+            popupLabel: "增减指标",
+            wide: true,
+            value: metrics.length > 1 ? `${metrics.length} 项` : undefined,
+            Panel: MetricsPanel,
+          },
+        ]
+      : []),
     ...(canGroup
       ? [
           {
@@ -126,20 +150,6 @@ function conditionsOf(props: ControlProps): Condition[] {
       readOnly: !sortable(payload),
       Panel: SortPanel,
     },
-    ...(host.edit && availableMetrics.length > 0
-      ? [
-          {
-            key: "metrics",
-            label: "指标",
-            offer: metrics.length > 1 ? `增减指标（${metrics.length} 项）` : "指标",
-            icon: <ListPlus />,
-            popupLabel: "增减指标",
-            wide: true,
-            value: metrics.length > 1 ? `${metrics.length} 项` : undefined,
-            Panel: MetricsPanel,
-          },
-        ]
-      : []),
   ];
 }
 
@@ -206,6 +216,7 @@ function ConditionChip({ condition, ...editable }: Editable & { condition: Condi
   const { label, hideLabel, value, popupLabel, wide, Panel } = condition;
   return (
     <ControlPopup
+      icon={condition.key === "clock" ? condition.icon : undefined}
       label={label}
       hideLabel={hideLabel}
       value={value}
@@ -221,47 +232,103 @@ function ConditionChip({ condition, ...editable }: Editable & { condition: Condi
   );
 }
 
-/** Less frequent edits, including adding or removing measures from a plotted query. */
-function AddCondition({ conditions, ...editable }: Editable & { conditions: Condition[] }) {
+const dockLabels: Record<string, string> = {
+  clock: "时点",
+  group: "分组",
+  metrics: "指标",
+  filter: "筛选",
+  sort: "排名",
+};
+
+function DockCondition({ condition, ...editable }: Editable & { condition: Condition }) {
   const [open, setOpen] = useState(false);
-  const [picked, setPicked] = useState<string | null>(null);
-  const condition = conditions.find((c) => c.key === picked);
+  const { key, icon, Panel, popupLabel, wide } = condition;
+  const actionRef = useContext(QueryActionRef);
   return (
-    <ControlPopup
-      icon={<SlidersHorizontal />}
-      label="调整查询"
-      hideLabel="narrow"
-      plain
-      popupLabel={condition?.popupLabel ?? "添加条件"}
+    <CardPopup
+      toolbar={dockLabels[key]}
+      triggerRef={key === "filter" ? actionRef : undefined}
+      trigger={icon}
+      title={popupLabel}
+      label={popupLabel}
+      className={iconTrigger}
+      wide={wide}
+      open={open}
+      onOpenChange={setOpen}
+      disabled={editable.host.busy}
+    >
+      <Panel {...editable} close={() => setOpen(false)} />
+    </CardPopup>
+  );
+}
+
+/** The complete set of available edits, including those the summary also opens directly. */
+function QuerySettings({ conditions, ...editable }: Editable & { conditions: Condition[] }) {
+  const {
+    open,
+    changeOpen,
+    selected: condition,
+    back,
+    enter,
+    rowRef,
+  } = usePanelNavigation(conditions, editable.host.busy);
+  const actionRef = useContext(QueryActionRef);
+  return (
+    <CardPopup
+      triggerRef={actionRef}
+      className={iconTrigger}
+      title="调整查询"
+      trigger={<SlidersHorizontal />}
+      label={condition?.popupLabel ?? "调整查询"}
       wide={condition?.wide}
       open={open}
-      onOpenChange={(next) => {
-        setPicked(null);
-        setOpen(next);
-      }}
+      onOpenChange={changeOpen}
       disabled={editable.host.busy}
     >
       {condition ? (
-        <condition.Panel {...editable} close={() => setOpen(false)} />
+        <condition.Panel
+          {...editable}
+          close={() => changeOpen(false)}
+          navigation={<PanelBack label="调整查询" title={condition.label} onBack={back} />}
+        />
       ) : (
         <div className="flex flex-col gap-0.5">
-          {conditions.map(({ key, label, offer = label, icon }) => (
-            <button key={key} type="button" className={menuItem} onClick={() => setPicked(key)}>
-              <span className="inline-flex items-center gap-2 [&_svg]:size-3.5 [&_svg]:text-secondary">
-                {icon}
-                {offer}
-              </span>
-              <ChevronRight className="size-3.5 text-tertiary" />
-            </button>
-          ))}
+          <div className="px-2 pb-1 text-xs font-medium text-primary">调整查询</div>
+          {conditions.map((item) => {
+            const { key, label, offer = label, icon, value } = item;
+            return (
+              <button
+                key={key}
+                ref={rowRef(key)}
+                type="button"
+                aria-label={offer}
+                className={`${menuItem} min-h-8 pointer-coarse:min-h-10`}
+                onClick={() => enter(item)}
+              >
+                <span className="inline-flex shrink-0 items-center gap-2 [&_svg]:size-3.5 [&_svg]:text-secondary">
+                  {icon}
+                  {offer}
+                </span>
+                <span
+                  className="ml-auto min-w-0 truncate text-secondary tabular-nums"
+                  title={value}
+                >
+                  {value}
+                </span>
+                <ChevronRight className="size-3.5 shrink-0 text-tertiary" />
+              </button>
+            );
+          })}
         </div>
       )}
-    </ControlPopup>
+    </CardPopup>
   );
 }
 
 /** Active query values are editable in place. The drawing picker changes only the presentation. */
-export function CardControls({
+export function queryControls({
+  workspace,
+  compact,
   hasTableSort,
   payload,
   host,
@@ -269,6 +336,8 @@ export function CardControls({
   onDrillBack,
   children,
 }: ControlProps & {
+  workspace: boolean;
+  compact: boolean;
   drillHistory?: readonly DrillHistoryEntry[];
   onDrillBack?: (back: DrillBack) => void;
   children?: ReactNode;
@@ -276,60 +345,86 @@ export function CardControls({
   const { edit } = host;
   const backs = allDrillBacks(payload, host, drillHistory);
   const conditions = conditionsOf({ payload, host });
-  const summarized = (c: Condition) => c.value && !(children && c.key === "metrics");
-  const unset = conditions.filter((c) => !summarized(c) && !c.readOnly);
-  return (
-    <section
-      aria-label="查询控件"
-      data-capsules="live"
-      className="@container flex shrink-0 items-start gap-1 rounded-xl bg-surface-secondary p-1"
-    >
-      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-y-0.5">
-        {conditions.filter(summarized).map((condition) =>
-          edit && !condition.readOnly ? (
-            <ConditionChip
-              key={condition.key}
-              hasTableSort={hasTableSort}
-              condition={condition}
-              payload={payload}
-              host={host}
-              edit={edit}
-            />
-          ) : (
-            <span key={condition.key} className={chip}>
-              <span className="wrap-anywhere text-primary tabular-nums">{condition.value}</span>
-            </span>
-          ),
-        )}
-        <FilterChips payload={payload} host={host} />
-        <ArgumentControls payload={payload} host={host} />
-        {children}
-        {edit &&
-          backs.map((back) => (
-            <button
-              key={`${back.parent}:${back.level}:${back.value}`}
-              type="button"
-              disabled={host.busy}
-              title={`${back.value} · 按${back.level}`}
-              className={chipButton}
-              onClick={() => (onDrillBack ? onDrillBack(back) : edit(back.patch))}
-            >
-              <ArrowLeft />
-              返回{back.parent}
-            </button>
-          ))}
-      </div>
-      {edit && unset.length > 0 && (
-        <div className="shrink-0 rounded-lg bg-surface-primary shadow-xs @max-sm:[&>button]:size-7 @max-sm:[&>button]:justify-center @max-sm:pointer-coarse:[&>button]:size-9">
-          <AddCondition
-            hasTableSort={hasTableSort}
-            conditions={unset}
-            payload={payload}
-            host={host}
-            edit={edit}
-          />
-        </div>
-      )}
-    </section>
+  const editable = conditions.filter((c) => !c.readOnly);
+  const active = conditions.filter(
+    (c) => c.value && !(compact && c.key === "group" && !groupSummary({ payload, host })),
   );
+  const primary = (c: Condition) => c.key === "clock" || c.key === "group" || c.key === "metrics";
+  const renderCondition = (condition: Condition) =>
+    edit && !condition.readOnly ? (
+      <ConditionChip
+        key={condition.key}
+        hasTableSort={hasTableSort}
+        condition={condition}
+        payload={payload}
+        host={host}
+        edit={edit}
+      />
+    ) : (
+      <span key={condition.key} className={chip}>
+        <span className="wrap-anywhere text-primary tabular-nums">{condition.value}</span>
+      </span>
+    );
+  const controls = edit ? { host, edit, payload, hasTableSort } : null;
+  const overflow: MenuEntry[] =
+    workspace && controls
+      ? editable
+          .filter((c) => compact || !dockLabels[c.key])
+          .map(({ key, label, value, icon, popupLabel, wide, Panel }) => ({
+            summary: value,
+            key,
+            label,
+            icon,
+            popupLabel,
+            wide,
+            disabled: host.busy,
+            panel: (close, navigation) => (
+              <Panel {...controls} close={close} navigation={navigation} />
+            ),
+          }))
+      : [];
+  return {
+    overflow,
+    settings: compact ? null : workspace && controls ? (
+      Object.keys(dockLabels).map((key) => {
+        const condition = editable.find((c) => c.key === key);
+        return condition && <DockCondition key={key} condition={condition} {...controls} />;
+      })
+    ) : edit && editable.length > 0 ? (
+      <QuerySettings
+        hasTableSort={hasTableSort}
+        conditions={editable}
+        payload={payload}
+        host={host}
+        edit={edit}
+      />
+    ) : null,
+    summary: (
+      <section aria-label="查询控件" data-capsules="live" className="pa-query">
+        <fieldset aria-label="查询摘要" className="pa-query-facts">
+          {active.filter(primary).map(renderCondition)}
+        </fieldset>
+        <div className="pa-query-context">
+          {active.filter((c) => !primary(c)).map(renderCondition)}
+          <FilterChips payload={payload} host={host} />
+          <ArgumentControls payload={payload} host={host} />
+          {children}
+          {edit &&
+            backs.map((back) => (
+              <button
+                key={`${back.parent}:${back.level}:${back.value}`}
+                type="button"
+                disabled={host.busy}
+                title={`${back.value} · 按${back.level}`}
+                className={chipButton}
+                onClick={() => (onDrillBack ? onDrillBack(back) : edit(back.patch))}
+              >
+                <ArrowLeft />
+                返回{back.parent}
+              </button>
+            ))}
+        </div>
+      </section>
+    ),
+  };
 }

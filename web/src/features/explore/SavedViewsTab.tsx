@@ -23,6 +23,7 @@ import {
   toastMutationFailure,
   toastWithUndo,
   ControlCell,
+  useObjectOverlay,
   UpdateAction,
 } from "#/ui/index";
 import { ListTab, NameHead, AssetRow, TextCell, WIDE_ONLY } from "#/shared/assets/list_kit";
@@ -58,8 +59,10 @@ export function SavedViewsTab({ list }: { list: ViewList<Owner> }): ReactElement
     [live, frame.keyword, owner],
   );
   const contexts = useMemo(() => savedViewContexts(live), [live]);
-  const target = artifacts.data?.find((artifact) => artifact.id === opened?.id);
-  const close = () => setOpened(undefined);
+  const { shown, overlay } = useObjectOverlay(opened, () =>
+    setOpened((current) => (current === opened ? undefined : current)),
+  );
+  const target = artifacts.data?.find((artifact) => artifact.id === shown?.id);
 
   const archiveView = (artifact: ArtifactView) =>
     archive.mutate(artifact.id, {
@@ -159,10 +162,10 @@ export function SavedViewsTab({ list }: { list: ViewList<Owner> }): ReactElement
           </TableBody>
         </ListTable>
       </ListTab>
-      {!target ? null : opened?.as === "drift" ? (
-        <SavedViewDriftSheet artifact={target} close={close} />
+      {!target ? null : shown?.as === "drift" ? (
+        <SavedViewDriftSheet key={target.id} artifact={target} overlay={overlay} />
       ) : (
-        <SavedViewEditor artifact={target} close={close} />
+        <SavedViewEditor key={target.id} artifact={target} overlay={overlay} />
       )}
     </>
   );

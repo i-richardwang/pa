@@ -31,7 +31,7 @@ import {
   toastMutationFailure,
   toastWithUndo,
   useSetTitlebarActions,
-  Magpie,
+  Tag,
 } from "#/ui/index";
 import { PanelProgress } from "./PanelProgress";
 import { TermEditorDialog } from "./TermEditorDialog";
@@ -48,10 +48,7 @@ const ARCHIVE_FILTER_OPTIONS: ReadonlyArray<{ value: TermArchiveFilter; label: s
 export function TermsAdminPanel(): ReactElement {
   const [filter, setFilter] = useState<TermArchiveFilter>("active");
   const [keyword, setKeyword] = useState("");
-  const [editor, setEditor] = useState<{ open: boolean; term: BusinessTerm | null }>({
-    open: false,
-    term: null,
-  });
+  const [editor, setEditor] = useState<{ term: BusinessTerm | null } | null>(null);
 
   const termsQuery = useQuery(termsQueryOptions);
   const governanceQuery = useQuery(governanceQueryOptions);
@@ -73,7 +70,7 @@ export function TermsAdminPanel(): ReactElement {
         <HeaderTextAction
           icon={<PlusIcon />}
           variant="primary"
-          onClick={() => setEditor({ open: true, term: null })}
+          onClick={() => setEditor({ term: null })}
         >
           新建术语
         </HeaderTextAction>
@@ -115,7 +112,7 @@ export function TermsAdminPanel(): ReactElement {
       <ListControlBar
         left={
           <>
-            <ListToolGroup label="术语筛选">
+            <ListToolGroup variant="quiet" label="术语筛选">
               <ListControlCategory
                 aria-label="术语状态"
                 value={filter}
@@ -187,7 +184,7 @@ export function TermsAdminPanel(): ReactElement {
               {visibleTerms.map((term) => {
                 const hit = termMatch(term, keyword, memberById);
                 return (
-                  <OpenRow key={term.id} onOpen={() => setEditor({ open: true, term })}>
+                  <OpenRow key={term.id} onOpen={() => setEditor({ term })}>
                     <TableCell className="min-w-0">
                       <div className="flex min-w-0 items-center gap-2">
                         <RowTitle
@@ -198,9 +195,7 @@ export function TermsAdminPanel(): ReactElement {
                           }
                           title={<RowOpener>{term.name}</RowOpener>}
                         />
-                        {term.archived_at !== null && filter === "all" ? (
-                          <Magpie.Tag>已归档</Magpie.Tag>
-                        ) : null}
+                        {term.archived_at !== null && filter === "all" ? <Tag>已归档</Tag> : null}
                       </div>
                     </TableCell>
                     <TableCell className="min-w-0">
@@ -221,10 +216,7 @@ export function TermsAdminPanel(): ReactElement {
                     </TableCell>
                     <ControlCell className="w-12 px-1.5">
                       <RowMenu label={`术语操作：${term.name}`}>
-                        <MenuItem
-                          onClick={() => setEditor({ open: true, term })}
-                          icon={<PencilIcon />}
-                        >
+                        <MenuItem onClick={() => setEditor({ term })} icon={<PencilIcon />}>
                           编辑
                         </MenuItem>
                         {term.archived_at !== null ? (
@@ -255,9 +247,9 @@ export function TermsAdminPanel(): ReactElement {
       </ListScrollBody>
 
       <TermEditorDialog
-        onOpenChange={(open) => setEditor((current) => ({ ...current, open }))}
-        open={editor.open}
-        term={editor.term}
+        onOpenChange={(open) => !open && setEditor(null)}
+        open={editor != null}
+        term={editor?.term ?? null}
       />
     </>
   );
@@ -279,7 +271,7 @@ function TermMembers({
       <span className="truncate text-secondary text-caption" title={titles}>
         {titles}
       </span>
-      {offline > 0 ? <Magpie.Tag tone="warning">{offline} 项已下线</Magpie.Tag> : null}
+      {offline > 0 ? <Tag tone="warning">{offline} 项已下线</Tag> : null}
     </div>
   );
 }

@@ -1,7 +1,15 @@
 import { ArrowLeftIcon, BookOpenTextIcon } from "lucide-react";
-import { type ReactElement, useLayoutEffect, useRef, useState } from "react";
+import { type ReactElement, useLayoutEffect, useRef } from "react";
 import { useEscape } from "#/shared/use_escape";
-import { useOverlaySession, Button, Sheet, SheetHeader, SheetTitle } from "#/ui/index";
+import {
+  useObjectOverlay,
+  useOverlayDraft,
+  type OverlayControl,
+  Button,
+  Sheet,
+  SheetHeader,
+  SheetTitle,
+} from "#/ui/index";
 import type { PageProps } from "./asset_page";
 import { MetricPage } from "./MetricPage";
 import { SourcePage } from "./SourcePage";
@@ -20,23 +28,37 @@ const PAGES: Record<AssetPage["kind"], (props: PageProps) => ReactElement> = {
  * The details of anything in the dictionary, read from top to bottom. Following a reference turns
  * the panel to that thing's own page; the way back stays at the top.
  */
-export function AssetSheet({
-  inline,
-  readerRef,
-  onRead,
-  root,
-  navigation,
-  close,
-}: {
+type ReaderProps = {
   readerRef?: React.RefObject<HTMLDivElement | null>;
   onRead?: () => void;
   inline?: "split" | "single";
   root: AssetPage;
   navigation: UnitsNavigation;
   close: () => void;
-}): ReactElement {
-  const session = useOverlaySession(close);
-  const [trail, setTrail] = useState<readonly AssetPage[]>([root]);
+};
+
+export function AssetSheet({
+  root,
+  ...props
+}: Omit<ReaderProps, "root"> & {
+  root: AssetPage | undefined;
+}): ReactElement | null {
+  const { shown, overlay } = useObjectOverlay(root, props.close);
+  return shown ? (
+    <AssetReader key={pageKey(shown)} {...props} root={shown} overlay={overlay} />
+  ) : null;
+}
+
+function AssetReader({
+  inline,
+  readerRef,
+  onRead,
+  root,
+  navigation,
+  close,
+  overlay,
+}: ReaderProps & { overlay: OverlayControl }): ReactElement {
+  const [trail, setTrail] = useOverlayDraft<readonly AssetPage[]>(!!inline || overlay.open, [root]);
 
   const page = trail.at(-1)!;
   const from = trail.at(-2);
@@ -138,7 +160,7 @@ export function AssetSheet({
     );
   return (
     <Sheet
-      {...session}
+      {...overlay}
       contentRef={popup}
       initialFocus={heading}
       header={

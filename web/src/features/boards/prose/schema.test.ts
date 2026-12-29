@@ -3,7 +3,7 @@ import { Editor, Node } from "@tiptap/core";
 import { TextSelection } from "@tiptap/pm/state";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { TextMarkdown } from "#/ui/kit/text_markdown";
+import { TextMarkdown } from "#/ui/index";
 import { parseProse, proseExtensions, serializeProse } from "./schema";
 
 function prose(document = false) {

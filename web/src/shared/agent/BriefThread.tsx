@@ -11,7 +11,17 @@ import {
 import { cn } from "#/lib/cn";
 import { officialViewsQueryOptions } from "#/queries";
 import { PageFailure } from "#/shared/PageFailure";
-import { Button, EmptyPanel, Magpie, ScrollArea } from "#/ui/index";
+import {
+  Button,
+  EmptyPanel,
+  ScrollArea,
+  ConfirmDialog,
+  Row,
+  RowButton,
+  RowList,
+  Skeleton,
+  Spinner,
+} from "#/ui/index";
 import type { BriefHost } from "./brief_host";
 import { BriefTurnView, QuestionBubble } from "./BriefTurnView";
 import { useAgentCopilot } from "./copilot_context";
@@ -35,14 +45,14 @@ function StarterQuestions({
   const copilot = useAgentCopilot();
   return (
     <div aria-busy={pending} className="w-full text-ink-2">
-      <Magpie.RowList>
+      <RowList>
         {questions.map((question) => (
-          <Magpie.Row key={question}>
+          <Row key={question}>
             {pending ? (
-              <Magpie.Skeleton className="w-2/3" />
+              <Skeleton className="w-2/3" />
             ) : (
               <div className="group/question flex min-h-11 items-center gap-4 text-caption @lg/page:text-body">
-                <Magpie.RowButton
+                <RowButton
                   disabled={copilot.isRunning}
                   onClick={() => {
                     copilot.sendDraft(question);
@@ -51,16 +61,16 @@ function StarterQuestions({
                   title="直接发送这个问题"
                 >
                   <span className="block text-pretty">{question}</span>
-                </Magpie.RowButton>
+                </RowButton>
                 <ArrowUpRightIcon
                   aria-hidden="true"
                   className="ml-auto size-4 shrink-0 text-ink-3 group-hover/question:text-ink"
                 />
               </div>
             )}
-          </Magpie.Row>
+          </Row>
         ))}
-      </Magpie.RowList>
+      </RowList>
     </div>
   );
 }
@@ -83,6 +93,7 @@ export function BriefThread({
   const { turns, loading, asking, tentative, isRunning, failure, reconnect, sessionId } = copilot;
   const root = useRef<HTMLDivElement>(null);
   const end = useRef<HTMLDivElement>(null);
+  const [replacement, setReplacement] = useState<{ slot: string; question: string }>();
   const [following, setFollowing] = useState(true);
   const follow = useRef<"answer" | "end" | "paused">("answer");
   const setMode = useCallback((mode: typeof follow.current) => {
@@ -164,6 +175,10 @@ export function BriefThread({
       ? {
           label: "修改问题",
           onClick: () => {
+            if (copilot.draft && copilot.draft !== question) {
+              setReplacement({ slot: copilot.slotKey, question });
+              return;
+            }
             copilot.setDraft(question);
             copilot.focusComposer();
           },
@@ -177,6 +192,21 @@ export function BriefThread({
         welcome && "overflow-y-auto overscroll-contain",
       )}
     >
+      <ConfirmDialog
+        open={replacement?.slot === copilot.slotKey && !!replacement}
+        title="替换当前草稿？"
+        description="将上一条问题放回输入框，保留当前引用。"
+        confirmLabel="替换草稿"
+        onOpenChange={(open) => {
+          if (!open) setReplacement(undefined);
+        }}
+        onConfirm={() => {
+          if (!replacement || replacement.slot !== copilot.slotKey) return;
+          copilot.setDraft(replacement.question);
+          setReplacement(undefined);
+          copilot.focusComposer();
+        }}
+      />
       {welcome && (
         <div className={cn("mx-auto mt-auto w-full shrink-0 px-4 pt-8 pb-4", className)}>
           <h2
@@ -206,7 +236,7 @@ export function BriefThread({
             >
               {loading ? (
                 <div className="flex justify-center py-10">
-                  <Magpie.Spinner aria-label="正在读取对话" size="lg" />
+                  <Spinner aria-label="正在读取对话" size="lg" />
                 </div>
               ) : null}
               {empty && locked ? (

@@ -1,7 +1,16 @@
 import type { BoardSummary } from "@pa/server/console-protocol";
 import { useQuery } from "@tanstack/react-query";
-import { LayoutDashboardIcon, PlusIcon, SearchIcon } from "lucide-react";
-import { type ReactElement, useEffect, useMemo, useState } from "react";
+import {
+  LayoutDashboardIcon,
+  PlusIcon,
+  SearchIcon,
+  SparklesIcon,
+  SlidersHorizontalIcon,
+  ListFilterIcon,
+  ArrowDownUpIcon,
+} from "lucide-react";
+import { type ReactElement, useEffect, useMemo, useRef, useLayoutEffect, useState } from "react";
+import { useOpenCopilot } from "#/shared/agent/copilot_context";
 import { boardsQueryOptions } from "#/queries";
 import { BOARD_LAYOUT_OPTIONS } from "#/shared/labels";
 import { LoadFailure } from "#/shared/LoadFailure";
@@ -17,10 +26,20 @@ import {
   ListReset,
   ListPageBody,
   ListScrollBody,
-  Magpie,
+  Menu,
+  MenuTrigger,
+  MenuPopup,
+  MenuChoice,
+  PopupSection,
   TablePager,
   useSetTitlebarActions,
   useSetTitlebarTabs,
+  CardSkeleton,
+  Empty,
+  IconButton,
+  MenuRadioGroup,
+  Segmented,
+  Skeleton,
 } from "#/ui/index";
 import { ArchiveBoardDialog } from "./ArchiveBoardDialog";
 import { BoardCover } from "./BoardCover";
@@ -38,6 +57,16 @@ const LAYOUT_FILTER_OPTIONS: ReadonlyArray<{ value: BoardLayoutFilter; label: st
 ];
 
 type BoardSortKey = "updated" | "title" | "tiles";
+export interface BoardListPosition {
+  scope: BoardScope;
+  search: string;
+  layout: BoardLayoutFilter;
+  driftOnly: boolean;
+  sortBy: BoardSortKey;
+  offset: number;
+  top: number;
+  boardId: string;
+}
 const SORT_OPTIONS: ReadonlyArray<{ value: BoardSortKey; label: string }> = [
   { value: "updated", label: "最近更新" },
   { value: "title", label: "名称" },
@@ -63,18 +92,23 @@ export function BoardsListPage({
   scope,
   onScopeChange,
   onNavigateBoard,
+  position,
 }: {
   create?: boolean;
   scope: BoardScope;
   onScopeChange: (scope: BoardScope) => void;
-  onNavigateBoard: (boardId: string) => void;
+  onNavigateBoard: (boardId: string, position?: BoardListPosition) => void;
+  position?: BoardListPosition;
 }): ReactElement {
-  const [searchInput, setSearchInput] = useState("");
+  const host = useRef<HTMLDivElement>(null);
+  const openCopilot = useOpenCopilot();
+  const restore = useRef(position?.scope === scope ? position : undefined);
+  const [searchInput, setSearchInput] = useState(restore.current?.search ?? "");
   const search = searchInput.trim();
-  const [layout, setLayout] = useState<BoardLayoutFilter>("all");
-  const [driftOnly, setDriftOnly] = useState(false);
-  const [sortBy, setSortBy] = useState<BoardSortKey>("updated");
-  const [offset, setOffset] = useState(0);
+  const [layout, setLayout] = useState<BoardLayoutFilter>(restore.current?.layout ?? "all");
+  const [driftOnly, setDriftOnly] = useState(restore.current?.driftOnly ?? false);
+  const [sortBy, setSortBy] = useState<BoardSortKey>(restore.current?.sortBy ?? "updated");
+  const [offset, setOffset] = useState(restore.current?.offset ?? 0);
   const [createOpen, setCreateOpen] = useState(false);
   const [archiving, setArchiving] = useState<BoardSummary | null>(null);
   useEffect(() => {
@@ -100,13 +134,37 @@ export function BoardsListPage({
   const filtered = search !== "" || narrowed;
   /** Nobody has made a board yet: there is nothing to filter or search. */
   const blank = boards?.length === 0 && !filtered && scope === "all";
+  const filters = [
+    layout !== "all" && LAYOUT_FILTER_OPTIONS.find((item) => item.value === layout)?.label,
+    sortBy !== "updated" && SORT_OPTIONS.find((item) => item.value === sortBy)?.label,
+  ]
+    .filter(Boolean)
+    .join(" · ");
   const safeOffset = offset >= rows.length ? 0 : offset;
 
+  const body = () => host.current?.querySelector<HTMLElement>('[data-slot="list-scroll-body"]');
+  useLayoutEffect(() => {
+    if (!boards || !restore.current) return;
+    const { top, boardId } = restore.current;
+    restore.current = undefined;
+    const node = host.current?.querySelector<HTMLElement>('[data-slot="list-scroll-body"]');
+    if (!node) return;
+    const frame = requestAnimationFrame(() => {
+      node.scrollTop = top;
+      if (document.activeElement !== document.body) return;
+      const link = node.querySelector<HTMLElement>(
+        `a[href="/boards/${encodeURIComponent(boardId)}"]`,
+      );
+      link?.focus({ preventScroll: true });
+      link?.scrollIntoView?.({ block: "nearest" });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [boards]);
   useSetTitlebarTabs(
     useMemo(
       () =>
         blank ? null : (
-          <Magpie.Segmented
+          <Segmented
             aria-label="看板范围"
             className="@md/page:self-center"
             size="md"
@@ -129,9 +187,11 @@ export function BoardsListPage({
           <HeaderTextAction
             icon={<PlusIcon />}
             onClick={() => setCreateOpen(true)}
-            variant="primary"
+            variant="ghost"
+            aria-label="新建看板或报告"
+            title="新建看板或报告"
           >
-            新建看板或报告
+            新建
           </HeaderTextAction>
         ),
       [blank],
@@ -146,6 +206,18 @@ export function BoardsListPage({
     };
   }
 
+  function openBoard(boardId: string) {
+    onNavigateBoard(boardId, {
+      scope,
+      search: searchInput,
+      layout,
+      driftOnly,
+      sortBy,
+      offset: safeOffset,
+      top: body()?.scrollTop ?? 0,
+      boardId,
+    });
+  }
   function showAll(): void {
     setSearchInput("");
     setLayout("all");
@@ -154,109 +226,181 @@ export function BoardsListPage({
   }
 
   return (
-    <ListPageBody>
-      {blank ? null : (
-        <ListControlBar
-          left={
-            <>
-              <ListToolGroup label="看板筛选与排序">
-                <ListControlCategory
-                  aria-label="看板类型"
-                  onValueChange={refilter(setLayout)}
-                  options={LAYOUT_FILTER_OPTIONS}
-                  value={layout}
+    <div ref={host} className="flex min-h-0 flex-1 gap-1.5" data-slot="board-library">
+      <ListPageBody className="min-w-0">
+        {boards?.length === 0 && !filtered ? null : (
+          <ListControlBar
+            left={
+              <>
+                <ListToolGroup variant="quiet" label="看板筛选与排序">
+                  <ListControlCategory
+                    aria-label="看板类型"
+                    onValueChange={refilter(setLayout)}
+                    options={LAYOUT_FILTER_OPTIONS}
+                    value={layout}
+                  />
+                  <ListControlCategory
+                    aria-label="排序"
+                    onValueChange={refilter(setSortBy)}
+                    options={SORT_OPTIONS}
+                    value={sortBy}
+                  />
+                </ListToolGroup>
+                {boards?.some((board) => board.has_drift) || driftOnly ? (
+                  <Button
+                    size="xs"
+                    variant={driftOnly ? "secondary" : "tertiary"}
+                    onClick={() => refilter(setDriftOnly)(!driftOnly)}
+                    aria-pressed={driftOnly}
+                  >
+                    有更新
+                    <span className="ml-1 text-tertiary tabular-nums">{drifted.length}</span>
+                  </Button>
+                ) : null}
+              </>
+            }
+            right={
+              <>
+                <ListControlSearch
+                  searching={boardsQuery.isPending}
+                  aria-label="搜索看板"
+                  onValueChange={refilter(setSearchInput)}
+                  placeholder="搜索看板或报告"
+                  value={searchInput}
                 />
-                <ListControlCategory
-                  aria-label="排序"
-                  onValueChange={refilter(setSortBy)}
-                  options={SORT_OPTIONS}
-                  value={sortBy}
-                />
-              </ListToolGroup>
-              {boards?.some((board) => board.has_drift) || driftOnly ? (
-                <Magpie.Button
-                  size="sm"
-                  variant={driftOnly ? "secondary" : "ghost"}
-                  onClick={() => refilter(setDriftOnly)(!driftOnly)}
-                  aria-pressed={driftOnly}
-                >
-                  有更新
-                  <span className="ml-1 text-tertiary tabular-nums">{drifted.length}</span>
-                </Magpie.Button>
-              ) : null}
-            </>
-          }
-          right={
-            <ListControlSearch
-              searching={boardsQuery.isPending}
-              aria-label="搜索看板"
-              onValueChange={refilter(setSearchInput)}
-              placeholder="搜索看板或报告"
-              value={searchInput}
-            />
-          }
-        />
-      )}
+                <div data-slot="compact-library-tools">
+                  <Menu>
+                    <MenuTrigger
+                      render={
+                        filters ? (
+                          <Button
+                            size="xs"
+                            variant="secondary"
+                            icon={<SlidersHorizontalIcon />}
+                            aria-label={`看板筛选与排序，${filters}`}
+                          >
+                            {filters}
+                          </Button>
+                        ) : (
+                          <IconButton label="看板筛选与排序" icon={<SlidersHorizontalIcon />} />
+                        )
+                      }
+                    />
+                    <MenuPopup align="end" aria-label="看板筛选与排序">
+                      <PopupSection label="看板类型">
+                        <MenuRadioGroup
+                          aria-label="看板类型"
+                          value={layout}
+                          onValueChange={refilter(setLayout)}
+                        >
+                          {LAYOUT_FILTER_OPTIONS.map((item) => (
+                            <MenuChoice
+                              key={item.value}
+                              value={item.value}
+                              icon={<ListFilterIcon />}
+                            >
+                              {item.label}
+                            </MenuChoice>
+                          ))}
+                        </MenuRadioGroup>
+                      </PopupSection>
+                      <PopupSection label="排序">
+                        <MenuRadioGroup
+                          aria-label="排序"
+                          value={sortBy}
+                          onValueChange={refilter(setSortBy)}
+                        >
+                          {SORT_OPTIONS.map((item) => (
+                            <MenuChoice
+                              key={item.value}
+                              value={item.value}
+                              icon={<ArrowDownUpIcon />}
+                            >
+                              {item.label}
+                            </MenuChoice>
+                          ))}
+                        </MenuRadioGroup>
+                      </PopupSection>
+                    </MenuPopup>
+                  </Menu>
+                </div>
+              </>
+            }
+          />
+        )}
 
-      <ListScrollBody
-        className="-mx-2 mt-0 px-2 pt-4"
-        resetKey={JSON.stringify([scope, search, layout, driftOnly, sortBy])}
-      >
-        {boardsQuery.error ? (
-          <LoadFailure error={boardsQuery.error} retry={() => void boardsQuery.refetch()} />
-        ) : !boards ? (
-          <CardGrid aria-busy="true" aria-label="正在加载看板">
-            {[1, 2, 3].map((key) => (
-              <Magpie.CardSkeleton key={key}>
-                <Magpie.Skeleton className="aspect-[2/1] max-h-52 min-h-36 w-full" />
-                <Magpie.Skeleton className="h-10 w-2/3" />
-              </Magpie.CardSkeleton>
-            ))}
-          </CardGrid>
-        ) : rows.length === 0 ? (
-          <Magpie.Empty
-            className="h-full"
-            description={blank ? "把视图和文字放在一起，跟踪变化或留存定稿。" : undefined}
-            icon={filtered ? <SearchIcon /> : <LayoutDashboardIcon />}
-            title={filtered ? "没有匹配的看板" : EMPTY_TEXT[scope]}
-          >
-            {filtered ? (
-              <ListReset onReset={showAll} searched={Boolean(search)} filtered={narrowed} />
-            ) : blank ? (
-              <Button onClick={() => setCreateOpen(true)} variant="primary">
-                <PlusIcon aria-hidden="true" />
-                新建看板或报告
-              </Button>
-            ) : (
-              <Button onClick={() => onScopeChange("all")}>查看全部看板</Button>
-            )}
-          </Magpie.Empty>
-        ) : (
-          <>
-            <CardGrid aria-label="看板列表">
-              {rows.slice(safeOffset, safeOffset + DEFAULT_PAGE_SIZE).map((board) => (
-                <BoardCover
-                  board={board}
-                  key={board.id}
-                  onArchive={() => setArchiving(board)}
-                  onOpen={() => onNavigateBoard(board.id)}
-                />
+        <ListScrollBody
+          className="-mx-2 mt-0 px-2 pt-4"
+          resetKey={JSON.stringify([scope, search, layout, driftOnly, sortBy])}
+        >
+          {boardsQuery.error ? (
+            <LoadFailure error={boardsQuery.error} retry={() => void boardsQuery.refetch()} />
+          ) : !boards ? (
+            <CardGrid aria-busy="true" aria-label="正在加载看板">
+              {[1, 2, 3].map((key) => (
+                <CardSkeleton key={key}>
+                  <Skeleton className="aspect-[2/1] max-h-52 min-h-36 w-full" />
+                  <Skeleton className="h-10 w-2/3" />
+                </CardSkeleton>
               ))}
             </CardGrid>
-            <TablePager offset={safeOffset} onOffset={setOffset} total={rows.length} />
-          </>
-        )}
-      </ListScrollBody>
+          ) : rows.length === 0 ? (
+            <Empty
+              className="h-full"
+              description={blank ? "把视图和文字放在一起，跟踪变化或留存定稿。" : undefined}
+              icon={filtered ? <SearchIcon /> : <LayoutDashboardIcon />}
+              title={filtered ? "没有匹配的看板" : EMPTY_TEXT[scope]}
+            >
+              {filtered ? (
+                <ListReset onReset={showAll} searched={Boolean(search)} filtered={narrowed} />
+              ) : blank ? (
+                <div className="flex flex-wrap justify-center gap-2">
+                  {openCopilot && (
+                    <Button onClick={openCopilot} variant="primary">
+                      <SparklesIcon aria-hidden="true" />
+                      打开 AI 助手
+                    </Button>
+                  )}
+                  <Button
+                    onClick={() => setCreateOpen(true)}
+                    variant={openCopilot ? "secondary" : "primary"}
+                    aria-label="新建看板或报告"
+                  >
+                    <PlusIcon aria-hidden="true" />
+                    {openCopilot ? "从空白开始" : "新建看板或报告"}
+                  </Button>
+                </div>
+              ) : (
+                <Button onClick={() => onScopeChange("all")}>查看全部看板</Button>
+              )}
+            </Empty>
+          ) : (
+            <>
+              <CardGrid aria-label="看板列表">
+                {rows.slice(safeOffset, safeOffset + DEFAULT_PAGE_SIZE).map((board) => (
+                  <BoardCover
+                    board={board}
+                    key={board.id}
+                    onArchive={() => setArchiving(board)}
+                    onOpen={() => openBoard(board.id)}
+                  />
+                ))}
+              </CardGrid>
+              <TablePager offset={safeOffset} onOffset={setOffset} total={rows.length} />
+            </>
+          )}
+        </ListScrollBody>
 
-      <ArchiveBoardDialog board={archiving} onClose={() => setArchiving(null)} />
-      <CreateBoardDialog
-        onCreated={(board) => {
-          setCreateOpen(false);
-          onNavigateBoard(board.id);
-        }}
-        onOpenChange={setCreateOpen}
-        open={createOpen}
-      />
-    </ListPageBody>
+        <ArchiveBoardDialog board={archiving} onClose={() => setArchiving(null)} />
+        <CreateBoardDialog
+          onCreated={(board) => {
+            setCreateOpen(false);
+            openBoard(board.id);
+          }}
+          onOpenChange={setCreateOpen}
+          open={createOpen}
+        />
+      </ListPageBody>
+    </div>
   );
 }

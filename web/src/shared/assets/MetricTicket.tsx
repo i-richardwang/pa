@@ -2,7 +2,7 @@ import { directReadOf, unitLabel } from "@pa/kernel/protocol";
 import type { MetricInspection } from "@pa/server/console-protocol";
 import { ArrowLeftRightIcon, HashIcon, LayersIcon } from "lucide-react";
 import type { ReactNode } from "react";
-import { Magpie } from "#/ui/index";
+import { Ticket, TicketPiece } from "#/ui/index";
 
 function summary({ metric, reading, recipe }: MetricInspection) {
   const measure =
@@ -36,7 +36,7 @@ export function MetricTicket({
   const Icon = flow ? ArrowLeftRightIcon : quantity === "stock" ? LayersIcon : HashIcon;
   const domain = metric.domain?.trim();
   return (
-    <Magpie.Ticket
+    <Ticket
       title={metric.title}
       icon={<Icon />}
       color={
@@ -48,16 +48,16 @@ export function MetricTicket({
       className="min-w-0 shrink-0"
     >
       {text || meta || (domain && domain.length > 8) ? (
-        <Magpie.TicketPiece>
+        <TicketPiece>
           <div className="space-y-1 px-0.5 py-2">
             {domain && domain.length > 8 ? <p>{domain}</p> : null}
             {text ? <p className="text-pretty text-body font-medium text-primary">{text}</p> : null}
             {meta ? <p>{meta}</p> : null}
           </div>
-        </Magpie.TicketPiece>
+        </TicketPiece>
       ) : null}
       {reading.org_context || sources ? (
-        <Magpie.TicketPiece>
+        <TicketPiece>
           <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 px-0.5 py-2 leading-5">
             {reading.org_context ? (
               <>
@@ -72,8 +72,8 @@ export function MetricTicket({
               </>
             ) : null}
           </dl>
-        </Magpie.TicketPiece>
+        </TicketPiece>
       ) : null}
-    </Magpie.Ticket>
+    </Ticket>
   );
 }

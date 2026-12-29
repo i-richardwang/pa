@@ -1,4 +1,13 @@
-/* A shared key face for adjacent commands. Only the individual keys take focus. */
+/* Scope changes the whole collection. Keep it above the lighter, local filter controls. */
+:is([data-slot="titlebar-tabs"], [data-slot="list-control-bar"]) .cromma-track {
+  --cromma-track-item-height: 30px;
+  --cromma-track-item-pad: 12px;
+  font-size: var(--text-body);
+  @media (pointer: coarse) { --cromma-track-item-height: 36px; }
+  @container page (width < 30rem) { --cromma-track-item-pad: 8px; }
+}
+
+/* Attached form and board commands retain a key face. A directory's filters sit on the page. */
 [data-slot="list-tool-group"] {
   display: inline-flex;
   align-items: center;
@@ -42,6 +51,18 @@
     corner-shape: var(--cromma-key-shape, round);
     min-height: 28px;
   }
+}
+
+[data-slot="list-tool-group"][data-variant="quiet"] {
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+
+  .cromma-trigger-quiet .cromma-trigger-control {
+    color: var(--color-ink-2);
+    &:is(:hover, [data-popup-open]) { color: var(--color-ink); }
+  }
+  [data-active] .cromma-trigger-control { color: var(--color-ink); }
 }
 
 [data-slot="catalog-tools"] {

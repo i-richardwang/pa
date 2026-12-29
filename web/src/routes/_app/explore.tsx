@@ -24,16 +24,22 @@ function ExploreRoute(): ReactElement {
   const returnTab = useRouterState({
     select: (state) => state.resolvedLocation?.state.exploreTab ?? state.location.state.exploreTab,
   });
+  const origin = useRouterState({ select: (state) => state.location.state.exploreOrigin });
+  const boardList = useRouterState({ select: (state) => state.location.state.boardList });
   const fromSaved = !exploreTarget(search) && search.tab === "saved";
   return (
     <ExplorePage
+      origin={origin}
       onNavigate={useCallback(
         (href) =>
           void navigate({
             href,
+            ...(origin?.label === "上页" &&
+              href === origin.href && { state: { restoreDock: true } }),
+            ...(origin?.label === "看板" && href === origin.href && { state: { boardList } }),
             ...(fromSaved && href.startsWith("/explore?") && { state: { exploreTab: "saved" } }),
           }),
-        [navigate, fromSaved],
+        [navigate, fromSaved, origin, boardList],
       )}
       onSearchChange={useCallback(
         (next, replace) =>
@@ -41,9 +47,15 @@ function ExploreRoute(): ReactElement {
             to: "/explore",
             search: next,
             replace,
-            ...(fromSaved && exploreTarget(next) && { state: { exploreTab: "saved" } }),
+            ...(exploreTarget(next) && {
+              state: {
+                exploreTab: fromSaved ? "saved" : returnTab,
+                exploreOrigin: origin,
+                boardList,
+              },
+            }),
           }),
-        [navigate, fromSaved],
+        [navigate, fromSaved, returnTab, origin, boardList],
       )}
       returnTab={returnTab}
       search={search}

@@ -10,6 +10,7 @@ import {
 } from "@pa/kernel/protocol";
 import type { RecordCell, TurnCard } from "@pa/server/console-protocol";
 import {
+  type SaveSource,
   AttributionPanel,
   RECORD_BLOCK_TEXT,
   RecordConditions,
@@ -21,6 +22,8 @@ import {
 } from "@pa/result-view";
 import { useQuery } from "@tanstack/react-query";
 import {
+  BookmarkPlusIcon,
+  LayoutDashboardIcon,
   ChevronDownIcon,
   LockKeyholeIcon,
   Maximize2Icon,
@@ -33,7 +36,18 @@ import { definitionHost } from "#/shared/definition_host";
 import { ReadingLiveCard, useReadingExport } from "#/shared/ReadingLiveCard";
 import { drillContextLabel, RecordsView } from "#/shared/RecordsSheet";
 import { LoadFailure } from "#/shared/LoadFailure";
-import { Button, Magpie } from "#/ui/index";
+import { PinToBoardDialog } from "#/shared/PinToBoardDialog";
+import { SaveArtifactDialog } from "#/shared/SaveArtifactDialog";
+import {
+  useObjectOverlay,
+  Button,
+  Menu,
+  MenuPopup,
+  MenuTrigger,
+  MenuItem,
+  IconButton,
+  Skeleton,
+} from "#/ui/index";
 import type { BriefHost } from "./brief_host";
 
 const COMPARED: Record<QueryComparisonKind, string> = {
@@ -244,6 +258,10 @@ function QueryExhibit({
     observer.observe(node);
     return () => observer.disconnect();
   }, [grouped]);
+  const [saving, setSaving] = useState<{ kind: "view" | "board"; source: SaveSource } | null>(null);
+  const { shown, overlay } = useObjectOverlay(saving, () =>
+    setSaving((current) => (current === saving ? null : current)),
+  );
   const compact = grouped || narrow;
   const [expanded, setExpanded] = useState(false);
   const [tools, setTools] = useState<HTMLElement | null>(null);
@@ -269,22 +287,18 @@ function QueryExhibit({
       actions={
         <>
           <div className="flex items-center gap-0.5">
+            <div className="flex items-center" ref={setTools} />
             <div className="flex items-center opacity-0 transition-opacity group-hover/exhibit:opacity-100 group-focus-within/exhibit:opacity-100 has-[[aria-expanded=true]]:opacity-100 pointer-coarse:opacity-100">
-              <div className="flex items-center" ref={setTools} />
               <TileCaliber payload={payload} host={definitionHost(payload.run_id)} />
             </div>
-            <Magpie.IconButton
+            <IconButton
               label={`放大查看：${payload.title}`}
               className="text-secondary"
               icon={<Maximize2Icon />}
               onClick={() => setExpanded(true)}
             />
           </div>
-          <Magpie.IconButton
-            icon={<SlidersHorizontalIcon />}
-            label="在探索中调整"
-            onClick={inspect}
-          />
+          <IconButton icon={<SlidersHorizontalIcon />} label="在探索中调整" onClick={inspect} />
         </>
       }
       card={card}
@@ -302,6 +316,31 @@ function QueryExhibit({
         className={`flex max-h-[min(28rem,65dvh)] min-w-0 flex-col overflow-auto px-3 pb-3 @xs/exhibit:px-4 ${compact ? "has-[[data-slot=chart-canvas]]:h-72" : "has-[[data-slot=chart-canvas]]:h-96"}`}
       >
         <ReadingLiveCard
+          saveAction={
+            card.view_unsupported
+              ? undefined
+              : (source) => (
+                  <Menu>
+                    <MenuTrigger
+                      render={<IconButton label="保存这张卡片" icon={<BookmarkPlusIcon />} />}
+                    />
+                    <MenuPopup align="end" aria-label="保存这张卡片">
+                      <MenuItem
+                        icon={<BookmarkPlusIcon />}
+                        onClick={() => setSaving({ kind: "view", source })}
+                      >
+                        存为视图
+                      </MenuItem>
+                      <MenuItem
+                        icon={<LayoutDashboardIcon />}
+                        onClick={() => setSaving({ kind: "board", source })}
+                      >
+                        添加到看板
+                      </MenuItem>
+                    </MenuPopup>
+                  </Menu>
+                )
+          }
           allowDrilldown={expanded || !covered}
           expanded={expanded}
           onExpandedChange={setExpanded}
@@ -312,6 +351,17 @@ function QueryExhibit({
           payload={payload}
         />
       </div>
+      {shown?.kind === "view" && (
+        <SaveArtifactDialog payload={payload} saveSource={shown.source} overlay={overlay} />
+      )}
+      {shown?.kind === "board" && (
+        <PinToBoardDialog
+          payload={payload}
+          saveSource={shown.source}
+          overlay={overlay}
+          onOpenBoard={(id) => host.navigate(`/boards/${encodeURIComponent(id)}`)}
+        />
+      )}
       {cells.map((cell) => (
         <RecordSection
           key={`${cell.measure}:${cell.row}`}
@@ -385,10 +435,10 @@ function AdmittedExhibit({ card, host, grouped = false }: ExhibitProps): ReactEl
           ) : (
             <div className="flex flex-col gap-4 py-2 text-caption" role="status">
               <span className="sr-only">正在读取卡片</span>
-              <Magpie.Skeleton className="mb-1 w-2/5" />
+              <Skeleton className="mb-1 w-2/5" />
               {Array.from({ length: Math.min(5, card.row_count + 1) }, (_, index) => (
                 // biome-ignore lint/suspicious/noArrayIndexKey: 只为尚未显示的表格占位
-                <Magpie.Skeleton className="w-full" key={index} />
+                <Skeleton className="w-full" key={index} />
               ))}
             </div>
           )}

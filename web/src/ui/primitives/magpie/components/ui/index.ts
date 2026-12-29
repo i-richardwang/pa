@@ -10,7 +10,6 @@ export { Card, CardLink, CardSkeleton } from "./cromma/card";
 export { Empty } from "./cromma/empty";
 export { Truncate } from "./cromma/truncate";
 export { Skeleton } from "./cromma/skeleton";
-export { SearchInput } from "./cromma/search";
 export { RowList, Row, RowButton } from "./cromma/row-list";
 export { Spinner } from "./cromma/spinner";
 export { Statistic, StatisticGrid } from "./cromma/statistic";

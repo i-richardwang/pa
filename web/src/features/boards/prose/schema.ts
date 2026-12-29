@@ -12,7 +12,7 @@ import { Fragment, type Node } from "@tiptap/pm/model";
 import { Plugin } from "@tiptap/pm/state";
 import { StarterKit } from "@tiptap/starter-kit";
 import { Tokenizer } from "marked";
-import { sanitizeMarkdownUrl } from "#/ui/kit/text_markdown";
+import { sanitizeMarkdownUrl } from "#/ui/index";
 import { SlashCommand } from "./slash";
 import { proseType } from "./typography";
 

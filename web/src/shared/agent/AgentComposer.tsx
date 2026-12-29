@@ -18,7 +18,7 @@ import {
 import { referenceVersion } from "@pa/kernel/protocol";
 import { useMetricVersions } from "#/shared/metric_versions";
 import { cn } from "#/lib/cn";
-import { isComposingKey, Button, Magpie, Textarea } from "#/ui/index";
+import { isComposingKey, Button, Textarea, IconButton } from "#/ui/index";
 import {
   MAX_MENTIONS,
   type Mention,
@@ -113,8 +113,26 @@ export function AgentComposer({
   const versions = useMetricVersions(
     mentions.flatMap((m) => (m.kind === "metric" && m.version ? [m.id] : [])),
   );
-  const mentionLabel = ({ id, title, version }: Mention) =>
-    [title, versions && referenceVersion(version, versions.get(id))].filter(Boolean).join(" ");
+  const mentionLabel = (mention: Mention) => {
+    const { id, title, version, kind, detail } = mention;
+    if (kind === "card") {
+      const same = mentions.filter((m) => m.kind === "card" && m.title === title);
+      const current = page?.run_id === id;
+      const different = page?.run_id && !current;
+      if (same.length > 1 || different) {
+        const qualifier =
+          detail && !same.some((m) => m !== mention && m.detail === detail)
+            ? detail
+            : current
+              ? "当前"
+              : `引用 ${same.indexOf(mention) + 1}`;
+        return `${qualifier} · ${title}`;
+      }
+    }
+    return [title, versions && referenceVersion(version, versions.get(id))]
+      .filter(Boolean)
+      .join(" ");
+  };
   const mentionsFull = mentions.length >= MAX_MENTIONS;
   const sending = asking !== undefined;
   const canStop = isRunningHere && !sending;
@@ -247,7 +265,7 @@ export function AgentComposer({
             returnFocus={active ? input : false}
           />
           {jumpToEnd && (
-            <Magpie.IconButton
+            <IconButton
               icon={<ArrowDownToLineIcon />}
               label="回到最新消息"
               onClick={jumpToEnd}

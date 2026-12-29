@@ -1,10 +1,23 @@
 .cromma-search.pa-search {
-  height: 34px;
+  --cromma-input-placeholder-size: var(--pa-picker-placeholder, var(--text-caption));
+  height: var(--pa-search-height, 34px);
   padding-inline: 10px;
   border-color: var(--color-hairline);
   border-radius: var(--radius-xl);
   background: var(--color-field);
   &:has(input:focus) { border-color: var(--color-focus); }
+}
+
+@media (pointer: coarse) {
+  .cromma-search.pa-search {
+    --pa-search-height: 40px;
+    --pa-picker-input-font: 16px;
+    --pa-picker-placeholder: var(--text-body);
+  }
+}
+
+.pa-search input {
+  font-size: var(--pa-picker-input-font, var(--text-body));
 }
 
 /* The icon stays small. Its target fills the reserved end of the search field. */
@@ -36,6 +49,9 @@
     color: var(--color-ink);
     background: transparent;
     &:focus-within { box-shadow: none; }
+  }
+  @media (pointer: coarse) {
+    & .cromma-input-control { font-size: 16px; }
   }
   &:has(input:focus) .cromma-command-glass { color: var(--color-ink); }
 }

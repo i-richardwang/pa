@@ -17,9 +17,25 @@ import { definitionHost } from "#/shared/definition_host";
 import { useCardQuestion } from "#/shared/agent/copilot_context";
 import { ReadingLiveCard, useReadingExport } from "#/shared/ReadingLiveCard";
 import { mayPass } from "#/shared/LoadFailure";
-import { Button, Magpie, MenuItem, RowMenu, TouchMenuItem, UpdateAction } from "#/ui/index";
+import {
+  Button,
+  MenuItem,
+  RowMenu,
+  TouchMenuItem,
+  UpdateAction,
+  IconButton,
+  Spinner,
+  Tag,
+  Truncate,
+} from "#/ui/index";
 import { BoardText } from "./BoardText";
-import { type BoardViewport, type TextTile, tileRunInput, type ViewTile } from "./board_model";
+import {
+  type BoardViewport,
+  type TextTile,
+  tileRunInput,
+  type ViewTile,
+  viewportSize,
+} from "./board_model";
 import { type TileEditing, TileFrame } from "./TileFrame";
 
 /** A box of fixed size around one view: on the grid it never asks for more rows than it was given. */
@@ -171,7 +187,7 @@ function TileHeader({
             flow && "@xl/figure:flex-initial",
           )}
         >
-          <Magpie.Truncate lines={2}>{title}</Magpie.Truncate>
+          <Truncate lines={2}>{title}</Truncate>
         </h3>
         <div
           className={cn(
@@ -207,6 +223,7 @@ function AskAboutView({ payload }: { payload: CrystalBoxPayload }) {
 function ViewTileContent({
   tile,
   tileInput,
+  viewport,
   editing,
   presenting,
   preview,
@@ -222,8 +239,12 @@ function ViewTileContent({
   const [pickerSlot, setPickerSlot] = useState<HTMLElement | null>(null);
   const error = errorText(run.error);
   const payload = run.error ? undefined : run.data?.payload;
-  const openInExplore = () =>
-    onOpenInExplore?.({ artifactId: tile.artifact.id, runId: payload?.run_id });
+  const loading = !payload && !error;
+  const filtered = viewportSize(viewport) > 0;
+  const openInExplore = payload
+    ? () => onOpenInExplore?.({ artifactId: tile.artifact.id, runId: payload.run_id })
+    : undefined;
+  const openOriginalView = () => onOpenInExplore?.({ artifactId: tile.artifact.id });
   const interactive = !presenting && !preview && !editing;
   const exportable = useMemo(() => (payload ? canExportResult(payload) : false), [payload]);
   const { title } = tile.artifact;
@@ -247,7 +268,7 @@ function ViewTileContent({
         mark={
           !presenting && tile.has_drift ? (
             preview ? (
-              <Magpie.Tag tone="warning">有更新</Magpie.Tag>
+              <Tag tone="warning">有更新</Tag>
             ) : (
               <UpdateAction label={`有更新，查看变化：${title}`} onClick={() => onCompare(tile)} />
             )
@@ -264,7 +285,7 @@ function ViewTileContent({
             {payload ? (
               <>
                 <TileCaliber payload={payload} host={definitionHost(payload.run_id)} />
-                <Magpie.IconButton
+                <IconButton
                   label={`放大查看：${title}`}
                   className={presenting ? undefined : "pointer-coarse:hidden"}
                   icon={<Maximize2Icon />}
@@ -289,9 +310,27 @@ function ViewTileContent({
                     导出 CSV
                   </MenuItem>
                 ) : null}
-                <MenuItem onClick={openInExplore} icon={<ExternalLinkIcon />}>
-                  在探索中打开
-                </MenuItem>
+                {payload ? (
+                  <MenuItem onClick={openInExplore} icon={<ExternalLinkIcon />}>
+                    在探索中打开
+                  </MenuItem>
+                ) : loading ? (
+                  <MenuItem disabled icon={<ExternalLinkIcon />}>
+                    <span className="flex min-w-0 flex-col">
+                      <span>在探索中打开</span>
+                      <span className="text-2xs text-secondary">正在加载当前结果</span>
+                    </span>
+                  </MenuItem>
+                ) : (
+                  <MenuItem onClick={openOriginalView} icon={<ExternalLinkIcon />}>
+                    <span className="flex min-w-0 flex-col">
+                      <span>打开原视图</span>
+                      {filtered ? (
+                        <span className="text-2xs text-secondary">不含当前筛选</span>
+                      ) : null}
+                    </span>
+                  </MenuItem>
+                )}
               </RowMenu>
             )}
           </div>
@@ -317,7 +356,7 @@ function ViewTileContent({
           </div>
         ) : !payload ? (
           <div className="m-auto">
-            <Magpie.Spinner aria-label={`正在加载${title}`} size="lg" />
+            <Spinner aria-label={`正在加载${title}`} size="lg" />
           </div>
         ) : (
           <ReadingLiveCard

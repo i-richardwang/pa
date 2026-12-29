@@ -1,5 +1,5 @@
-import type { ReactNode } from "react";
-import { useLayoutEffect, useState } from "react";
+import type { ComponentType, ReactNode } from "react";
+import { Fragment, useLayoutEffect, useState } from "react";
 import {
   autoUpdate,
   flip,
@@ -13,8 +13,11 @@ import {
   useFloating,
   useInteractions,
   useRole,
+  useMergeRefs,
 } from "@floating-ui/react";
 import { TAB_STOPS } from "../theme/modal_surface.ts";
+import { CardTrigger, type QuerySheetProps } from "./CardToolbar.tsx";
+import { usePopupMotion, usePopupSession } from "../theme/popup_motion.ts";
 import { useEscapeLayer } from "../theme/dismiss.ts";
 
 /** The margin of a phone page and of an embedded card, whose width a popup there takes up. */
@@ -27,6 +30,9 @@ export function CardPopup({
   open: controlled,
   onOpenChange,
   trigger,
+  triggerRef,
+  toolbar,
+  sheet: Sheet,
   disabled,
   className,
   title,
@@ -38,6 +44,9 @@ export function CardPopup({
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
   trigger: ReactNode;
+  triggerRef?: React.Ref<HTMLButtonElement>;
+  toolbar?: string;
+  sheet?: ComponentType<QuerySheetProps>;
   disabled?: boolean;
   className: string;
   title?: string;
@@ -46,7 +55,9 @@ export function CardPopup({
 }) {
   const [local, setLocal] = useState(false);
   if (disabled && local) setLocal(false);
-  const open = controlled ?? local;
+  // Keep one trigger mounted across breakpoints. Only the active surface owns dismissal.
+  const expanded = controlled ?? local;
+  const open = !Sheet && expanded;
   const { refs, context, floatingStyles, elements } = useFloating<HTMLButtonElement>({
     open,
     onOpenChange: onOpenChange ?? setLocal,
@@ -71,7 +82,7 @@ export function CardPopup({
   const { getReferenceProps, getFloatingProps } = useInteractions([
     useClick(context, { enabled: !disabled }),
     useDismiss(context, { escapeKey: false }),
-    useRole(context),
+    useRole(context, { enabled: !Sheet }),
   ]);
   // Floating UI 默认在下一帧聚焦首项，可能覆盖读者刚选中的另一项。
   useLayoutEffect(() => {
@@ -82,16 +93,20 @@ export function CardPopup({
     );
     (first ?? panel).focus({ preventScroll: true });
   }, [open, elements.floating]);
+  const reference = useMergeRefs([refs.setReference, triggerRef]);
+  const motion = usePopupMotion(context);
+  const content = <Fragment key={usePopupSession(expanded)}>{children}</Fragment>;
   useEscapeLayer("popup", open, refs.floating, (event) =>
     context.onOpenChange(false, event, "escape-key"),
   );
   return (
     <>
-      <button
+      <CardTrigger
+        toolbar={toolbar}
         type="button"
         // A pending edit closes its popup. Native disabled would prevent focus returning here.
         aria-disabled={disabled || undefined}
-        ref={refs.setReference}
+        ref={reference}
         title={title}
         aria-label={title}
         className={className}
@@ -103,29 +118,44 @@ export function CardPopup({
             onMouseLeave: () => onPoint(false),
           },
         )}
+        {...(Sheet && { "aria-haspopup": "dialog", "aria-expanded": expanded })}
       >
         {trigger}
-      </button>
-      {open && (
-        <FloatingPortal
-          root={elements.domReference?.closest<HTMLElement>('[role="dialog"]') ?? undefined}
-        >
-          {/* A panel may replace the button that was just pressed; the keyboard stays in the popup. */}
-          <FloatingFocusManager context={context} modal={false} initialFocus={-1} restoreFocus>
-            <div
-              ref={refs.setFloating}
-              data-card-layer="popup"
-              style={floatingStyles}
-              role="dialog"
-              tabIndex={-1}
-              aria-label={label}
-              className={`pa-popup-surface z-[60] overflow-y-auto p-2.5 outline-none max-[420px]:w-[calc(100vw-2rem)] ${wide ? "w-[30rem]" : "w-64"}`}
-              {...getFloatingProps()}
+      </CardTrigger>
+      {Sheet ? (
+        <Sheet open={expanded} onOpenChange={onOpenChange ?? setLocal} title={label}>
+          {content}
+        </Sheet>
+      ) : (
+        motion.visible && (
+          <FloatingPortal
+            root={elements.domReference?.closest<HTMLElement>('[role="dialog"]') ?? undefined}
+          >
+            {/* A panel may replace the button that was just pressed; the keyboard stays in the popup. */}
+            <FloatingFocusManager
+              disabled={!open}
+              context={context}
+              modal={false}
+              initialFocus={-1}
+              restoreFocus
             >
-              {children}
-            </div>
-          </FloatingFocusManager>
-        </FloatingPortal>
+              <div
+                ref={refs.setFloating}
+                data-card-layer="popup"
+                inert={!open}
+                aria-hidden={!open || undefined}
+                style={{ ...floatingStyles, ...motion.style }}
+                role="dialog"
+                tabIndex={-1}
+                aria-label={label}
+                className={`pa-popup-surface z-[60] overflow-y-auto p-2.5 outline-none max-[420px]:w-[calc(100vw-2rem)] ${wide ? "w-[30rem]" : "w-64"}`}
+                {...getFloatingProps()}
+              >
+                {content}
+              </div>
+            </FloatingFocusManager>
+          </FloatingPortal>
+        )
       )}
     </>
   );

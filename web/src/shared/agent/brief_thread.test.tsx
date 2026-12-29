@@ -155,6 +155,27 @@ describe("回答", () => {
 });
 
 describe("回答中的卡片", () => {
+  test("直接保存 AI 单卡的当前呈现，留在对话中", async () => {
+    const card = cardOf("run_a");
+    harness.server.answers.saveArtifactFn = () => ({ title: "人员规模" });
+    const { view, press, click, opened, visited } = await openThread([
+      asked(1, "人数"),
+      answered(2, [card]),
+    ]);
+    await press("显示方式");
+    await click(view.getByRole("menuitemradio", { name: "组合图" }));
+    await press("保存这张卡片");
+    await click(view.getByRole("menuitem", { name: "存为视图" }));
+    const dialog = harness.rtl.within(view.getByRole("dialog", { name: "存为视图" }));
+    await click(dialog.getByRole("button", { name: "存为视图" }));
+    expect(harness.called("saveArtifactFn").at(-1)).toMatchObject({
+      run_id: "run_a",
+      presentation: { default_view: "chart" },
+    });
+    expect(opened).toEqual([]);
+    expect(visited).toEqual([]);
+  });
+
   test("精调把卡片交给宿主，简报中的卡片保持原样", async () => {
     const card = cardOf("run_a");
     card.columns[1]!.drilldown = { kind: "records", dimensions: ["org"] };
@@ -700,7 +721,8 @@ describe("存为看板", () => {
     const page = await harness.mount(
       <modules.CrystallizeBriefDialog
         onOpenBoard={(id) => boards.push(id)}
-        onClosed={() => {}}
+        open
+        onClose={() => {}}
         sessionId="s1"
         title="人数简报"
         turns={shown}
@@ -749,7 +771,7 @@ describe("存为看板", () => {
     harness.server.answers.crystallizeBriefFn = created;
     const { view, click, press } = await openDialog();
     await click(view.getByRole("radio", { name: "分析报告" }));
-    await press("存为看板");
+    await press("存为报告");
     expect(harness.called("crystallizeBriefFn")[0]).toMatchObject({
       layout_mode: "document",
       preset: "dashboard",

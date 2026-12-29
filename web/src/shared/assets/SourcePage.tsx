@@ -9,12 +9,12 @@ import { matches, matchedDescription } from "#/shared/catalog";
 import {
   SearchInput,
   MetaList,
-  Magpie,
   SheetSection,
   Table,
   TableBody,
   TableCell,
   TableRow,
+  Button,
 } from "#/ui/index";
 import { assetLink, PageBody, type PageProps } from "./asset_page";
 import { QueryState } from "./QueryState";
@@ -103,14 +103,14 @@ export function SourcePage({ id }: PageProps): ReactElement {
         action={
           <div className="flex items-center gap-2">
             {fields.some(({ note }) => note) && (
-              <Magpie.Button
-                size="sm"
-                variant="ghost"
+              <Button
+                size="xs"
+                variant="tertiary"
                 aria-expanded={showNotes}
                 onClick={() => setShowNotes(!showNotes)}
               >
                 {showNotes ? "隐藏说明" : "显示说明"}
-              </Magpie.Button>
+              </Button>
             )}
             <span aria-live="polite" className="text-secondary text-caption tabular-nums">
               {columns.length === source.columns.length

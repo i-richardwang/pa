@@ -10,17 +10,18 @@ import { Spinner } from "./magpie/components/ui/index";
 export const FOCUS_RING = "cromma-focus-ring";
 
 // PA 的分页、弹层触发器与关闭键通过 render 组合；它们沿用 Cromma 的键面和反馈。
-export const buttonVariants = cva(
+const buttonVariants = cva(
   "cromma-button [&_svg:not([class*='size-'])]:size-4 [&_svg]:pointer-events-none [&_svg]:shrink-0",
   {
     defaultVariants: { size: "default", variant: "secondary" },
     variants: {
       size: {
-        default: "cromma-button-md cromma-button-words pointer-coarse:min-h-10",
-        xs: "cromma-button-sm cromma-button-words pointer-coarse:min-h-8",
-        icon: "cromma-button-pill cromma-button-icon-only pointer-coarse:size-10",
-        "icon-sm": "cromma-button-md cromma-button-icon-only pointer-coarse:size-8",
-        "icon-xs": "cromma-button-sm cromma-button-icon-only pointer-coarse:size-7",
+        default: "cromma-button-md pointer-coarse:min-h-10",
+        lg: "cromma-button-lg",
+        xs: "cromma-button-sm pointer-coarse:min-h-8",
+        icon: "cromma-button-pill pointer-coarse:size-10",
+        "icon-sm": "cromma-button-md pointer-coarse:size-8",
+        "icon-xs": "cromma-button-sm pointer-coarse:size-7",
       },
       variant: {
         primary: "cromma-button-primary",
@@ -39,16 +40,14 @@ export const buttonVariants = cva(
 );
 export type ButtonProps = useRender.ComponentProps<"button"> & {
   size?: VariantProps<typeof buttonVariants>["size"];
+  icon?: React.ReactNode;
+  iconPosition?: "start" | "end";
   circular?: boolean;
   loading?: boolean;
-} & (
-    | { variant?: VariantProps<typeof buttonVariants>["variant"]; unavailable?: false }
-    | {
-        variant: "tertiary" | "tertiary-subtle";
-        /** 保持可聚焦、可悬停以显示原因提示，点击不触发。 */
-        unavailable?: boolean;
-      }
-  );
+  variant?: VariantProps<typeof buttonVariants>["variant"];
+  /** 暂不可操作时保留键盘焦点和提示。需要退出 Tab 顺序时用 disabled。 */
+  unavailable?: boolean;
+};
 
 // Composed triggers keep their own event and ref contracts, with Cromma's bare icon keys.
 const glyphSizes = {
@@ -61,6 +60,8 @@ export function Button({
   className,
   variant,
   size,
+  icon,
+  iconPosition = "start",
   circular,
   render,
   children,
@@ -71,16 +72,30 @@ export function Button({
   ...props
 }: ButtonProps): React.ReactElement {
   const labels = useLabels();
-  const isDisabled: boolean = Boolean(loading || disabledProp);
+  const isDisabled = Boolean(loading || unavailable || disabledProp);
   const typeValue: React.ButtonHTMLAttributes<HTMLButtonElement>["type"] = render
     ? undefined
     : "button";
 
-  const glyph =
-    (size === "icon" || size === "icon-sm" || size === "icon-xs") && variant?.startsWith("tertiary")
-      ? glyphSizes[size]
-      : null;
-  const content = glyph ? <span className={BUTTON_ICON}>{children}</span> : children;
+  const iconOnly = size === "icon" || size === "icon-sm" || size === "icon-xs";
+  const glyph = iconOnly && variant?.startsWith("tertiary") ? glyphSizes[size] : null;
+  const contentClass = iconOnly
+    ? "cromma-button-icon-only"
+    : !icon
+      ? "cromma-button-words"
+      : iconPosition === "start"
+        ? "cromma-button-icon-start"
+        : "cromma-button-icon-end";
+  const content = glyph ? (
+    <span className={BUTTON_ICON}>{icon ?? children}</span>
+  ) : icon ? (
+    <>
+      <span className={BUTTON_ICON}>{icon}</span>
+      {!iconOnly && <span className="cromma-button-label">{children}</span>}
+    </>
+  ) : (
+    children
+  );
   const defaultProps = {
     children: (
       <>
@@ -97,20 +112,22 @@ export function Button({
       </>
     ),
     className: cn(
-      glyph ? [GLYPH_BUTTON, glyph] : buttonVariants({ circular, size, variant }),
+      glyph ? [GLYPH_BUTTON, glyph] : [buttonVariants({ circular, size, variant }), contentClass],
       className,
     ),
-    "data-disabled": isDisabled || unavailable || undefined,
+    "data-disabled": isDisabled || undefined,
     "aria-busy": loading || undefined,
     "aria-description": loading ? labels.inProgress : undefined,
-    "aria-disabled": loading || unavailable || undefined,
+    "aria-disabled": loading || unavailable || (render && disabledProp) || undefined,
     "data-loading": loading ? "" : undefined,
     "data-slot": "button",
     disabled: disabledProp,
-    onClick:
-      loading || unavailable
-        ? (event: React.MouseEvent<HTMLButtonElement>) => event.preventDefault()
-        : onClick,
+    onClick: isDisabled
+      ? (event: React.MouseEvent<HTMLButtonElement>) => {
+          event.preventDefault();
+          event.stopPropagation();
+        }
+      : onClick,
     type: typeValue,
   };
 

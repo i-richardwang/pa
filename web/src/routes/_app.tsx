@@ -34,8 +34,8 @@ import {
   SHELL_PATHS,
   type ShellUser,
   toastManager,
+  buildPaletteSources,
 } from "#/ui/index";
-import { buildPaletteSources } from "#/ui/shell/palette_sources";
 
 export const Route = createFileRoute("/_app")({
   beforeLoad: async ({ context, location }) => {
@@ -87,9 +87,12 @@ function AppRoute(): ReactElement {
   const copilotNav = useRouterState({
     select: (state) => (state.resolvedLocation ?? state.location).state.copilotNav,
   });
+  const restoreDock = useRouterState({
+    select: (state) => (state.resolvedLocation ?? state.location).state.restoreDock,
+  });
   const navState = useMemo<WorkspaceNavState>(
-    () => ({ chatOrigin, copilotNav }),
-    [chatOrigin, copilotNav],
+    () => ({ chatOrigin, copilotNav, restoreDock }),
+    [chatOrigin, copilotNav, restoreDock],
   );
   const onChatChange = useCallback(
     (id: string | undefined, replace: boolean, fromId?: string) => {
@@ -249,6 +252,9 @@ function AppLayout({
     artifactsQuery.isPending,
   ]);
 
+  const currentHref = useRouterState({
+    select: (state) => (state.resolvedLocation ?? state.location).href,
+  });
   const { enabled, isRunning, toggleCopilot, focusComposer } = copilot;
   const {
     workspaceRef,
@@ -261,7 +267,7 @@ function AppLayout({
     dock,
     mounted,
     hasOrigin,
-  } = useWorkspaceLayout(copilot, isChat, navigate, navState);
+  } = useWorkspaceLayout(copilot, isChat, navigate, navState, currentHref);
   const chat = chatHref(copilot.sessionId);
   const goTo = useCallback(
     (path: string) => navigate(path === "/chat" ? chat : path),

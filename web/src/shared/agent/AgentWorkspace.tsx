@@ -17,7 +17,7 @@ import {
   useRef,
 } from "react";
 import { usePageTitle } from "#/lib/page_title";
-import { isComposingKey, Magpie, RowMenu, MenuItem } from "#/ui/index";
+import { isComposingKey, RowMenu, MenuItem, IconButton, ResizeEdge, widthWithin } from "#/ui/index";
 import { AgentComposer } from "./AgentComposer";
 import type { BriefHost } from "./brief_host";
 import { BriefThread } from "./BriefThread";
@@ -97,7 +97,7 @@ export function AgentWorkspace({
   const title = useSessionTitle();
   const [dialog, setDialog] = useState<{ kind: "brief" | "delete"; id: string }>();
   if (dialog && dialog.id !== sessionId) setDialog(undefined);
-  const close = () => setDialog(undefined);
+  const close = () => setDialog((current) => (current === dialog ? undefined : current));
   const panel = useRef<HTMLElement>(null);
   const full = presentation === "full";
   usePageTitle(full && sessionId ? title : undefined);
@@ -160,7 +160,7 @@ export function AgentWorkspace({
       className={`@container/page flex min-h-0 min-w-0 flex-col bg-page outline-none ${full ? "flex-1 overflow-hidden rounded-3xl" : overlay ? "fixed inset-0 z-30 shadow-popover-glow sm:inset-1.5 sm:left-auto sm:w-105 sm:rounded-3xl" : "relative shrink-0 rounded-3xl"}`}
       style={
         !full && !overlay
-          ? ({ "--assistant-width": `${Magpie.widthWithin(bounds, made)}px` } as CSSProperties)
+          ? ({ "--assistant-width": `${widthWithin(bounds, made)}px` } as CSSProperties)
           : undefined
       }
       onKeyDown={(event) => {
@@ -179,7 +179,7 @@ export function AgentWorkspace({
       tabIndex={-1}
     >
       {docked && !overlay && (
-        <Magpie.ResizeEdge
+        <ResizeEdge
           className="-left-1.5 w-1.5"
           controls={id}
           label="调整 AI 助手宽度"
@@ -194,7 +194,7 @@ export function AgentWorkspace({
         <div className="min-w-0 flex-1">
           <SessionSwitcher onOpen={selectSession} />
         </div>
-        <Magpie.IconButton
+        <IconButton
           label="新建对话"
           onClick={() => {
             selectSession(undefined);
@@ -210,7 +210,7 @@ export function AgentWorkspace({
                 icon={<LayoutDashboardIcon />}
                 onClick={() => setDialog({ kind: "brief", id: sessionId })}
               >
-                存为看板
+                整理为看板或报告
               </MenuItem>
             )}
             <MenuItem
@@ -223,7 +223,7 @@ export function AgentWorkspace({
           </RowMenu>
         ) : null}
         {full ? (
-          <Magpie.IconButton
+          <IconButton
             label={hasOrigin ? "切回右侧边栏" : "在看板旁打开"}
             onClick={onDock}
             icon={<Minimize2Icon />}
@@ -231,13 +231,13 @@ export function AgentWorkspace({
           />
         ) : (
           <>
-            <Magpie.IconButton
+            <IconButton
               label="展开全屏"
               onClick={onExpand}
               icon={<Maximize2Icon />}
               side="bottom"
             />
-            <Magpie.IconButton
+            <IconButton
               label="收起 AI 助手"
               onClick={closeCopilot}
               icon={<XIcon />}
@@ -261,11 +261,13 @@ export function AgentWorkspace({
         sessionId={dialog?.kind === "delete" && dialog.id === sessionId ? dialog.id : undefined}
         onClose={close}
       />
-      {dialog?.id === sessionId && dialog?.kind === "brief" && (
+      {sessionId && (
         <CrystallizeBriefDialog
-          onClosed={close}
+          open={dialog?.id === sessionId && dialog.kind === "brief"}
+          key={sessionId}
+          onClose={close}
           onOpenBoard={(id) => onNavigate(`/boards/${encodeURIComponent(id)}`)}
-          sessionId={dialog.id}
+          sessionId={sessionId}
           title={title}
           turns={turns}
         />

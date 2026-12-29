@@ -9,12 +9,13 @@ import { LoadFailure } from "#/shared/LoadFailure";
 import {
   Button,
   Checkbox,
-  Magpie,
   SearchInput,
   ScrollArea,
   Sheet,
   SheetHeader,
   SheetTitle,
+  RowList,
+  Spinner,
 } from "#/ui/index";
 import type { ExploreTarget } from "./explore_model";
 
@@ -43,7 +44,7 @@ interface CatalogProps {
 function EntryList({ children }: { children: ReactNode }): ReactElement {
   return (
     <div className="rounded-xl" data-frame="rows">
-      <Magpie.RowList>{children}</Magpie.RowList>
+      <RowList>{children}</RowList>
     </div>
   );
 }
@@ -61,7 +62,7 @@ function Entries({
   if (pending)
     return (
       <div className="flex justify-center py-10">
-        <Magpie.Spinner aria-label="正在读取目录" size="lg" />
+        <Spinner aria-label="正在读取目录" size="lg" />
       </div>
     );
   if (empty === "") return null;

@@ -1,7 +1,7 @@
 import type { CrystalBoxPayload } from "@pa/kernel/protocol";
 import { type CardVisit, cardVisit } from "@pa/result-view";
 import type { ResolvedPins } from "@pa/server/console-protocol";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { createRequestCoordinator } from "#/lib/request_coordinator";
 import { skipToken, useQuery, useQueryClient } from "@tanstack/react-query";
 import { queryKeys, useOpenCardMutation } from "#/queries";
@@ -18,12 +18,11 @@ import {
 } from "./explore_model";
 
 /** One card visit Explore has shown. Visits edited from one another share a `lineage`. */
-type Entry = {
+export type ExploreEntry = {
   visit: CardVisit;
   pins: ResolvedPins | null;
   lineage: number;
-  /** Unique monotonic visit instance id distinguishing even A→B→A or same-run revisits. */
-  visitId: number;
+  original?: { run: string; artifact: string };
   /** Authoritative address key that loaded this entry. */
   addressKey: string;
 };
@@ -46,17 +45,16 @@ export function useExploreCards({
   const [launches] = useState(createRequestCoordinator);
   const target = exploreTarget(search);
   const addressKey = target ? targetKey(target) : null;
-  const [current, setCurrent] = useState<Entry>();
+  const [current, setCurrent] = useState<ExploreEntry>();
   const lineages = useRef(0);
-  const visits = useRef(0);
   const shown = useRef<string | null>(null);
 
   function address(next: ExploreTarget): void {
     shown.current = targetKey(next);
     onSearchChange(targetSearch(next));
   }
-  function show(entry: Omit<Entry, "visitId">): void {
-    setCurrent({ ...entry, visitId: ++visits.current });
+  function show(entry: ExploreEntry): void {
+    setCurrent(entry);
     client.setQueryData<RecentRun[]>(queryKeys.recentRuns, (items) =>
       rememberRun(items ?? [], entry.visit.payload),
     );
@@ -67,7 +65,10 @@ export function useExploreCards({
     open.reset();
   }
   /** Shows a card visit as the newest entry and points the address at its run. */
-  function record(entry: Pick<Entry, "visit" | "pins">, lineage = ++lineages.current): void {
+  function record(
+    entry: Pick<ExploreEntry, "visit" | "pins" | "original">,
+    lineage = ++lineages.current,
+  ): void {
     abandonLaunch();
     const nextTarget: ExploreTarget = { kind: "run", id: entry.visit.payload.run_id };
     show({ ...entry, lineage, addressKey: targetKey(nextTarget) });
@@ -85,6 +86,8 @@ export function useExploreCards({
           show({
             visit: cardVisit(payload),
             pins,
+            original:
+              next.kind === "artifact" ? { run: payload.run_id, artifact: next.id } : undefined,
             lineage: ++lineages.current,
             addressKey: requestedKey,
           });
@@ -96,19 +99,17 @@ export function useExploreCards({
     address(next);
     launch(next);
   }
-  const followAddress = useRef<() => void>(() => {});
-  followAddress.current = () => {
-    if (addressKey === shown.current) return;
-    shown.current = addressKey;
+  // Edits supply the visit before the router commits its address.
+  const followAddress = useEffectEvent((key: string | null) => {
+    if (key === shown.current) return;
+    shown.current = key;
     if (target) launch(target);
     else {
       abandonLaunch();
       setCurrent(undefined);
     }
-  };
-  // An in-place edit already supplied the visit for the address it wrote.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: 地址变化才发起查询
-  useEffect(() => followAddress.current(), [addressKey]);
+  });
+  useEffect(() => followAddress(addressKey), [addressKey]);
   useEffect(
     () => () => {
       launches.invalidate();
@@ -140,7 +141,8 @@ export function useExploreCards({
     openSavedMetric: (payload: CrystalBoxPayload) =>
       record({ visit: cardVisit(payload), pins: null }),
     /** Shows the card visit an edit of the one on screen produced. */
-    amend: (visit: CardVisit) => current && record({ visit, pins: current.pins }, current.lineage),
+    amend: (visit: CardVisit) =>
+      current && record({ visit, pins: current.pins, original: current.original }, current.lineage),
     openRun: (id: string) => start({ kind: "run", id }),
     leave: (next: ExploreSearch = {}) => {
       onSearchChange(next);

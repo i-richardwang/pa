@@ -12,6 +12,8 @@ export const AGENT_PANEL_BOUNDS = PANEL.bounds;
 
 export type WorkspaceNavState = {
   chatOrigin?: string;
+  exploreOrigin?: { label: "对话" | "看板" | "上页"; href: string };
+  restoreDock?: boolean;
   copilotNav?: { kind: "expand" | "dock" | "object"; token: number; slotKey?: string };
 };
 
@@ -33,6 +35,7 @@ export function useWorkspaceLayout(
   isChat: boolean,
   navigate: (href: string, state?: WorkspaceNavState) => void,
   navState?: WorkspaceNavState,
+  currentHref?: string,
 ) {
   const { enabled, open, isRunning, focusComposer, showSidebar, slotKey } = copilot;
   const [workspace, workspaceRef] = useState<HTMLDivElement | null>(null);
@@ -77,6 +80,9 @@ export function useWorkspaceLayout(
   useLayoutEffect(() => {
     onCommit(isChat, nav);
   }, [isChat, nav]);
+  useLayoutEffect(() => {
+    if (navState?.restoreDock && enabled && !isChat) showSidebar(true);
+  }, [navState?.restoreDock, enabled, isChat, showSidebar]);
   const presentation = !enabled ? "hidden" : isChat ? "full" : open ? "docked" : "hidden";
   const [mounted, setMounted] = useState(false);
   const [finished, setFinished] = useState(false);
@@ -94,11 +100,21 @@ export function useWorkspaceLayout(
     return { kind, token, ...extra };
   }, []);
 
+  const sessionId = copilot.sessionId;
   const openObject = useCallback(
     (path: string) => {
-      navigate(path, { copilotNav: mint("object") });
+      const from: WorkspaceNavState["exploreOrigin"] =
+        isChat && sessionId
+          ? { label: "对话", href: `/chat/${encodeURIComponent(sessionId)}` }
+          : currentHref && currentHref !== path
+            ? { label: "上页", href: currentHref }
+            : undefined;
+      navigate(path, {
+        copilotNav: mint("object"),
+        ...(path.startsWith("/explore?") && { exploreOrigin: from }),
+      });
     },
-    [navigate, mint],
+    [navigate, mint, sessionId, isChat, currentHref],
   );
   function expand(from: string, chat: string) {
     navigate(chat, { chatOrigin: from, copilotNav: mint("expand", { slotKey }) });

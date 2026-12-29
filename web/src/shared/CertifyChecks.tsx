@@ -11,8 +11,9 @@ import {
   MenuItem,
   MenuPopup,
   MenuTrigger,
-  Magpie,
   SheetSection,
+  Field,
+  Select,
 } from "#/ui/index";
 import {
   attestedText,
@@ -164,8 +165,8 @@ function Check({
         </Button>
       </div>
       <div className="grid gap-2.5 sm:grid-cols-2">
-        <Magpie.Field label="数值">
-          <Magpie.Select
+        <Field label="数值">
+          <Select
             options={options}
             onValueChange={(column) =>
               column &&
@@ -174,8 +175,8 @@ function Check({
             }
             value={draft.column}
           />
-        </Magpie.Field>
-        <Magpie.Field label="时点">
+        </Field>
+        <Field label="时点">
           <Input
             autoComplete="off"
             id={`${fieldId}-clock`}
@@ -183,19 +184,16 @@ function Check({
             placeholder="如 2026-11"
             value={draft.clock}
           />
-        </Magpie.Field>
-        <Magpie.Field label="核对对象">
-          <Magpie.Select
+        </Field>
+        <Field label="核对对象">
+          <Select
             options={whom}
             onValueChange={pick}
             value={draft.row.length === 0 ? OVERALL : picked < 0 ? CUSTOM : String(picked)}
           />
-        </Magpie.Field>
+        </Field>
         <div className="flex min-w-0 gap-1">
-          <Magpie.Field
-            label={unit === "percent" ? "已核实的值（%）" : "已核实的值"}
-            className="min-w-0"
-          >
+          <Field label={unit === "percent" ? "已核实的值（%）" : "已核实的值"} className="min-w-0">
             <Input
               aria-describedby={reading ? `${fieldId}-reading` : undefined}
               aria-invalid={refused ? true : undefined}
@@ -205,15 +203,15 @@ function Check({
               placeholder={unit === "percent" ? "如 3.2 或 3.2%" : "如 2246"}
               value={draft.value}
             />
-          </Magpie.Field>
+          </Field>
           {typeof unit === "object" && (
-            <Magpie.Field label="来源单位" className="w-auto max-w-1/2 shrink-0">
-              <Magpie.Select<NonNullable<CheckDraft["scale"]>>
+            <Field label="来源单位" className="w-auto max-w-1/2 shrink-0">
+              <Select<NonNullable<CheckDraft["scale"]>>
                 options={scales}
                 onValueChange={(scale) => scale !== null && patch({ scale, rounded: false })}
                 value={unit.scale ?? ""}
               />
-            </Magpie.Field>
+            </Field>
           )}
         </div>
         {reading && (
@@ -233,7 +231,7 @@ function Check({
           </div>
         )}
         {params.map((def) => (
-          <Magpie.Field label={def.title} key={def.name}>
+          <Field label={def.title} key={def.name}>
             <Input
               autoComplete="off"
               id={`${fieldId}-param-${def.name}`}
@@ -243,14 +241,14 @@ function Check({
               placeholder={paramPlaceholder(def)}
               value={draft.params[def.name] ?? ""}
             />
-          </Magpie.Field>
+          </Field>
         ))}
       </div>
       {draft.row.length > 0 && picked < 0 ? (
         <div className="grid gap-2.5 sm:grid-cols-2">
           {draft.row.map(({ column, value }) => (
             <div className="flex items-center gap-1" key={column}>
-              <Magpie.Field label={titleOf(column)}>
+              <Field label={titleOf(column)}>
                 <Input
                   autoComplete="off"
                   id={`${fieldId}-row-${column}`}
@@ -265,7 +263,7 @@ function Check({
                   placeholder="分组的取值"
                   value={groupText(value)}
                 />
-              </Magpie.Field>
+              </Field>
               {!fixedSet.has(column) ? (
                 <Button
                   aria-label={`不按${titleOf(column)}分组`}

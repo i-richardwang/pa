@@ -2,7 +2,7 @@ import type { PrincipalView } from "@pa/server/console-protocol";
 import type { ReactElement } from "react";
 import { FieldGrants } from "#/shared/FieldGrants";
 import { ROLE_LABELS, summarizeUserOrgScope } from "#/shared/labels";
-import { Hint, Magpie, MetaList } from "#/ui/index";
+import { Hint, MetaList, Avatar, Dialog, DialogBody } from "#/ui/index";
 
 type AccountDialogProps = {
   open: boolean;
@@ -28,10 +28,10 @@ export function AccountDialog({ open, onOpenChange, principal }: AccountDialogPr
         0);
 
   return (
-    <Magpie.Dialog title="账户" size="lg" open={open} onOpenChange={onOpenChange}>
-      <Magpie.DialogBody>
+    <Dialog title="账户" size="lg" open={open} onOpenChange={onOpenChange}>
+      <DialogBody>
         <div className="flex items-center gap-3">
-          <Magpie.Avatar
+          <Avatar
             name={principal.name.trim() || principal.email}
             className="[--cromma-avatar-size:40px]"
           />
@@ -80,7 +80,7 @@ export function AccountDialog({ open, onOpenChange, principal }: AccountDialogPr
               )}
             </div>
           )}
-      </Magpie.DialogBody>
-    </Magpie.Dialog>
+      </DialogBody>
+    </Dialog>
   );
 }

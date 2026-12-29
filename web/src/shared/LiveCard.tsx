@@ -1,7 +1,7 @@
 import { hasDrilldown, recordBlockReason } from "@pa/kernel/protocol";
 import {
   type CardHost,
-  CardSearchInput,
+  CardToolbarKit,
   type CardVisit,
   type CrystalDrillCell,
   cardVisit,
@@ -21,14 +21,26 @@ import {
   personalMetricsQueryOptions,
   useRerunCardMutation,
 } from "#/queries";
-import { Button, Magpie } from "#/ui/index";
+import { Button, Receipt, Segmented, QueryToolbar, QueryToolbarButton } from "#/ui/index";
 import { definitionHost } from "#/shared/definition_host";
 import { useCardExportCsv } from "./use_card_export_csv";
+import { QueryDrawer, QuerySheet } from "./QueryDrawer";
 import { type DrillTarget, RecordsSheet } from "./RecordsSheet";
+
+const cardToolbar = {
+  Toolbar: QueryToolbar,
+  ToolbarButton: QueryToolbarButton,
+  Sheet: Receipt,
+  QueryDrawer,
+  EditorSheet: QuerySheet,
+  Segmented,
+};
 
 const NOTICE_MS = 4000;
 
 export function LiveCard({
+  displaySlot,
+  zoomSlot,
   visit,
   linkedCell,
   onVisitChange,
@@ -38,6 +50,8 @@ export function LiveCard({
   onSaveMetric,
   onCertify,
 }: {
+  displaySlot?: HTMLElement | null;
+  zoomSlot?: HTMLElement | null;
   visit: CardVisit;
   linkedCell?: CrystalDrillCell & { dismiss: () => void };
   /** Shows the card visit an edit produced. */
@@ -175,9 +189,9 @@ export function LiveCard({
           </Button>
         </div>
       )}
-      <CardSearchInput value={Magpie.SearchInput}>
+      <CardToolbarKit value={{ ...cardToolbar, displaySlot, zoomSlot }}>
         <CrystalBoxCard drillPath={drillPath} host={host} payload={payload} visitKey={visit} />
-      </CardSearchInput>
+      </CardToolbarKit>
       <RecordsSheet
         onClose={() => {
           setDrill(null);

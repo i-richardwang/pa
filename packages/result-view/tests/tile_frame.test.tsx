@@ -99,19 +99,24 @@ test("菜单打开时键盘落在当前项上，Esc 关闭并把焦点交还按�
   expect(document.activeElement).toBe(trigger);
 });
 
-test("「添加」只列还没设置的条件；选定一项后在同一浮层里设置", async () => {
+test("调整查询集中显示当前设置与可增补条件，在同一个浮层里编辑", async () => {
   const { host } = recorder({ dimensions });
   const { container } = render(<CrystalBoxCard payload={regroupable} host={host} />);
   await click(labelled(container, "调整查询"));
-  const offered = popup("添加条件");
-  expect(Array.from(offered.querySelectorAll("button"), (b) => b.textContent)).toEqual([
-    "对比",
-    "筛选",
-    "排名与前 N 项",
-  ]);
-  await click(offered.querySelector("button")!);
-  popup("选择对比方式");
+  const offered = popup("调整查询");
+  expect(
+    Array.from(offered.querySelectorAll("button"), (b) => b.getAttribute("aria-label")),
+  ).toEqual(["观察时点", "分组", "对比", "筛选", "排名与前 N 项"]);
+  await click(button(offered, "对比"));
+  const editor = popup("选择对比方式");
   expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1);
+  const back = labelled(editor, "返回调整查询");
+  expect(document.activeElement).toBe(back);
+  await click(button(editor, "指定对照时间"));
+  await click(button(editor, "返回"));
+  expect(document.activeElement).toBe(button(editor, "指定对照时间"));
+  await click(labelled(editor, "返回调整查询"));
+  expect(document.activeElement).toBe(button(popup("调整查询"), "对比"));
 });
 
 test("表格放不下时横向滚动、首列固定，单元格不逐字换行", async () => {
@@ -263,15 +268,16 @@ test("触屏上的瓦片把切换收进一个按钮：图型单选、差值与�
   tools.remove();
 });
 
-test("分析卡把显示方式放在标题旁，切换表格后仍在原位", async () => {
+test("分析卡把呈现操作独立成组，切换表格后仍在原位，查询和卡片操作互不混排", async () => {
   const { host } = recorder({ dimensions });
   const { container } = render(<CrystalBoxCard payload={regroupable} host={host} />);
-  const placed = () => labelled(container, "显示方式").closest("header");
-  expect(placed()).not.toBeNull();
+  const display = labelled(container, "显示方式");
+  expect(display.closest("header")).not.toBeNull();
+  expect(labelled(container, "调整查询").closest('[aria-label="卡片操作"]')).not.toBeNull();
   await presentation(container, "表格");
   expect(stage(container)).toBe("table");
-  expect(placed()).not.toBeNull();
-  expect(labelled(container, "选择指标绘图").closest("header")).toBe(placed());
+  expect(labelled(container, "显示方式")).toBe(display);
+  expect(button(await openMenu(container, "显示方式"), "选择指标绘图")).toBeDefined();
 });
 
 test("被隐藏的大号读数写明「已隐藏」，不画成一条横线", async () => {

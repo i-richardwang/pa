@@ -4,18 +4,24 @@ import {
   type BoardView,
   type BoardVisibility,
 } from "@pa/server/console-protocol";
-import { type FormEvent, type ReactElement, useEffect, useState } from "react";
+import { type FormEvent, type ReactElement, useLayoutEffect, useState } from "react";
 import { errorText } from "#/lib/errors";
 import { useCreateBoardMutation, useUpdateBoardMutation } from "#/queries";
 import { BoardLayoutChoice, VISIBILITY_OPTIONS } from "#/shared/choice_options";
 import {
   ChoiceLine,
-  Magpie,
   DialogClose,
   focusDialogInput,
   Input,
   Textarea,
   toastManager,
+  Alert,
+  Button,
+  Dialog,
+  DialogBody,
+  DialogFooter,
+  DialogForm,
+  Field,
 } from "#/ui/index";
 
 type BoardDraft = {
@@ -69,11 +75,11 @@ function BoardForm({
   }
 
   return (
-    <Magpie.DialogForm onSubmit={handleSubmit}>
-      <Magpie.DialogBody>
+    <DialogForm onSubmit={handleSubmit}>
+      <DialogBody>
         <div className="grid gap-4 text-xs">
-          {error ? <Magpie.Alert tone="danger" title={error} role="alert" /> : null}
-          <Magpie.Field
+          {error ? <Alert tone="danger" title={error} role="alert" /> : null}
+          <Field
             validationMode="onSubmit"
             validate={(value) => (String(value).trim() ? null : "请填写名称")}
             label="名称"
@@ -85,8 +91,8 @@ function BoardForm({
               readOnly={pending}
               value={draft.title}
             />
-          </Magpie.Field>
-          <Magpie.Field label="说明（可选）">
+          </Field>
+          <Field label="说明（可选）">
             <Textarea
               className="[&_textarea]:min-h-10"
               maxLength={2000}
@@ -94,7 +100,7 @@ function BoardForm({
               readOnly={pending}
               value={draft.description}
             />
-          </Magpie.Field>
+          </Field>
           <div className="grid gap-4" inert={pending}>
             {choosesLayout ? (
               <BoardLayoutChoice
@@ -116,7 +122,7 @@ function BoardForm({
               value={draft.visibility}
             />
             {shared && privateTexts > 0 ? (
-              <Magpie.Alert
+              <Alert
                 tone="warning"
                 role="alert"
                 title={
@@ -129,16 +135,16 @@ function BoardForm({
             ) : null}
           </div>
         </div>
-      </Magpie.DialogBody>
-      <Magpie.DialogFooter>
-        <DialogClose disabled={pending} render={<Magpie.Button variant="ghost" />}>
+      </DialogBody>
+      <DialogFooter>
+        <DialogClose disabled={pending} render={<Button variant="tertiary" />}>
           取消
         </DialogClose>
-        <Magpie.Button loading={pending} type="submit" variant="primary">
+        <Button loading={pending} type="submit" variant="primary">
           {submitLabel}
-        </Magpie.Button>
-      </Magpie.DialogFooter>
-    </Magpie.DialogForm>
+        </Button>
+      </DialogFooter>
+    </DialogForm>
   );
 }
 
@@ -153,17 +159,12 @@ export function CreateBoardDialog({
 }): ReactElement {
   const create = useCreateBoardMutation();
   const { reset } = create;
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (open) reset();
   }, [open, reset]);
 
   return (
-    <Magpie.Dialog
-      busy={create.isPending}
-      title="新建看板或报告"
-      open={open}
-      onOpenChange={onOpenChange}
-    >
+    <Dialog busy={create.isPending} title="新建看板或报告" open={open} onOpenChange={onOpenChange}>
       <BoardForm
         choosesLayout
         error={errorText(create.error)}
@@ -177,7 +178,7 @@ export function CreateBoardDialog({
         pending={create.isPending}
         submitLabel="创建"
       />
-    </Magpie.Dialog>
+    </Dialog>
   );
 }
 
@@ -192,12 +193,12 @@ export function BoardSettingsDialog({
 }): ReactElement {
   const update = useUpdateBoardMutation();
   const { reset } = update;
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (open) reset();
   }, [open, reset]);
 
   return (
-    <Magpie.Dialog busy={update.isPending} title="看板设置" open={open} onOpenChange={onOpenChange}>
+    <Dialog busy={update.isPending} title="看板设置" open={open} onOpenChange={onOpenChange}>
       <BoardForm
         choosesLayout={false}
         error={errorText(update.error)}
@@ -233,6 +234,6 @@ export function BoardSettingsDialog({
         pending={update.isPending}
         submitLabel="保存"
       />
-    </Magpie.Dialog>
+    </Dialog>
   );
 }

@@ -7,7 +7,14 @@ import {
   type AdminCatalogColumn,
 } from "@pa/server/console-protocol";
 import { ChevronDownIcon } from "lucide-react";
-import { type FormEvent, type ReactElement, useId, useMemo, useState } from "react";
+import {
+  type FormEvent,
+  type ReactElement,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useState,
+} from "react";
 import { errorText } from "#/lib/errors";
 import { useCreateAccessPackMutation, useUpdateAccessPackMutation } from "#/queries";
 import { matches } from "#/shared/catalog";
@@ -22,12 +29,17 @@ import {
   Hint,
   Input,
   ListToolGroup,
-  Magpie,
-  useOverlaySession,
+  useOverlayTarget,
   SearchInput,
   SheetSection,
   Textarea,
   toastManager,
+  Alert,
+  Field,
+  Sheet,
+  SheetBody,
+  SheetFooter,
+  Spinner,
 } from "#/ui/index";
 import {
   type AccessPackCatalogState,
@@ -52,22 +64,56 @@ type AccessPackEditorSheetProps = {
   onOpenChange: (open: boolean) => void;
 };
 
-export function AccessPackEditorSheet(props: AccessPackEditorSheetProps): ReactElement | null {
-  if (!props.open) return null;
-  const sessionKey = props.pack ? `${props.pack.id}@${props.pack.revision}` : "new";
-  return <AccessPackEditorSession key={sessionKey} {...props} />;
-}
-
-function AccessPackEditorSession({
-  pack,
-  catalogState,
+export function AccessPackEditorSheet({
+  open,
   onOpenChange,
+  catalogState,
+  pack,
 }: AccessPackEditorSheetProps): ReactElement {
-  const session = useOverlaySession(() => onOpenChange(false));
-  const fieldPrefix = useId();
-  const editing = pack ?? null;
+  const { shown: editing, onClosed } = useOverlayTarget(pack, open);
   const createMutation = useCreateAccessPackMutation();
   const updateMutation = useUpdateAccessPackMutation();
+  return (
+    <Sheet
+      open={open}
+      onOpenChange={onOpenChange}
+      onClosed={onClosed}
+      busy={createMutation.isPending || updateMutation.isPending}
+      title={editing ? `编辑「${editing.name}」` : "新建数据权限包"}
+      description={editing?.user_count ? `保存后立即影响 ${editing.user_count} 名成员` : undefined}
+    >
+      <AccessPackForm
+        key={editing ? `${editing.id}@${editing.revision}` : "new"}
+        editing={editing}
+        catalogState={catalogState}
+        createMutation={createMutation}
+        updateMutation={updateMutation}
+        close={() => onOpenChange(false)}
+      />
+    </Sheet>
+  );
+}
+
+function AccessPackForm({
+  editing,
+  catalogState,
+  createMutation,
+  updateMutation,
+  close,
+}: {
+  editing: AccessPack | null;
+  catalogState: AccessPackCatalogState;
+  createMutation: ReturnType<typeof useCreateAccessPackMutation>;
+  updateMutation: ReturnType<typeof useUpdateAccessPackMutation>;
+  close: () => void;
+}): ReactElement {
+  const fieldPrefix = useId();
+  const { reset: resetCreate } = createMutation;
+  const { reset: resetUpdate } = updateMutation;
+  useLayoutEffect(() => {
+    resetCreate();
+    resetUpdate();
+  }, [resetCreate, resetUpdate]);
 
   const [form, setForm] = useState(() => createAccessPackForm(editing));
   const [expansion, setExpansion] = useState<ReadonlyMap<string, boolean>>(new Map());
@@ -134,7 +180,7 @@ function AccessPackEditorSession({
         type: "success",
         title: editing ? `已更新数据权限包「${saved.name}」` : `已创建数据权限包「${saved.name}」`,
       });
-      session.onOpenChange(false);
+      close();
     } catch {
       // The form displays the server refusal message.
     }
@@ -152,18 +198,13 @@ function AccessPackEditorSession({
   const summary = readySources ? summarizeGrants(grants, configurable) : null;
 
   return (
-    <Magpie.Sheet
-      {...session}
-      busy={pending}
-      title={editing ? `编辑「${editing.name}」` : "新建数据权限包"}
-      description={editing?.user_count ? `保存后立即影响 ${editing.user_count} 名成员` : undefined}
-    >
-      <Magpie.SheetBody>
+    <>
+      <SheetBody>
         <Form id={fieldPrefix} onSubmit={(event) => void handleSubmit(event)}>
           <div inert={pending}>
             <SheetSection>
               <div className="flex flex-col gap-3">
-                <Magpie.Field
+                <Field
                   label="名称"
                   validate={(value) => (String(value).trim() ? null : "请填写权限包名称")}
                 >
@@ -176,8 +217,8 @@ function AccessPackEditorSession({
                     placeholder="例如：基础人事与敬业度"
                     value={form.name}
                   />
-                </Magpie.Field>
-                <Magpie.Field label="说明（可选）">
+                </Field>
+                <Field label="说明（可选）">
                   <Textarea
                     maxLength={1000}
                     onChange={(event) => {
@@ -187,14 +228,14 @@ function AccessPackEditorSession({
                     rows={2}
                     value={form.description}
                   />
-                </Magpie.Field>
+                </Field>
               </div>
             </SheetSection>
 
             <SheetSection title="数据表与字段">
               {catalogState.status === "loading" ? (
                 <div className="flex flex-col items-center gap-2 py-6">
-                  <Magpie.Spinner aria-label="正在读取数据表" />
+                  <Spinner aria-label="正在读取数据表" />
                   <Hint>
                     {editing
                       ? "正在加载数据表目录，加载完成前仍可仅保存名称或说明。"
@@ -213,7 +254,7 @@ function AccessPackEditorSession({
               ) : (
                 <>
                   {stale.hasStaleRules ? (
-                    <Magpie.Alert
+                    <Alert
                       tone="warning"
                       title={
                         sourcesDirty
@@ -241,7 +282,7 @@ function AccessPackEditorSession({
                       >
                         移除已失效规则
                       </Button>
-                    </Magpie.Alert>
+                    </Alert>
                   ) : null}
 
                   {configurable.length === 0 ? (
@@ -283,9 +324,9 @@ function AccessPackEditorSession({
             </SheetSection>
           </div>
         </Form>
-      </Magpie.SheetBody>
+      </SheetBody>
       <FormError>{displayError}</FormError>
-      <Magpie.SheetFooter>
+      <SheetFooter>
         {summary ? (
           <span aria-live="polite" className="mr-auto text-xs text-secondary tabular-nums">
             {summary.sourceCount
@@ -293,25 +334,20 @@ function AccessPackEditorSession({
               : "未授权任何表"}
           </span>
         ) : null}
-        <Magpie.Button
-          disabled={pending}
-          onClick={() => session.onOpenChange(false)}
-          type="button"
-          variant="ghost"
-        >
+        <Button unavailable={pending} onClick={close} type="button" variant="tertiary">
           取消
-        </Magpie.Button>
-        <Magpie.Button
+        </Button>
+        <Button
           form={fieldPrefix}
-          disabled={submitDisabled}
+          unavailable={submitDisabled}
           loading={pending}
           type="submit"
           variant="primary"
         >
           {editing ? "保存权限包" : "创建权限包"}
-        </Magpie.Button>
-      </Magpie.SheetFooter>
-    </Magpie.Sheet>
+        </Button>
+      </SheetFooter>
+    </>
   );
 }
 
@@ -429,7 +465,7 @@ function SourceRuleRow({
             <div className="flex flex-wrap items-center justify-between gap-1 border-t border-hairline pt-3">
               <span className="font-medium text-secondary text-xs">业务字段</span>
               {!query.trim() && (
-                <ListToolGroup label="批量设置业务字段">
+                <ListToolGroup variant="framed" label="批量设置业务字段">
                   <Button
                     disabled={businessCols.every((col) => levelOf(col) === "analysis")}
                     onClick={() => grant(businessCols, "analysis")}

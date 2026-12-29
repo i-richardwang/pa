@@ -81,17 +81,14 @@ export function SourcesTab({
           </TableBody>
         </ListTable>
       </ListTab>
-      {page ? (
-        <AssetSheet
-          key={page.id}
-          close={() => {
-            setPage(undefined);
-            frame.linked?.close();
-          }}
-          navigation={navigation}
-          root={page}
-        />
-      ) : null}
+      <AssetSheet
+        close={() => {
+          setPage(undefined);
+          frame.linked?.close();
+        }}
+        navigation={navigation}
+        root={page}
+      />
     </>
   );
 }

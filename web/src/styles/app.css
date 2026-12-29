@@ -10,7 +10,10 @@
 @import "../ui/primitives/overlay.css" layer(components);
 @import "../ui/primitives/radio.css";
 @import "../ui/kit/search_input.css";
+@import "../ui/kit/query_drawer.css";
 @import "../ui/kit/list_controls.css";
+@import "../ui/kit/workspace.css";
+@import "../ui/kit/query_toolbar.css";
 @import "../ui/shell/split_layout.css";
 
 

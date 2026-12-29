@@ -68,13 +68,22 @@ export function ShortcutsDialog({
       <Magpie.DialogBody>
         <ul className="flex flex-col text-xs">
           {availableShortcuts(copilot).map((shortcut) => (
-            <li className="flex h-8 items-center justify-between gap-4" key={shortcut.id}>
+            <li
+              className={cn(
+                "flex h-8 items-center justify-between gap-4",
+                shortcut.id === "toggle_sidebar" && "max-md:hidden",
+              )}
+              key={shortcut.id}
+            >
               <span className="text-primary">{shortcut.description}</span>
-              <Magpie.Kbd
-                keys={
-                  shortcut.primaryModifier ? ["mod", shortcut.key.toUpperCase()] : [shortcut.key]
-                }
-              />
+              <div className="flex items-center gap-2">
+                {shortcut.id === "toggle_sidebar" && <Magpie.Kbd keys={["mod", "["]} />}
+                <Magpie.Kbd
+                  keys={
+                    shortcut.primaryModifier ? ["mod", shortcut.key.toUpperCase()] : [shortcut.key]
+                  }
+                />
+              </div>
             </li>
           ))}
         </ul>

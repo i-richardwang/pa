@@ -2,7 +2,6 @@ import type { AuditFriction } from "@pa/server/console-protocol";
 import type { ReactElement } from "react";
 import {
   EmptyPanel,
-  Magpie,
   Section,
   ListTable,
   TableBody,
@@ -54,9 +53,9 @@ export function AuditMissing({
         </Section>
       ) : null}
       {zero_hit_searches.length > 0 ? (
-        <Magpie.Section title="没搜到" description="搜索词可能含个人信息，不作记录。">
+        <Section title="没搜到" description="搜索词可能含个人信息，不作记录。">
           <MissingTable rows={zero_hit_searches} />
-        </Magpie.Section>
+        </Section>
       ) : null}
     </div>
   );

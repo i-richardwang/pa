@@ -28,7 +28,6 @@ import {
   ListCount,
   ListReset,
   ListScrollBody,
-  Magpie,
   MenuItem,
   OpenRow,
   PopupSection,
@@ -45,6 +44,8 @@ import {
   TablePager,
   TableRow,
   useSetTitlebarActions,
+  Avatar,
+  Tag,
 } from "#/ui/index";
 import { summarizeAccessPack } from "./access_packs_helpers";
 import { PanelProgress } from "./PanelProgress";
@@ -181,7 +182,7 @@ export function UsersPanel({
       <ListControlBar
         left={
           <>
-            <ListToolGroup label="成员筛选与排序">
+            <ListToolGroup variant="quiet" label="成员筛选与排序">
               <ListControlCategory
                 aria-label="角色"
                 onValueChange={(next) => {
@@ -369,7 +370,7 @@ function UserRow({
     <OpenRow onOpen={onEdit}>
       <TableCell>
         <div className="flex min-w-0 items-center gap-2.5">
-          <Magpie.Avatar
+          <Avatar
             name={userAvatarName(user)}
             className="[--cromma-avatar-size:28px] @max-lg/admin:hidden"
           />
@@ -395,7 +396,7 @@ function UserRow({
                 {isSelf ? (
                   <span className="shrink-0 text-secondary text-xs font-normal">当前账号</span>
                 ) : null}
-                {user.banned ? <Magpie.Tag className="shrink-0">已停用</Magpie.Tag> : null}
+                {user.banned ? <Tag className="shrink-0">已停用</Tag> : null}
               </span>
             }
           />

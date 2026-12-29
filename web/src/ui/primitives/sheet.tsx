@@ -1,46 +1,91 @@
+import { Sheet as StandardSheet } from "./magpie/components/ui/index";
 import { Drawer } from "@base-ui/react/drawer";
 import { mergeProps } from "@base-ui/react/merge-props";
 import { useRender } from "@base-ui/react/use-render";
-import type React from "react";
+import { usePopupSession } from "@pa/result-view";
+import { Fragment } from "react";
 import { cn } from "#/lib/cn";
 import { ScrollArea } from "#/ui/primitives/scroll-area";
 import { type OverlayControl, useDismissibleParts } from "./magpie/components/ui/contract/overlay";
 import { CloseButton } from "./magpie/components/ui/cromma/close-button";
 
-/** A wide Cromma sheet for tables and readers with their own heading and scrolling region. */
-export function Sheet({
+/** Cromma edge panels share dismissal, focus, scrolling and swipe behavior. */
+type PanelProps = OverlayControl & {
+  children: React.ReactNode;
+  header: React.ReactNode;
+  initialFocus?: Drawer.Popup.Props["initialFocus"];
+  compact?: boolean;
+  edge?: "right" | "bottom";
+  contentRef?: React.Ref<HTMLDivElement>;
+};
+
+type BottomSheetProps = Omit<PanelProps, "header" | "edge" | "compact"> & {
+  edge: "bottom";
+  title: string;
+  back?: React.ReactNode;
+};
+
+type SidePanelProps = Omit<PanelProps, "edge">;
+
+export function Sheet(
+  props: SidePanelProps | BottomSheetProps | React.ComponentProps<typeof StandardSheet>,
+) {
+  const children = <Fragment key={usePopupSession(props.open)}>{props.children}</Fragment>;
+  if ("edge" in props) {
+    const { title, back, ...panel } = props;
+    return (
+      <Panel
+        {...panel}
+        header={
+          <div className="cromma-overlay-header flex items-center gap-1">
+            {back}
+            <Drawer.Title className="cromma-overlay-title">{title}</Drawer.Title>
+          </div>
+        }
+      >
+        {children}
+      </Panel>
+    );
+  }
+  return "header" in props ? (
+    <Panel {...props}>{children}</Panel>
+  ) : (
+    <StandardSheet {...props}>{children}</StandardSheet>
+  );
+}
+
+function Panel({
   children,
   header,
   initialFocus,
   contentRef,
   compact,
+  edge = "right",
   ...control
-}: OverlayControl & {
-  children: React.ReactNode;
-  header: React.ReactNode;
-  initialFocus?: Drawer.Popup.Props["initialFocus"];
-  compact?: boolean;
-  contentRef?: React.Ref<HTMLDivElement>;
-}): React.ReactElement {
+}: PanelProps): React.ReactElement {
   const { root, outside, popup } = useDismissibleParts(control);
   return (
-    <Drawer.Root {...root} swipeDirection="right">
+    <Drawer.Root {...root} swipeDirection={edge === "bottom" ? "down" : "right"}>
       <Drawer.Portal>
         <Drawer.Backdrop className="cromma-overlay-backdrop" />
         <Drawer.Viewport {...outside} className="cromma-overlay-viewport">
           <Drawer.Popup
             {...popup}
-            inert={!control.open}
-            aria-hidden={!control.open || undefined}
             initialFocus={initialFocus}
             className={cn(
-              "cromma-overlay-card cromma-overlay-edge cromma-sheet w-[calc(100vw-12px)] text-caption",
-              compact ? "max-w-md" : "sm:w-[calc(100vw-60px)] sm:max-w-3xl",
+              "cromma-overlay-card cromma-overlay-edge text-caption",
+              edge === "bottom"
+                ? "cromma-drawer"
+                : [
+                    "cromma-sheet w-[calc(100vw-12px)]",
+                    compact ? "max-w-md" : "sm:w-[calc(100vw-60px)] sm:max-w-3xl",
+                  ],
             )}
+            data-picker-density={edge === "bottom" ? "comfortable" : undefined}
             data-slot="sheet-popup"
           >
             <div className="cromma-overlay-close">
-              <Drawer.Close render={<CloseButton />} />
+              <Drawer.Close disabled={control.busy} render={<CloseButton />} />
             </div>
             {header}
             <Drawer.Content ref={contentRef} className="cromma-overlay-content">

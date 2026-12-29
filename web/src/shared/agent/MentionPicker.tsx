@@ -12,10 +12,10 @@ import {
   CommandItem,
   CommandList,
   CommandPanel,
-  Magpie,
-  Popover,
+  PopoverRoot,
   PopoverPopup,
   PopoverTrigger,
+  Spinner,
 } from "#/ui/index";
 import { type Mention, mentionKey } from "./copilot_context";
 import { type MentionGroup, useMentionables } from "./mentions";
@@ -47,7 +47,7 @@ export function MentionPicker({
         ? aliases.get(item.id)?.find((alias) => matches(keyword, alias))
         : undefined;
   return (
-    <Popover
+    <PopoverRoot
       onOpenChange={(next) => {
         if (next) setKeyword("");
         onOpenChange(next);
@@ -101,7 +101,7 @@ export function MentionPicker({
           <CommandPanel className="p-1.5">
             <CommandEmpty className="text-caption">
               {loading ? (
-                <Magpie.Spinner aria-label="正在读取引用" size="sm" />
+                <Spinner aria-label="正在读取引用" size="sm" />
               ) : incomplete ? (
                 "已加载的对象中没有匹配项"
               ) : (
@@ -138,6 +138,6 @@ export function MentionPicker({
           </CommandPanel>
         </Command>
       </PopoverPopup>
-    </Popover>
+    </PopoverRoot>
   );
 }

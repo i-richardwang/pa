@@ -12,6 +12,7 @@ import {
   type ViewFilter,
 } from "@pa/kernel/protocol";
 import { type CardHost, type CardVisit, cardVisit, type ViewEditPatch } from "../src/card_host.ts";
+import { CardMenu } from "../src/components/CardMenu.tsx";
 import { ReadingCard } from "../src/components/ReadingCard.tsx";
 import { CrystalBoxCard } from "../src/components/CrystalBoxCard.tsx";
 import { ORG_HISTORY_ATTRIBUTION_NOTE } from "../src/org_directory_model.ts";
@@ -52,6 +53,31 @@ const submit = (scope: ParentNode) =>
   act(() => {
     fireEvent.submit(scope.querySelector("form")!);
   });
+
+test("子面板退场时即使选项已被移除，仍保留当时的编辑内容", async () => {
+  const menu = (busy: boolean) => (
+    <CardMenu
+      label="更多"
+      trigger="更多"
+      className=""
+      disabled={busy}
+      entries={
+        busy ? [] : [{ key: "group", label: "分组", panel: <input aria-label="搜索字段" /> }]
+      }
+    />
+  );
+  const { container, rerender } = render(menu(false));
+  await click(button(await openMenu(container, "更多"), "分组"));
+  const editor = popup("分组");
+  const input = labelled(editor, "搜索字段");
+  const exit = deferred<void>();
+  Object.defineProperty(editor, "getAnimations", { value: () => [{ finished: exit.promise }] });
+  rerender(menu(true));
+  expect(editor.contains(input)).toBe(true);
+  expect(editor.getAttribute("aria-hidden")).toBe("true");
+  await act(async () => exit.resolve());
+  expect(editor.isConnected).toBe(false);
+});
 
 test("卡片转为忙碌时打开的浮层与就地编辑就此关闭，恢复后不会自己弹回来", async () => {
   const { host } = recorder({ dimensions });
@@ -427,6 +453,7 @@ test("交叉分组搜索无匹配仍保留草稿，清空后可重新选择", as
   await type(search, "");
   expect(button(menu, "部门").textContent).toBe("部门2");
   await click(button(menu, "清空选择"));
+  expect(document.activeElement).toBe(button(menu, "交叉分组"));
   await click(button(menu, "部门"));
   await click(button(menu, "组织"));
   expect(patches).toEqual([]);
@@ -1461,7 +1488,7 @@ test("现行目录为空时，持有历史组织范围的卡片仍可打开组�
   // Without an active org_scope, an empty directory remains non-editable (not offered under 添加).
   const noScopeRec = recorder({ orgDirectory: emptyDir });
   const noScopeView = render(<CrystalBoxCard payload={pointCard} host={noScopeRec.host} />);
-  const addMenu = await openPill(noScopeView.container, "调整查询", "添加条件");
+  const addMenu = await openPill(noScopeView.container, "调整查询", "调整查询");
   expect(addMenu.textContent).not.toContain("组织范围");
 });
 

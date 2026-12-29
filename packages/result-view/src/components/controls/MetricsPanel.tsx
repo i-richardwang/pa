@@ -8,12 +8,14 @@ import {
   PopupFooter,
   primaryButton,
   quietButton,
+  pickerIcon,
+  pickerOptions,
   SearchField,
   tag,
 } from "../control_kit.tsx";
 import type { PanelProps } from "./control_props.ts";
 
-export function MetricsPanel({ payload, host, edit, close }: PanelProps) {
+export function MetricsPanel({ payload, host, edit, navigation, close }: PanelProps) {
   const [refs, setRefs] = useState<ViewMetricRef[]>(payload.view_spec.metrics);
   const [needle, setNeedle] = useState("");
   const available = host.availableMetrics ?? [];
@@ -31,15 +33,15 @@ export function MetricsPanel({ payload, host, edit, close }: PanelProps) {
       next.splice(index + delta, 0, item!);
       return next;
     });
-  const step =
-    "grid size-5 cursor-pointer place-items-center rounded-sm text-secondary hover:bg-trans-5 hover:text-primary disabled:cursor-default disabled:opacity-30 pa-focus";
+  const step = `${pickerIcon} text-secondary hover:bg-trans-5 disabled:cursor-default disabled:opacity-30`;
   return (
     <>
+      {navigation}
       <ul className="m-0 list-none space-y-0.5 p-0">
         {refs.map((ref, i) => (
           <li
             key={`${isLocalMetricRef(ref) ? "local:" : ""}${ref.as ?? ref.unit_id}`}
-            className="flex items-center gap-1 px-2 py-1 text-xs"
+            className="pa-picker-selection flex items-center gap-1 px-2 py-1 text-xs"
           >
             <span className="min-w-0 flex-1 truncate text-primary">{title(ref)}</span>
             {isLocalMetricRef(ref) && <span className={tag}>临时</span>}
@@ -74,7 +76,7 @@ export function MetricsPanel({ payload, host, edit, close }: PanelProps) {
         ))}
       </ul>
       <SearchField label="搜索可添加指标" value={needle} onChange={setNeedle} className="mt-2" />
-      <div className="mt-1 pa-fade-y max-h-48 space-y-0.5 overflow-y-auto">
+      <div data-searchable className={`${pickerOptions} mt-1 max-h-48`}>
         {addable.map((metric) => (
           <button
             key={metric.id}

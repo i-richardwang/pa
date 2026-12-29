@@ -1,13 +1,8 @@
 import { hasDrilldown } from "@pa/kernel/protocol";
-import {
-  CardSearchInput,
-  ReadingCard,
-  type ReadingCardHost,
-  type ReadingCardProps,
-} from "@pa/result-view";
+import { ReadingCard, type ReadingCardHost, type ReadingCardProps } from "@pa/result-view";
 import { type ReactElement, useState } from "react";
 import { definitionHost } from "#/shared/definition_host";
-import { Magpie, toastManager } from "#/ui/index";
+import { toastManager } from "#/ui/index";
 import { type DrillTarget, RecordsSheet } from "./RecordsSheet";
 import { useCardExportCsv } from "./use_card_export_csv";
 
@@ -36,20 +31,18 @@ export function ReadingLiveCard({
   if (drill && (!enabled || drill.payload !== payload)) setDrill(null);
   return (
     <>
-      <CardSearchInput value={Magpie.SearchInput}>
-        <ReadingCard
-          {...frame}
-          tools={tools}
-          pickerSlot={tools === null ? null : pickerSlot}
-          payload={payload}
-          host={{
-            ...definitionHost(payload.run_id),
-            exportCsv,
-            onExplore,
-            drilldown: enabled ? (cell) => setDrill({ payload, cell }) : undefined,
-          }}
-        />
-      </CardSearchInput>
+      <ReadingCard
+        {...frame}
+        tools={tools}
+        pickerSlot={tools === null ? null : pickerSlot}
+        payload={payload}
+        host={{
+          ...definitionHost(payload.run_id),
+          exportCsv,
+          onExplore,
+          drilldown: enabled ? (cell) => setDrill({ payload, cell }) : undefined,
+        }}
+      />
       {enabled && <RecordsSheet onClose={() => setDrill(null)} target={drill} />}
     </>
   );

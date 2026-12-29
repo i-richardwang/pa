@@ -12,7 +12,7 @@ import { scrollPane } from "../scene.ts";
 import { observeElementSize } from "../theme/element_size.ts";
 import { drillUnit, type DrillValue } from "../view_edit.ts";
 import { DivergingBar } from "./DivergingBar.tsx";
-import { DRILL_VALUE_CLASS, SUPPRESSED_TITLE } from "./ValueCell.tsx";
+import { DrillButton, SUPPRESSED_TITLE } from "./ValueCell.tsx";
 import type { ChartCategory, ChartModel, ChartRecordPoint } from "./ViewModels.ts";
 
 /**
@@ -227,19 +227,16 @@ export function RankRows({
                 );
               if (!open) return text;
               return (
-                <button
-                  type="button"
-                  className={DRILL_VALUE_CLASS}
+                <DrillButton
                   title={`查看「${track.own.name}」构成记录`}
-                  aria-label={`查看明细：${label} ${several ? `${track.own.name} ` : ""}${text}`}
-                  data-drilldown-cell="true"
-                  onClick={(e) => {
+                  label={`查看明细：${label} ${several ? `${track.own.name} ` : ""}${text}`}
+                  onDrill={(e) => {
                     e.stopPropagation();
                     open();
                   }}
                 >
                   {text}
-                </button>
+                </DrillButton>
               );
             };
             const barOf = (track: Track) => {

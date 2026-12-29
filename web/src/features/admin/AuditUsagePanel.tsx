@@ -16,7 +16,6 @@ import { LoadFailure } from "#/shared/LoadFailure";
 import {
   Button,
   HeaderTextAction,
-  Magpie,
   ListControlBar,
   ListToolGroup,
   ListControlCategory,
@@ -24,6 +23,7 @@ import {
   toastManager,
   toastMutationFailure,
   useSetTitlebarActions,
+  Segmented,
 } from "#/ui/index";
 import { AuditEntries } from "./AuditEntries";
 import { AuditMissing } from "./AuditMissing";
@@ -93,10 +93,10 @@ export function AuditUsagePanel(): ReactElement {
       <ListControlBar
         left={
           <>
-            <Magpie.Segmented
+            <Segmented
               className="self-center"
               aria-label="使用记录视图"
-              size="sm"
+              size="md"
               value={segment}
               onValueChange={setSegment}
               options={SEGMENTS}
@@ -112,7 +112,7 @@ export function AuditUsagePanel(): ReactElement {
               </div>
             ) : null}
             <div className="ml-auto">
-              <ListToolGroup label="查询时段">
+              <ListToolGroup variant="quiet" label="查询时段">
                 <ListControlCategory
                   icon={<CalendarDaysIcon />}
                   aria-label="时间范围"
@@ -188,7 +188,7 @@ function EntryFilters({
     filter.user_id,
   );
   return (
-    <ListToolGroup label="记录筛选">
+    <ListToolGroup variant="quiet" label="记录筛选">
       {filter.action || filter.user_id || filter.outcome ? (
         <Button
           aria-label="清除筛选"

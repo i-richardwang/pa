@@ -5,7 +5,6 @@ import { cn } from "#/lib/cn";
 import { formatClockSeconds, formatExactTime } from "#/lib/format_time";
 import { AUDIT_PAGE_SIZE } from "#/queries";
 import {
-  Magpie,
   useOverlayTarget,
   CopyButton,
   EmptyPanel,
@@ -20,6 +19,8 @@ import {
   TablePager,
   TableRow,
   TimeText,
+  Sheet,
+  SheetBody,
 } from "#/ui/index";
 import {
   auditActionLabel,
@@ -109,7 +110,7 @@ export function AuditEntries({
         </TableBody>
       </ListTable>
       <TablePager offset={offset} onOffset={onOffset} pageSize={AUDIT_PAGE_SIZE} total={total} />
-      <Magpie.Sheet
+      <Sheet
         onClosed={onClosed}
         title={entry && auditActionLabel(entry.action)}
         description={
@@ -121,7 +122,7 @@ export function AuditEntries({
         open={opened !== null}
       >
         {entry ? <EntryDetails entry={entry} sourceTitles={sourceTitles} /> : null}
-      </Magpie.Sheet>
+      </Sheet>
     </>
   );
 }
@@ -230,7 +231,7 @@ function EntryDetails({
   sourceTitles: Readonly<Record<string, string>>;
 }): ReactElement {
   return (
-    <Magpie.SheetBody>
+    <SheetBody>
       <div className="flex flex-col gap-6 wrap-anywhere">
         <MetaList
           items={[
@@ -283,6 +284,6 @@ function EntryDetails({
           variant="secondary"
         />
       </div>
-    </Magpie.SheetBody>
+    </SheetBody>
   );
 }

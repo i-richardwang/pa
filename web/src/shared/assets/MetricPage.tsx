@@ -10,7 +10,7 @@ import { inspectMetricQueryOptions, sessionQueryOptions, workspaceQueryOptions }
 import { useRegisterPageContext } from "#/shared/agent/copilot_context";
 import { useMetricVersions } from "#/shared/metric_versions";
 import { formatParamDefault } from "#/shared/catalog";
-import { Button, Magpie, MenuItem, MetaList, SheetSection } from "#/ui/index";
+import { Button, MenuItem, MetaList, SheetSection, Tag } from "#/ui/index";
 import { assetLink, InlineLink, PageBody, type PageProps } from "./asset_page";
 import { CertificationRecordDialog } from "./CertificationRecordDialog";
 import { MetricTicket } from "./MetricTicket";
@@ -126,9 +126,9 @@ export function MetricPage({
   return (
     <PageBody
       actions={
-        <Magpie.Button icon={<PlayIcon />} onClick={() => navigation.runUnit(id)} variant="primary">
+        <Button icon={<PlayIcon />} onClick={() => navigation.runUnit(id)} variant="primary">
           {superseded ? "查看最新版数据" : "查看数据"}
-        </Magpie.Button>
+        </Button>
       }
       link={assetLink("/units", {
         metric: id,
@@ -156,7 +156,7 @@ export function MetricPage({
           ) : null}
           {superseded ? (
             <div className="flex flex-wrap items-center gap-1.5">
-              <Magpie.Tag>历史版本 v{metric.version}</Magpie.Tag>
+              <Tag>历史版本 v{metric.version}</Tag>
             </div>
           ) : null}
         </SheetSection>
@@ -228,8 +228,9 @@ export function MetricPage({
         open={open}
         openBoard={navigation.openBoard}
       />
-      {recordOpen ? (
+      {showRecord ? (
         <CertificationRecordDialog
+          open={recordOpen}
           close={() => setRecordOpen(false)}
           id={id}
           params={metric.params}

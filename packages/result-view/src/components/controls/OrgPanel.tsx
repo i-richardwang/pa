@@ -18,6 +18,8 @@ import {
   PopupFooter,
   primaryButton,
   quietButton,
+  pickerIcon,
+  pickerOptions,
   SearchField,
 } from "../control_kit.tsx";
 import type { ControlProps, PanelProps } from "./control_props.ts";
@@ -33,7 +35,7 @@ export function orgSummary({ payload }: ControlProps): string | undefined {
   return scope && orgScopeLabel(scope, payload.department_labels);
 }
 
-export function OrgPanel({ payload, host, edit, close }: PanelProps) {
+export function OrgPanel({ payload, host, edit, navigation, close }: PanelProps) {
   const scope = payload.view_spec.org_scope;
   // One clause is what this control writes and can edit; several start a new choice.
   const chosen = scope?.length === 1 ? scope[0] : undefined;
@@ -168,7 +170,7 @@ export function OrgPanel({ payload, host, edit, close }: PanelProps) {
                     return next;
                   })
                 }
-                className="grid size-5 shrink-0 cursor-pointer place-items-center rounded-sm text-tertiary hover:text-primary disabled:invisible pa-focus"
+                className={`${pickerIcon} text-tertiary disabled:invisible`}
               >
                 <ChevronRight
                   className={`size-3 transition-transform ${openBranch ? "rotate-90" : ""}`}
@@ -191,6 +193,7 @@ export function OrgPanel({ payload, host, edit, close }: PanelProps) {
 
   return (
     <>
+      {navigation}
       <SearchField
         label={`搜索${scopeLabel}`}
         value={needle}
@@ -219,7 +222,7 @@ export function OrgPanel({ payload, host, edit, close }: PanelProps) {
                     ? setOrgs((prev) => prev.filter((v) => v !== item.id))
                     : setDepts((prev) => prev.filter((v) => v !== item.id))
                 }
-                className="inline-flex max-w-full cursor-pointer items-center gap-1 rounded-sm border border-trans-10 bg-surface-primary px-1.5 py-0.5 text-2xs text-primary hover:bg-trans-5 pa-focus"
+                className="pa-picker-action inline-flex max-w-full cursor-pointer items-center gap-1 rounded-sm border border-trans-10 bg-surface-primary px-1.5 py-0.5 text-2xs text-primary hover:bg-trans-5 pa-focus"
               >
                 <span className="min-w-0 truncate">{item.label}</span>
                 <span className="shrink-0 text-tertiary">{item.note}</span>
@@ -229,7 +232,7 @@ export function OrgPanel({ payload, host, edit, close }: PanelProps) {
           </div>
         </section>
       )}
-      <div className="mt-1 pa-fade-y max-h-72 space-y-0.5 overflow-y-auto">
+      <div data-searchable className={`${pickerOptions} mt-1 max-h-72`}>
         {hasUnifiedOrgNodes ? (
           <>
             {treeList}

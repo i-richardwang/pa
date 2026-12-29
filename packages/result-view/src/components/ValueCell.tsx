@@ -8,8 +8,40 @@ import { LockKeyhole } from "lucide-react";
 import { recordLabel } from "../card_host.ts";
 
 export const SUPPRESSED_TITLE = "样本量低于隐私保护阈值，已隐藏";
-export const DRILL_VALUE_CLASS =
+const DRILL_VALUE_CLASS =
   "cursor-pointer rounded-xs underline decoration-dotted underline-offset-[0.18em] decoration-trans-25 hover:text-interactive-strong hover:decoration-solid hover:decoration-interactive-base focus-visible:text-interactive-strong focus-visible:decoration-solid focus-visible:decoration-interactive-base pa-focus";
+
+export function DrillButton({
+  title,
+  label,
+  children,
+  onDrill,
+  padded = false,
+}: {
+  title: string;
+  label: string;
+  children: string;
+  onDrill: React.MouseEventHandler<HTMLButtonElement>;
+  padded?: boolean;
+}) {
+  return (
+    <button
+      type="button"
+      title={title}
+      aria-label={label}
+      data-drilldown-cell="true"
+      className={padded ? `-m-1 p-1 ${DRILL_VALUE_CLASS}` : DRILL_VALUE_CLASS}
+      onClick={(event) => {
+        // WebKit does not focus a button on pointer activation. Establish the
+        // return point before the host opens the records panel.
+        event.currentTarget.focus({ preventScroll: true });
+        onDrill(event);
+      }}
+    >
+      {children}
+    </button>
+  );
+}
 
 export function ValueCell({
   cell,
@@ -40,15 +72,8 @@ export function ValueCell({
   if (!onDrill || empty) return <span className={empty ? "text-tertiary" : undefined}>{text}</span>;
   const action = `查看「${column.title}」${recordLabel(column.drilldown)}`;
   return (
-    <button
-      type="button"
-      onClick={onDrill}
-      title={action}
-      aria-label={`${text}，${action}`}
-      data-drilldown-cell="true"
-      className={`-m-1 p-1 ${DRILL_VALUE_CLASS}`}
-    >
+    <DrillButton padded title={action} label={`${text}，${action}`} onDrill={onDrill}>
       {text}
-    </button>
+    </DrillButton>
   );
 }

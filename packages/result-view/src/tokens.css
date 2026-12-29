@@ -245,6 +245,198 @@
   }
 }
 
+/* Independent translate and scale leave Floating UI's positioning transform intact. */
+@media (prefers-reduced-motion: no-preference) {
+  [data-card-layer="popup"] {
+    transition: opacity 120ms ease-out, scale 150ms var(--ease-standard, ease-out),
+      translate 150ms var(--ease-standard, ease-out);
+    @starting-style {
+      opacity: 0;
+      scale: .98;
+      translate: 0 var(--pa-popup-offset);
+    }
+    &[inert] {
+      opacity: 0;
+      scale: .98;
+      translate: 0 var(--pa-popup-offset);
+      transition-duration: 100ms;
+      transition-timing-function: ease-in;
+      pointer-events: none;
+    }
+  }
+}
+
+/* One quiet caption for what was calculated. Leave the visual weight to the result. */
+.pa-query {
+  container: query / inline-size;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 5px;
+  flex: none;
+  min-width: 0;
+}
+
+.pa-query-facts, .pa-query-context {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.pa-query-facts {
+  margin-left: -6px;
+  flex-wrap: wrap;
+  column-gap: 8px;
+  /* A separator falls outside the caption when its item starts a new line. */
+  overflow: clip;
+  overflow-clip-margin: 2px;
+
+  > * {
+    position: relative;
+    padding-inline: 6px;
+    min-width: 0;
+    max-width: 100%;
+    color: var(--secondary);
+    transition: background-color 140ms, color 140ms;
+  }
+  > * + *::before {
+    content: "";
+    position: absolute;
+    left: -6px;
+    width: 3px;
+    height: 3px;
+    border-radius: 50%;
+    background: var(--trans-20);
+  }
+  > button:is(:hover, [aria-expanded="true"]) { color: var(--primary); }
+  .pa-query-chevron { display: none; }
+  .pa-query-value { text-wrap: balance; }
+}
+
+/* Keep the tool strip intrinsic to its commands, with the rest of the sheet for reading. */
+.pa-result-tools {
+  display: flex;
+  flex: none;
+  align-items: center;
+  margin-left: auto;
+  padding: 3px;
+  gap: 2px;
+  border: 1px solid var(--color-hairline, var(--trans-10));
+  background: var(--surface-primary);
+  box-shadow: 0 1px 3px var(--trans-5);
+  border-radius: 999px;
+  corner-shape: round;
+  &:empty { display: none; }
+
+}
+
+.pa-query-context {
+  flex-wrap: wrap;
+  gap: 6px;
+  &:empty { display: none; }
+  > :is(button, span, form) {
+    background-color: var(--trans-5);
+    border-radius: var(--cromma-small-key-corner, 8px);
+    corner-shape: var(--cromma-small-key-shape, round);
+    transition: background-color 140ms;
+  }
+  > :is(button:hover, span:has(button:hover), [aria-expanded="true"], :has([aria-expanded="true"])) {
+    background-color: var(--trans-10);
+  }
+  > span > button:first-child {
+    padding-inline: 9px 0;
+    background: transparent;
+  }
+  > button { padding-inline: 9px; }
+}
+
+.pa-condition-clear {
+  display: grid;
+  width: 26px;
+  height: 26px;
+  place-items: center;
+  margin-right: 1px;
+  flex: none;
+  border-radius: 50%;
+  color: var(--secondary);
+  cursor: pointer;
+  &:enabled:hover { background: var(--trans-10); color: var(--primary); }
+  &:disabled { opacity: .5; cursor: default; }
+  @media (pointer: coarse) { width: 34px; height: 34px; }
+}
+
+@container query (width < 24rem) {
+  .pa-query-facts {
+    margin-left: -4px;
+    > * { padding-inline: 4px; }
+    > :first-child > svg { display: none; }
+  }
+  .pa-query-context {
+    > span > button:first-child { padding-left: 6px; }
+    .pa-condition-clear { width: 32px; }
+  }
+}
+
+/* A picker reads the surface it is rendered in. Standalone widgets stay compact. */
+[data-picker-density="comfortable"] .pa-card-search { margin-bottom: var(--pa-picker-gap); }
+.pa-picker-item {
+  min-height: var(--pa-picker-row, auto);
+  padding-inline: var(--pa-picker-padding, 8px);
+}
+.pa-picker-item, .pa-picker-field {
+  border-radius: var(--pa-picker-corner, var(--radius-md, 6px));
+}
+.pa-picker-item, .pa-picker-selection {
+  font-size: var(--pa-picker-font, var(--text-xs));
+}
+.pa-picker-field {
+  min-height: var(--pa-search-height, auto);
+  font-size: var(--pa-picker-input-font, var(--pa-picker-font, var(--text-xs)));
+}
+.pa-picker-icon {
+  width: var(--pa-picker-icon, 20px);
+  height: var(--pa-picker-icon, 20px);
+}
+.pa-picker-footer { padding-top: var(--pa-picker-action-padding, 8px); }
+.pa-picker-footer > span, .pa-picker-note {
+  font-size: var(--pa-picker-caption, var(--text-2xs));
+}
+.pa-picker-action, .pa-action-key {
+  min-height: var(--pa-picker-action, 24px);
+  padding-inline: var(--pa-picker-action-padding, 8px);
+  font-size: var(--pa-picker-caption, var(--text-xs));
+}
+
+/* The list absorbs the Apply row without shifting the search or mode switch. */
+.pa-picker-options[data-searchable], .pa-group-results[data-searchable] {
+  height: var(--pa-picker-results, auto);
+}
+[data-picker-density="comfortable"] {
+  .pa-picker-options[data-searchable] {
+    max-height: none;
+    min-height: min(6rem, 25dvh);
+    flex-shrink: 1;
+  }
+  .pa-picker-footer {
+    position: sticky;
+    bottom: 0;
+    background: var(--color-page, var(--surface-primary));
+  }
+  .pa-group-mode {
+    padding-bottom: 6px;
+    .pa-picker-item { flex: 1; width: auto; justify-content: flex-start; }
+    .pa-picker-action { background: var(--color-trough, var(--trans-5)); }
+    .pa-picker-action[aria-pressed="true"] { background: var(--color-accent, var(--trans-10)); }
+  }
+  .pa-group-results[data-searchable] {
+    display: flex;
+    flex-direction: column;
+    .pa-picker-options { flex: 1; min-height: 0; max-height: none; }
+    .pa-picker-footer { flex: none; }
+  }
+  .pa-group-options { margin-top: 0; max-height: min(48dvh, 24rem); }
+  .pa-picker-icon svg { width: 16px; height: 16px; }
+}
+
 /* The console lends its key surfaces to the card. Embedded results use the local palette. */
 @utility pa-action-key {
   @apply min-h-6 cursor-pointer border px-2 font-medium text-xs;
@@ -487,6 +679,8 @@
   background: var(--paper-face);
   box-shadow: 0 1px 5px var(--paper-shadow);
 
+  & > header + .pa-query { margin-top: -8px; }
+
   & [data-slot="chart-canvas"]:has(+ [data-slot="chart-readings"]) {
     margin-bottom: 16px;
     &::before,
@@ -508,8 +702,5 @@
       right: calc(-1 * var(--paper-inset) - 1px);
       border-radius: 3px 0 0 3px;
     }
-  }
-  & > header + [aria-label="查询控件"] {
-    margin-top: -8px;
   }
 }

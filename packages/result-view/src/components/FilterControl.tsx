@@ -1,3 +1,4 @@
+import { useRowFocus } from "./use_panel_navigation.ts";
 import { readerError } from "./reader_error.ts";
 import {
   type CrystalBoxPayload,
@@ -8,8 +9,8 @@ import {
   scalarLabel,
   type ViewFilter,
 } from "@pa/kernel/protocol";
-import { ArrowLeft, Check, ChevronRight, Filter } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { ArrowLeft, Check, ChevronRight } from "lucide-react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import type { CardHost } from "../card_host.ts";
 import {
   buildFilter,
@@ -37,6 +38,7 @@ import {
   PopupFooter,
   primaryButton,
   quietButton,
+  pickerOptions,
   SearchField,
   Segmented,
 } from "./control_kit.tsx";
@@ -132,7 +134,9 @@ export function FilterEditor({
   onApply,
   onCancel,
   onCompareAll,
+  navigation,
 }: {
+  navigation?: ReactNode;
   payload: CrystalBoxPayload;
   host: CardHost;
   initial?: ViewFilter;
@@ -141,6 +145,7 @@ export function FilterEditor({
   onCancel: () => void;
   onCompareAll?: (column: string) => void;
 }) {
+  const { rowRef, restore } = useRowFocus();
   const start = initial ? filterValues(initial) : [];
   const [dimension, setDimension] = useState(
     initial && dimensionOf(initial.column, host, payload, start[0]),
@@ -160,19 +165,26 @@ export function FilterEditor({
     );
     return (
       <div className="flex flex-col gap-1">
-        <p className="px-2 pb-1 font-book text-2xs text-secondary">
-          {onCompareAll && payload.view_spec.filters?.length
-            ? "选择对照要替换的列，保留其他列的筛选"
-            : "选择要筛选的列"}
-        </p>
+        {navigation ?? (
+          <p className="px-2 pb-1 font-book text-2xs text-secondary">
+            {onCompareAll && payload.view_spec.filters?.length
+              ? "选择对照要替换的列，保留其他列的筛选"
+              : "选择要筛选的列"}
+          </p>
+        )}
         {options.length > 8 && <SearchField label="搜索列" value={search} onChange={setSearch} />}
-        <div className="pa-fade-y max-h-64 space-y-0.5 overflow-y-auto">
+        <div
+          data-searchable={options.length > 8 || undefined}
+          className={`${pickerOptions} max-h-64`}
+        >
           {shown.map((option) => (
             <button
               key={option.key}
+              ref={rowRef(option.key)}
               type="button"
               className={menuItem}
               onClick={() => {
+                restore("back");
                 setDimension(option);
                 setSearch("");
                 if (!onCompareAll) return;
@@ -227,8 +239,10 @@ export function FilterEditor({
       <div className="flex items-center justify-between gap-2">
         <button
           type="button"
+          ref={rowRef("back")}
           className={`${quietButton} inline-flex min-w-0 items-center gap-1 text-primary`}
           onClick={() => {
+            restore(dimension.key);
             setDimension(undefined);
             setPicked([]);
             setText("");
@@ -290,8 +304,11 @@ export function FilterEditor({
             )}
             {list.values === null ? (
               <LoadingMark className="py-6" />
-            ) : visible.length > 0 ? (
-              <div className="pa-fade-y max-h-56 space-y-0.5 overflow-y-auto">
+            ) : (
+              <div
+                data-searchable={rows.length > 8 || undefined}
+                className={`${pickerOptions} max-h-56`}
+              >
                 {visible.map((value) => (
                   <CheckRow
                     key={`${typeof value}:${value}`}
@@ -305,9 +322,10 @@ export function FilterEditor({
                     {scalarLabel(value)}
                   </CheckRow>
                 ))}
+                {!visible.length && !list.error && (
+                  <ListNote>{needle ? "没有匹配的取值" : "暂无可选取值"}</ListNote>
+                )}
               </div>
-            ) : (
-              !list.error && <ListNote>{needle ? "没有匹配的取值" : "暂无可选取值"}</ListNote>
             )}
             {list.partial && (
               <label className="grid gap-1 text-2xs text-secondary">
@@ -325,7 +343,7 @@ export function FilterEditor({
         ) : bounds ? (
           <fieldset
             aria-label={valueLabel}
-            className="m-0 pa-fade-y max-h-56 space-y-0.5 overflow-y-auto border-0 p-0"
+            className={`${pickerOptions} m-0 max-h-56 border-0 p-0`}
           >
             {bounds.map((value) => (
               <button
@@ -390,7 +408,6 @@ function FilterChip({
   if (!edit)
     return (
       <span data-filter-chip={filter.column} className={chip} title={label}>
-        <Filter />
         <span className="wrap-anywhere text-primary">{label}</span>
       </span>
     );
@@ -402,7 +419,6 @@ function FilterChip({
     >
       <ControlPopup
         plain
-        icon={<Filter />}
         label="筛选"
         hideLabel
         value={label}
@@ -436,20 +452,22 @@ function FilterChip({
 export function FilterChips(props: ControlProps) {
   const counts = new Map<string, number>();
   return resultFilters(props.payload, props.host.dimensions).map((entry, index) => {
-    const text = JSON.stringify(entry.filter);
-    const count = counts.get(text) ?? 0;
-    counts.set(text, count + 1);
-    return <FilterChip key={`${text}:${count}`} {...props} entry={entry} index={index} />;
+    // Editing a value should keep the trigger that receives focus after recomputation.
+    const { column } = entry.filter;
+    const count = counts.get(column) ?? 0;
+    counts.set(column, count + 1);
+    return <FilterChip key={`${column}:${count}`} {...props} entry={entry} index={index} />;
   });
 }
 
 /** Adds one filter to those the view has. */
-export function FilterPanel({ payload, host, edit, close }: PanelProps) {
+export function FilterPanel({ payload, host, edit, navigation, close }: PanelProps) {
   return (
     <FilterEditor
       payload={payload}
       host={host}
       applyLabel="应用筛选"
+      navigation={navigation}
       onCancel={close}
       onApply={(next) => {
         close();

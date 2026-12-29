@@ -1,8 +1,8 @@
 import { OrgScopeSchema, type OrgScope } from "@pa/kernel/protocol";
-import { createFileRoute, useNavigate, useBlocker } from "@tanstack/react-router";
+import { createFileRoute, useNavigate, useBlocker, useLocation } from "@tanstack/react-router";
 import { type ReactElement, useCallback, useEffect, useRef, useState } from "react";
 import { BOARDS_TAB_TITLE, BoardPage, BoardsPending } from "#/features/boards";
-import { Magpie } from "#/ui/index";
+import { ConfirmDialog } from "#/ui/index";
 import { boardQueryOptions } from "#/queries";
 
 const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
@@ -31,6 +31,8 @@ export const Route = createFileRoute("/_app/boards/$boardId")({
 
 function BoardDetailRoute(): ReactElement {
   const search = Route.useSearch();
+  const href = useLocation({ select: (location) => location.href });
+  const boardList = useLocation({ select: (location) => location.state.boardList });
   const { boardId } = Route.useParams();
   const navigate = useNavigate();
   const [dirty, setDirty] = useState(false);
@@ -49,7 +51,15 @@ function BoardDetailRoute(): ReactElement {
   useEffect(() => {
     if (!dirty) proceed?.();
   }, [dirty, proceed]);
-  const toList = useCallback(() => void navigate({ to: "/boards" }), [navigate]);
+  const toList = useCallback(
+    () =>
+      void navigate({
+        to: "/boards",
+        search: { scope: boardList?.scope === "all" ? undefined : boardList?.scope },
+        state: { boardList },
+      }),
+    [navigate, boardList],
+  );
   const openBoard = useCallback(
     (id: string) => void navigate({ to: "/boards/$boardId", params: { boardId: id }, search: {} }),
     [navigate],
@@ -57,7 +67,7 @@ function BoardDetailRoute(): ReactElement {
   return (
     <>
       {blocker.status === "blocked" ? (
-        <Magpie.ConfirmDialog
+        <ConfirmDialog
           open
           title="放弃未保存的修改？"
           description="离开后将丢失本页未保存的修改。已保存的内容不受影响。"
@@ -77,6 +87,7 @@ function BoardDetailRoute(): ReactElement {
         onOpenInExplore={({ runId, artifactId }) =>
           void navigate({
             to: "/explore",
+            state: { boardList, exploreOrigin: { label: "看板", href } },
             search: runId ? { run: runId } : { artifact: artifactId },
           })
         }
@@ -86,6 +97,7 @@ function BoardDetailRoute(): ReactElement {
             to: "/boards/$boardId",
             params: { boardId },
             replace: true,
+            state: { boardList },
             search: {
               org: v.org ?? undefined,
               month: v.month ?? undefined,

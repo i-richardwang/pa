@@ -12,6 +12,7 @@ export function columnPosition(pane: HTMLElement | null) {
     overflow = pane.scrollWidth - pane.clientWidth;
     edges();
     if (overflow > 0 || pane.scrollHeight > pane.clientHeight) pane.tabIndex = 0;
+    else if (pane.matches(":focus")) pane.tabIndex = -1;
     else pane.removeAttribute("tabindex");
   };
   // Browser focus navigation and scrollIntoView must clear the frozen cells.
@@ -46,7 +47,7 @@ export function columnPosition(pane: HTMLElement | null) {
     stopHead?.();
     stopFoot?.();
     pane.style.scrollPadding = "";
-    pane.removeAttribute("tabindex");
+    if (!pane.matches(":focus")) pane.removeAttribute("tabindex");
     stopPane();
     stopContent();
   };

@@ -1,9 +1,9 @@
 import type { AdminUser, PrincipalView } from "@pa/server/console-protocol";
-import { type FormEvent, type ReactElement, useEffect, useState } from "react";
+import { type FormEvent, type ReactElement, useLayoutEffect } from "react";
 import { errorText } from "#/lib/errors";
 import { useResetUserPasswordMutation, useSetUserBannedMutation } from "#/queries";
 import {
-  Magpie,
+  useOverlayDraft,
   useOverlayTarget,
   AlertDialog,
   AlertDialogClose,
@@ -20,6 +20,11 @@ import {
   PasswordInput,
   toastManager,
   toastMutationFailure,
+  Dialog,
+  DialogBody,
+  DialogFooter,
+  DialogForm,
+  Field,
 } from "#/ui/index";
 import { guardSelfBan } from "./users_guard";
 import { passwordProblem } from "./users_helpers";
@@ -34,13 +39,11 @@ export function ResetPasswordDialog({
   const { shown, onClosed } = useOverlayTarget(user);
   const resetMutation = useResetUserPasswordMutation();
   const { reset } = resetMutation;
-  const [password, setPassword] = useState("");
+  const [password, setPassword] = useOverlayDraft(user?.id, "");
 
-  useEffect(() => {
-    if (!user) return;
-    reset();
-    setPassword("");
-  }, [user, reset]);
+  useLayoutEffect(() => {
+    if (user?.id) reset();
+  }, [user?.id, reset]);
 
   async function handleSubmit(event: FormEvent): Promise<void> {
     event.preventDefault();
@@ -60,8 +63,11 @@ export function ResetPasswordDialog({
   const error = errorText(resetMutation.error);
 
   return (
-    <Magpie.Dialog
-      onClosed={onClosed}
+    <Dialog
+      onClosed={() => {
+        onClosed();
+        setPassword("");
+      }}
       busy={resetMutation.isPending}
       title={`重置「${shown?.name ?? ""}」的密码`}
       description={<span className="sr-only">{shown?.email}</span>}
@@ -69,10 +75,10 @@ export function ResetPasswordDialog({
       open={user != null}
     >
       {shown ? (
-        <Magpie.DialogForm onSubmit={(event) => void handleSubmit(event)}>
-          <Magpie.DialogBody>
+        <DialogForm onSubmit={(event) => void handleSubmit(event)}>
+          <DialogBody>
             <div className="flex flex-col gap-2">
-              <Magpie.Field
+              <Field
                 className="relative"
                 validate={(value) => passwordProblem(String(value))}
                 label="新密码（至少 8 位）"
@@ -87,25 +93,22 @@ export function ResetPasswordDialog({
                   }}
                   value={password}
                 />
-              </Magpie.Field>
+              </Field>
               <Hint>此人会立即退出登录，API 密钥与外部应用授权同时失效。</Hint>
             </div>
-          </Magpie.DialogBody>
+          </DialogBody>
           <FormError>{error}</FormError>
-          <Magpie.DialogFooter>
-            <DialogClose
-              disabled={resetMutation.isPending}
-              render={<Magpie.Button variant="ghost" />}
-            >
+          <DialogFooter>
+            <DialogClose disabled={resetMutation.isPending} render={<Button variant="tertiary" />}>
               取消
             </DialogClose>
-            <Magpie.Button loading={resetMutation.isPending} type="submit" variant="primary">
+            <Button loading={resetMutation.isPending} type="submit" variant="primary">
               重置密码
-            </Magpie.Button>
-          </Magpie.DialogFooter>
-        </Magpie.DialogForm>
+            </Button>
+          </DialogFooter>
+        </DialogForm>
       ) : null}
-    </Magpie.Dialog>
+    </Dialog>
   );
 }
 
@@ -121,23 +124,22 @@ export function BanUserAlertDialog({
   const { shown, onClosed } = useOverlayTarget(user);
   const banMutation = useSetUserBannedMutation();
   const { reset } = banMutation;
-  const [reason, setReason] = useState("");
+  const [reason, setReason] = useOverlayDraft(user?.id, "");
 
-  useEffect(() => {
-    if (!user) return;
-    reset();
-    setReason("");
-  }, [user, reset]);
+  useLayoutEffect(() => {
+    if (user?.id) reset();
+  }, [user?.id, reset]);
 
   const willBan = !shown?.banned;
-  const guard = user ? guardSelfBan(user.id, currentPrincipal.userId) : { allowed: false };
+  const guard = shown ? guardSelfBan(shown.id, currentPrincipal.userId) : { allowed: false };
 
   async function handleConfirm(): Promise<void> {
-    if (!user || !guard.allowed || banMutation.isPending) return;
+    if (!user || !guardSelfBan(user.id, currentPrincipal.userId).allowed || banMutation.isPending)
+      return;
     try {
       await banMutation.mutateAsync({
         id: user.id,
-        banned: willBan,
+        banned: !user.banned,
         ...(willBan && reason.trim() ? { reason: reason.trim() } : {}),
       });
       toastManager.add({
@@ -172,13 +174,13 @@ export function BanUserAlertDialog({
 
         {shown && willBan ? (
           <div className="px-6 pb-2">
-            <Magpie.Field label="停用原因（可选）">
+            <Field label="停用原因（可选）">
               <Input
                 maxLength={200}
                 onChange={(event) => setReason(event.target.value)}
                 value={reason}
               />
-            </Magpie.Field>
+            </Field>
           </div>
         ) : null}
 

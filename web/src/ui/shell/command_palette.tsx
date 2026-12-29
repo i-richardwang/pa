@@ -1,5 +1,6 @@
 import type * as React from "react";
-import { useMemo, useState } from "react";
+import { useMemo } from "react";
+import { useOverlayDraft, useOverlayTarget } from "#/ui/kit/overlay_session";
 import * as Magpie from "#/ui/primitives/magpie/components/ui/index";
 import type { NavEntry } from "./navigation.ts";
 import {
@@ -15,6 +16,8 @@ import {
   type PaletteSources,
   searchPalette,
 } from "./palette_item.tsx";
+
+const EMPTY_SOURCES: PaletteSources = {};
 
 type CommandPaletteProps = {
   open: boolean;
@@ -33,7 +36,7 @@ export function CommandPalette({
   open,
   onOpenChange,
   navItems,
-  sources,
+  sources: current = EMPTY_SOURCES,
   onNavigate,
   onOpenAccount,
   onOpenKeys,
@@ -41,14 +44,16 @@ export function CommandPalette({
   onSelectItem,
   placeholder = "跳转至或搜索…",
 }: CommandPaletteProps): React.ReactElement {
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useOverlayDraft(open, "");
+  // The route stops supplying search data as soon as the shortcut closes the palette.
+  const { shown: sources, onClosed } = useOverlayTarget(open ? current : null);
 
   const hasAccount = Boolean(onOpenAccount);
   const hasKeys = Boolean(onOpenKeys);
   const hasSettings = Boolean(onOpenSettings);
 
   const groups = useMemo(
-    () => buildPaletteGroups(sources, navItems, { hasAccount, hasKeys, hasSettings }),
+    () => buildPaletteGroups(sources ?? undefined, navItems, { hasAccount, hasKeys, hasSettings }),
     [sources, navItems, hasAccount, hasKeys, hasSettings],
   );
   const searching = query.trim() !== "";
@@ -71,6 +76,7 @@ export function CommandPalette({
   );
 
   function pick(item: PaletteItem): void {
+    if (!open) return;
     if (onSelectItem) {
       onSelectItem(item);
       return;
@@ -94,7 +100,10 @@ export function CommandPalette({
       aria-label="全局搜索"
       open={open}
       onOpenChange={onOpenChange}
-      onClosed={() => setQuery("")}
+      onClosed={() => {
+        onClosed();
+        setQuery("");
+      }}
       term={query}
       onTermChange={setQuery}
       placeholder={placeholder}

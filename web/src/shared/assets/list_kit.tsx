@@ -10,13 +10,13 @@ import {
   ListReset,
   ListPageBody,
   ListScrollBody,
-  Magpie,
   OpenRow,
   RowOpener,
   RowTitle,
   Table,
   TableCell,
   TableHead,
+  Skeleton,
 } from "#/ui/index";
 import { type QueryProgress, QueryState } from "./QueryState";
 
@@ -85,10 +85,14 @@ export function ListTab(props: ListContent & { shown: number; children: ReactNod
           <ListControlBar
             left={
               query.error ? null : query.isPending ? (
-                <Magpie.Skeleton className="mx-2 h-4 w-24" />
+                <Skeleton className="mx-2 h-4 w-24" />
               ) : (
                 <>
-                  {filter && <ListToolGroup label={`${noun}筛选`}>{filter}</ListToolGroup>}
+                  {filter && (
+                    <ListToolGroup variant="quiet" label={`${noun}筛选`}>
+                      {filter}
+                    </ListToolGroup>
+                  )}
                   <ListCount shown={shown} total={total} unit={unit} />
                 </>
               )

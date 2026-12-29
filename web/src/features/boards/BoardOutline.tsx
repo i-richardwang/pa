@@ -1,6 +1,6 @@
 import { ChartColumnIcon, ListIcon } from "lucide-react";
 import { type RefObject, useLayoutEffect, useState } from "react";
-import { HeaderTextAction, Magpie, Menu, MenuItem, MenuPopup, MenuTrigger } from "#/ui/index";
+import { HeaderTextAction, Menu, MenuItem, MenuPopup, MenuTrigger, Truncate } from "#/ui/index";
 
 interface Entry {
   key: string;
@@ -96,7 +96,7 @@ export function BoardOutline({ root }: { root: RefObject<HTMLElement | null> }) 
               {view ? (
                 <ChartColumnIcon aria-hidden="true" className="size-3.5 shrink-0 text-secondary" />
               ) : null}
-              <Magpie.Truncate lines={2}>{title}</Magpie.Truncate>
+              <Truncate lines={2}>{title}</Truncate>
             </span>
           </MenuItem>
         ))}

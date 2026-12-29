@@ -91,21 +91,22 @@ export function TermsTab({
           </TableBody>
         </ListTable>
       </ListTab>
-      {shown && query.data ? (
-        <AssetSheet
-          close={() => {
-            setPicked(undefined);
-            if (linked) onCloseLinked();
-          }}
-          key={shown}
-          navigation={navigation}
-          root={{
-            kind: "term",
-            id: shown,
-            title: query.data.find((term) => term.id === shown)?.name ?? "业务术语",
-          }}
-        />
-      ) : null}
+      <AssetSheet
+        close={() => {
+          setPicked(undefined);
+          if (linked) onCloseLinked();
+        }}
+        navigation={navigation}
+        root={
+          shown && query.data
+            ? {
+                kind: "term",
+                id: shown,
+                title: query.data.find((term) => term.id === shown)?.name ?? "业务术语",
+              }
+            : undefined
+        }
+      />
     </>
   );
 }

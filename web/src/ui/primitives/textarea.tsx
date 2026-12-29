@@ -2,9 +2,13 @@ import type React from "react";
 import { cn } from "#/lib/cn";
 import * as Magpie from "./magpie/components/ui/index";
 
-type TextareaProps = React.ComponentProps<typeof Magpie.Textarea> & { unstyled?: boolean };
+type TextareaProps = React.ComponentProps<typeof Magpie.Textarea> & {
+  unstyled?: boolean;
+  inline?: boolean;
+};
 
-export function Textarea({ className, unstyled, ...props }: TextareaProps) {
+export function Textarea({ className, unstyled, inline, ...props }: TextareaProps) {
+  if (inline) return <Magpie.Textarea className={className} {...props} />;
   return (
     <div className={cn("flex min-w-0", className)} data-slot="textarea-control">
       <Magpie.Textarea

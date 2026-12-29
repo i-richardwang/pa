@@ -1,0 +1,37 @@
+/* The host sets the scale once, inside the portal. Editors own their layout. */
+[data-picker-density="comfortable"] {
+  --pa-search-height: 40px;
+  --pa-picker-placeholder: var(--text-body);
+  --pa-picker-row: 44px;
+  --pa-picker-icon: 36px;
+  --pa-picker-font: var(--text-body);
+  --pa-picker-caption: var(--text-caption);
+  --pa-picker-corner: var(--radius-xl);
+  --pa-picker-results: min(43dvh, 22rem);
+  --pa-picker-action: 36px;
+  --pa-picker-padding: 10px;
+  --pa-picker-action-padding: 12px;
+  --pa-picker-gap: 8px;
+}
+
+/* Give up list space before shrinking search, selections or actions. */
+:where(.pa-query-drawer) > * {
+  flex-shrink: 0;
+}
+.pa-query-drawer {
+  display: flex;
+  flex-direction: column;
+  color: var(--color-ink);
+  font-size: var(--text-body);
+  [data-divider] {
+    position: relative;
+    margin-top: 10px;
+    &::before {
+      content: "";
+      position: absolute;
+      inset: -5px 6px auto;
+      height: 1px;
+      background: var(--color-hairline);
+    }
+  }
+}

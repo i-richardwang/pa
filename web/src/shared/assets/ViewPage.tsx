@@ -8,7 +8,7 @@ import {
 } from "#/queries";
 import { LoadFailure } from "#/shared/LoadFailure";
 import { resolveDimensionTitle } from "#/shared/catalog";
-import { Button, Magpie, MetaList, SheetSection } from "#/ui/index";
+import { Button, MetaList, SheetSection, Row, RowButton, RowList, Skeleton, Tag } from "#/ui/index";
 import { assetLink, PageBody, type PageProps } from "./asset_page";
 import { QueryState } from "./QueryState";
 import { UNSEEN_METRIC_TITLE } from "./units_model";
@@ -40,7 +40,7 @@ export function ViewPage({ id, open, navigation }: PageProps): ReactElement {
         {view.description ? (
           <p className="text-pretty text-primary text-sm leading-6">{view.description}</p>
         ) : null}
-        {view.domain ? <Magpie.Tag className="self-start">{view.domain}</Magpie.Tag> : null}
+        {view.domain ? <Tag className="self-start">{view.domain}</Tag> : null}
         <MetaList
           items={[
             {
@@ -57,40 +57,40 @@ export function ViewPage({ id, open, navigation }: PageProps): ReactElement {
         {units.error ? (
           <LoadFailure error={units.error} retry={() => void units.refetch()} />
         ) : (
-          <Magpie.RowList>
+          <RowList>
             {view.metrics.map((ref) => {
               const unit = units.data?.find((item) => item.id === ref.unit_id);
               const key = ref.as ?? ref.unit_id;
               if (!unit)
                 return (
-                  <Magpie.Row key={key}>
+                  <Row key={key}>
                     {units.isPending ? (
-                      <Magpie.Skeleton className="w-32 h-4" />
+                      <Skeleton className="w-32 h-4" />
                     ) : (
                       <span className="text-secondary text-caption">{UNSEEN_METRIC_TITLE}</span>
                     )}
-                  </Magpie.Row>
+                  </Row>
                 );
               const { title } = unit;
               return (
-                <Magpie.Row key={key}>
+                <Row key={key}>
                   <div className="flex min-w-0 items-center justify-between gap-2">
-                    <Magpie.RowButton
+                    <RowButton
                       onClick={() =>
                         open({ kind: "metric", id: ref.unit_id, version: ref.version, title })
                       }
                     >
                       {title}
-                    </Magpie.RowButton>
+                    </RowButton>
                     <ChevronRightIcon
                       aria-hidden="true"
                       className="size-4 shrink-0 text-secondary"
                     />
                   </div>
-                </Magpie.Row>
+                </Row>
               );
             })}
-          </Magpie.RowList>
+          </RowList>
         )}
       </SheetSection>
     </PageBody>

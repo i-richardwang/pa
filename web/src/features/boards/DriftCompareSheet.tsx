@@ -6,7 +6,6 @@ import { DriftUpgradeActions, type UpgradeTarget } from "#/shared/DriftUpgradeAc
 import { LoadFailure } from "#/shared/LoadFailure";
 import {
   Hint,
-  Magpie,
   useOverlayTarget,
   Sheet,
   SheetDescription,
@@ -15,6 +14,7 @@ import {
   SheetTitle,
   toastManager,
   toastMutationFailure,
+  Spinner,
 } from "#/ui/index";
 import { UPGRADE_CONSEQUENCE, type ViewTile } from "./board_model";
 
@@ -33,9 +33,11 @@ export function DriftCompareSheet({
   canUpgrade: boolean;
   onClose: () => void;
 }): ReactElement {
+  const upgrade = useUpgradeTileMutation();
   const { shown: shownTile, onClosed } = useOverlayTarget(tile);
   return (
     <Sheet
+      busy={upgrade.isPending}
       onClosed={onClosed}
       onOpenChange={(open) => !open && onClose()}
       open={tile != null}
@@ -47,13 +49,20 @@ export function DriftCompareSheet({
       }
     >
       {shownTile ? (
-        <DriftBody boardId={boardId} canUpgrade={canUpgrade} onDone={onClose} tile={shownTile} />
+        <DriftBody
+          upgrade={upgrade}
+          boardId={boardId}
+          canUpgrade={canUpgrade}
+          onDone={onClose}
+          tile={shownTile}
+        />
       ) : null}
     </Sheet>
   );
 }
 
 function DriftBody({
+  upgrade,
   boardId,
   tile,
   canUpgrade,
@@ -62,15 +71,16 @@ function DriftBody({
   boardId: string;
   tile: ViewTile;
   canUpgrade: boolean;
+  upgrade: ReturnType<typeof useUpgradeTileMutation>;
   onDone: () => void;
 }): ReactElement {
   const comparison = useQuery(tileDriftQueryOptions(boardId, tile.id));
-  const upgrade = useUpgradeTileMutation();
   const { data, error } = comparison;
   // What can no longer be replayed has nothing to compare, and an upgrade is the way out of that.
   const drift = (!error && data?.drift) || tile.artifact.drift;
 
   function runUpgrade(target: UpgradeTarget): void {
+    if (upgrade.isPending) return;
     upgrade.mutate(
       { board_id: boardId, tile_id: tile.id, target },
       {
@@ -91,7 +101,7 @@ function DriftBody({
     return (
       <SheetPanel>
         <div className="flex justify-center py-16">
-          <Magpie.Spinner aria-label="正在比较两个版本" size="lg" />
+          <Spinner aria-label="正在比较两个版本" size="lg" />
         </div>
       </SheetPanel>
     );

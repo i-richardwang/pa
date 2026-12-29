@@ -1,15 +1,24 @@
+export type { OverlayControl } from "./magpie/components/ui/contract/overlay";
 export * from "./alert-dialog.tsx";
 export * from "./button.tsx";
 export * from "./checkbox.tsx";
 export * from "./command.tsx";
-export * from "./dialog.tsx";
-export * from "./empty.tsx";
+export {
+  Dialog,
+  DialogRoot,
+  DialogClose,
+  DialogPopup,
+  DialogHeader,
+  DialogFooter as DialogPopupFooter,
+  DialogTitle,
+  DialogPanel,
+} from "./dialog.tsx";
 export * from "./form.tsx";
 export * from "./hint.tsx";
 export * from "./input.tsx";
 export * from "./menu.tsx";
 export * from "./month-picker.tsx";
-export * from "./popover.tsx";
+export { Popover as PopoverRoot, PopoverTrigger, PopoverPopup } from "./popover.tsx";
 export * from "./scroll-area.tsx";
 export * from "./sheet.tsx";
 export * from "./status.ts";
@@ -21,7 +30,47 @@ export * from "./titlebar.tsx";
 export * from "./toast.tsx";
 export * from "./toggle-group.tsx";
 export * from "./tooltip.tsx";
-export * as Magpie from "./magpie/components/ui/index";
+export {
+  Alert,
+  Avatar,
+  CHINESE,
+  CardLink,
+  CardSkeleton,
+  ConfirmDialog,
+  DialogBody,
+  DialogFooter,
+  DialogForm,
+  Empty,
+  Field,
+  IconButton,
+  MenuRadioGroup,
+  MenuSeparator,
+  Popover,
+  ResizeEdge,
+  Row,
+  RowButton,
+  RowList,
+  SIDEBAR_SCRIPT,
+  Segmented,
+  Select,
+  SheetBody,
+  SheetFooter,
+  Skeleton,
+  Spinner,
+  Statistic,
+  StatisticGrid,
+  TORN,
+  TORN_PIECE,
+  Tag,
+  Ticket,
+  TicketPiece,
+  Toolbar,
+  ToolbarButton,
+  TornPieces,
+  Truncate,
+  UiScope,
+  widthWithin,
+} from "./magpie/components/ui/index";
 export {
   composing as isComposingKey,
   useCommittedText,

@@ -23,7 +23,6 @@ import { errorText } from "#/lib/errors";
 import * as Magpie from "#/ui/primitives/magpie/components/ui/index";
 import { Button } from "#/ui/primitives/button";
 import { Checkbox } from "#/ui/primitives/checkbox";
-import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "#/ui/primitives/empty";
 import { ScrollArea } from "#/ui/primitives/scroll-area";
 import { SearchInput } from "./search_input.tsx";
 
@@ -172,11 +171,7 @@ export function OrgTree({
                   );
                 })}
                 {matches.length === 0 && (
-                  <Empty className="py-3 md:py-3">
-                    <EmptyHeader>
-                      <EmptyDescription>未找到匹配的{label}</EmptyDescription>
-                    </EmptyHeader>
-                  </Empty>
+                  <Magpie.Empty className="py-4" title={`未找到匹配的${label}`} />
                 )}
               </div>
             </ScrollArea>
@@ -267,13 +262,10 @@ export function OrgTree({
             })}
           </ul>
           {matches && rows.length === 0 ? (
-            <Empty className="py-4 md:py-4">
-              <EmptyHeader>
-                <EmptyDescription>
-                  未找到匹配的{hasUnifiedOrgNodes ? scopeLabel : "部门"}
-                </EmptyDescription>
-              </EmptyHeader>
-            </Empty>
+            <Magpie.Empty
+              className="py-4"
+              title={`未找到匹配的${hasUnifiedOrgNodes ? scopeLabel : "部门"}`}
+            />
           ) : null}
           {!matches && visibleCount > limit ? (
             <div className="pt-2">
@@ -321,13 +313,7 @@ export function OrgTree({
       ) : null}
 
       {directory && !hasDirectory ? (
-        <Empty className="py-6 md:py-8">
-          <EmptyHeader>
-            <EmptyTitle className="font-normal text-secondary text-xs">
-              暂无可选{scopeLabel}
-            </EmptyTitle>
-          </EmptyHeader>
-        </Empty>
+        <Magpie.Empty className="py-4" title={`暂无可选${scopeLabel}`} />
       ) : null}
 
       {hasDirectory ? (

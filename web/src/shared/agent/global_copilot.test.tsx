@@ -49,6 +49,7 @@ function Page({
       navigated?.push({ href, state });
     },
     navState,
+    "/boards/b1?compare=mom",
   );
   const bindWorkspace = (node: HTMLDivElement | null) => {
     if (node && workspaceWidth !== undefined) {
@@ -214,6 +215,19 @@ describe("布局与会话交接", () => {
     expect(copilot.mentions.map((m) => m.id)).toEqual(["b1"]);
   });
 
+  test("重复新建不会丢失未发送的文字和引用", async () => {
+    const shell = await harness.mount(<Page full visited={[]} />, true, { chatId: null });
+    await harness.rtl.act(async () => {
+      copilot.setDraft("待核对的人数");
+      copilot.addMention({ kind: "card", id: "run1", title: "人数" });
+    });
+    const key = copilot.slotKey;
+    await shell.press("新建对话");
+    expect(copilot.slotKey).toBe(key);
+    expect(copilot.draft).toBe("待核对的人数");
+    expect(copilot.mentions.map((m) => m.title)).toContain("人数");
+  });
+
   test("新对话首轮回执只接管发起请求的本地草稿槽", async () => {
     const changes: unknown[] = [];
     const pending = Promise.withResolvers<ReturnType<typeof receipt>>();
@@ -293,6 +307,7 @@ describe("布局与会话交接", () => {
     expect(copilot.open).toBe(true);
     // Once navigation commits on narrow viewport, overlay hides to reveal the opened chart.
     const objNav = shell.navigated.at(-1)?.state;
+    expect(objNav?.exploreOrigin).toEqual({ label: "上页", href: "/boards/b1?compare=mom" });
     await shell.show(
       <Page
         page={{ label: "卡片", run_id: "run_a" }}
@@ -303,6 +318,8 @@ describe("布局与会话交接", () => {
       />,
     );
     expect(copilot.open).toBe(false);
+    await shell.goTo(board, { restoreDock: true });
+    expect(copilot.open).toBe(true);
   });
 
   test("新对话未发送草稿与首轮失败状态在切到历史会话并返回 /chat 后均可找回", async () => {
@@ -560,6 +577,38 @@ describe("提问的上下文", () => {
     expect(first!.context?.cards).toEqual(["run_a"]);
     expect(again!.context).toEqual(first!.context);
     expect(again!.idempotency_key).not.toBe(first!.idempotency_key);
+  });
+
+  test("自动引用跟随同一分析重算，写过草稿后保留引用，可并列引用同名结果", async () => {
+    const base = { label: "卡片「在职人数」", source: Symbol() };
+    const { goTo, input, type, press, view, send } = await openDrawer({
+      ...base,
+      run_id: "oct",
+      detail: "10 月",
+    });
+    await goTo({ ...base, run_id: "nov", detail: "11 月" });
+    expect(copilot.mentions.map((m) => m.id)).toEqual(["nov"]);
+    await type(input(), "为什么");
+    await goTo({ ...base, run_id: "dec", detail: "12 月" });
+    expect(input().value).toBe("为什么");
+    expect(copilot.mentions.map((m) => m.id)).toEqual(["nov"]);
+    await press("引用当前页");
+    expect(view.getByText("11 月 · 卡片「在职人数」")).toBeTruthy();
+    expect(view.getByText("12 月 · 卡片「在职人数」")).toBeTruthy();
+    harness.server.receipt = receipt(2);
+    await send("为什么两个月的人数不同");
+    expect(harness.server.started[0]!.context).toEqual({ cards: ["nov", "dec"] });
+  });
+
+  test("换卡不替换引用，主动选取的卡片也不随之后重算改变", async () => {
+    const base = { label: "卡片「在职人数」", source: Symbol() };
+    const { goTo, press } = await openDrawer({ ...base, source: Symbol(), run_id: "old" });
+    await goTo({ ...base, run_id: "new" });
+    expect(copilot.mentions.map((m) => m.id)).toEqual(["old"]);
+    await press("移除引用：引用 1 · 卡片「在职人数」");
+    await press("引用当前页");
+    await goTo({ ...base, run_id: "edited" });
+    expect(copilot.mentions.map((m) => m.id)).toEqual(["new"]);
   });
 
   test("移除后重新打开页面保持移除，换页后可主动引用", async () => {

@@ -246,7 +246,9 @@ export function useOverlayParts({ open, onOpenChange, onClosed, busy = false }: 
       },
     },
     outside: { onMouseDown: keepFocus },
-    popup: { ref, finalFocus },
+    // A reopened popup can reuse the same node mid-exit. Reattach the ref to record
+    // this opening’s trigger, keeping the previous trail until focus has returned.
+    popup: { ref: open ? ref : undefined, finalFocus, inert: !open },
     panel,
   }
 }

@@ -14,7 +14,7 @@ import {
 } from "@pa/server/console-protocol";
 import { type ReactElement, type ReactNode, useState } from "react";
 import { copyText } from "#/lib/clipboard";
-import { Button, MetaList, ScrollArea, TextMarkdown, Magpie } from "#/ui/index";
+import { Button, MetaList, ScrollArea, TextMarkdown, Alert } from "#/ui/index";
 import { duplicateTitles } from "../catalog";
 import { CheckList } from "../CheckList";
 import { VISIBILITY_OPTIONS } from "../choice_options";
@@ -274,7 +274,7 @@ export function ProposalChange({
             ]}
           />
           {change.unscoped_text ? (
-            <Magpie.Alert
+            <Alert
               tone="warning"
               role="alert"
               title="团队共享看板的标题、说明与文字内容会按原文向所有查看者展示，不随权限裁剪，请确认不含越权数据"

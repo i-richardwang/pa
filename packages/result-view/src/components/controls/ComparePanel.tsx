@@ -7,6 +7,7 @@ import {
 import { Check, ChevronRight } from "lucide-react";
 import { useState } from "react";
 import { menuItem, field, primaryButton, quietButton, Segmented } from "../control_kit.tsx";
+import { useRowFocus } from "../use_panel_navigation.ts";
 import { FilterEditor } from "../FilterControl.tsx";
 import type { PanelProps } from "./control_props.ts";
 
@@ -90,8 +91,13 @@ function TimeEditor({
   );
 }
 
-export function ComparePanel({ payload, host, edit, close }: PanelProps) {
+export function ComparePanel({ payload, host, edit, navigation, close }: PanelProps) {
   const [panel, setPanel] = useState<"menu" | "slice" | "time">("menu");
+  const { rowRef, restore } = useRowFocus();
+  function back() {
+    restore(panel);
+    setPanel("menu");
+  }
   const kind = payload.comparison?.kind;
   const spec = payload.view_spec.compare_to;
   const time = typeof spec === "object" && ("shift" in spec || !!spec.clock);
@@ -108,35 +114,42 @@ export function ComparePanel({ payload, host, edit, close }: PanelProps) {
     close();
     edit({ compare_to: { filters } });
   };
-  const option = (label: string, active: boolean, onClick: () => void) => (
-    <button type="button" aria-pressed={active} className={menuItem} onClick={onClick}>
+  const option = (
+    label: string,
+    active: boolean,
+    onClick: () => void,
+    ref?: React.Ref<HTMLButtonElement>,
+  ) => (
+    <button ref={ref} type="button" aria-pressed={active} className={menuItem} onClick={onClick}>
       {label}
       {active && <Check className="size-3.5 text-blue-base" />}
     </button>
   );
   const twoYears = !!time && "shift" in spec && "years" in spec.shift && spec.shift.years === -2;
-  if (panel === "time") return <TimeEditor spec={spec} pick={pick} back={() => setPanel("menu")} />;
+  if (panel === "time") return <TimeEditor spec={spec} pick={pick} back={back} />;
   if (panel === "slice")
     return (
       <FilterEditor
         payload={payload}
         host={host}
         applyLabel="应用对照"
-        onCancel={() => setPanel("menu")}
+        onCancel={back}
         onApply={(filter) => compare(filter.column, filter)}
         onCompareAll={compare}
       />
     );
   return (
     <div className="flex flex-col gap-0.5">
+      {navigation}
       {option("无对比", !kind, () => pick(null))}
       {option("同比", kind === "yoy", () => pick("yoy"))}
       {option("环比", kind === "mom", () => pick("mom"))}
       {option("两年前同期", twoYears, () => pick({ shift: { years: -2 } }))}
-      {option("指定对照时间…", !!time && !twoYears, () => setPanel("time"))}
+      {option("指定对照时间…", !!time && !twoYears, () => setPanel("time"), rowRef("time"))}
       {((host.dimensions ?? payload.controls?.dimensions)?.length ?? 0) > 0 && (
         <button
           type="button"
+          ref={rowRef("slice")}
           aria-pressed={kind === "peer" && !time}
           className={menuItem}
           onClick={() => setPanel("slice")}

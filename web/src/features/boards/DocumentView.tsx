@@ -18,7 +18,7 @@ import {
 } from "lucide-react";
 import { createContext, useContext } from "react";
 import { cn } from "#/lib/cn";
-import { Magpie, MenuChoice, MenuItem, PopupSection, RowMenu } from "#/ui/index";
+import { MenuChoice, MenuItem, PopupSection, RowMenu, MenuRadioGroup } from "#/ui/index";
 import { BoardTile } from "./BoardTile";
 import type { BoardViewport } from "./board_model";
 import { documentSpan } from "./document_layout";
@@ -89,7 +89,7 @@ function Figure({ node, editor, getPos, selected, updateAttributes, deleteNode }
       )}
       <div className="absolute top-2 right-2 z-10 rounded-lg bg-page opacity-0 focus-within:opacity-100 has-data-popup-open:opacity-100 group-hover/figure:opacity-100 pointer-coarse:opacity-100">
         <RowMenu label={`${title} 排版`} reveal="always">
-          <Magpie.MenuRadioGroup
+          <MenuRadioGroup
             aria-label="图幅"
             value={node.attrs.span ?? "full"}
             onValueChange={(value) => updateAttributes({ span: value === "full" ? null : value })}
@@ -106,7 +106,7 @@ function Figure({ node, editor, getPos, selected, updateAttributes, deleteNode }
                 {label}
               </MenuChoice>
             ))}
-          </Magpie.MenuRadioGroup>
+          </MenuRadioGroup>
           <PopupSection>
             <MenuItem disabled={!bounds.up} icon={<ArrowUpIcon />} onClick={() => move(-1)}>
               上移

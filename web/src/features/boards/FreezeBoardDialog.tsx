@@ -6,9 +6,14 @@ import {
   ChoiceCards,
   DialogClose,
   Input,
-  Magpie,
   toastManager,
   toastMutationFailure,
+  Button,
+  Dialog,
+  DialogBody,
+  DialogFooter,
+  DialogForm,
+  Field,
 } from "#/ui/index";
 
 /** Locks all views without changing the layout: into a copy by default, or in place. */
@@ -63,7 +68,7 @@ export function FreezeBoardDialog({
   }
 
   return (
-    <Magpie.Dialog
+    <Dialog
       title="定稿"
       description={
         <>
@@ -77,7 +82,7 @@ export function FreezeBoardDialog({
       open={open}
     >
       <FreezeForm asOf={asOf} board={board} pending={pending} onSubmit={submit} />
-    </Magpie.Dialog>
+    </Dialog>
   );
 }
 
@@ -103,8 +108,8 @@ function FreezeForm({
   }
 
   return (
-    <Magpie.DialogForm onSubmit={submit}>
-      <Magpie.DialogBody>
+    <DialogForm onSubmit={submit}>
+      <DialogBody>
         <div className="grid gap-4">
           <ChoiceCards<"clone" | "in_place">
             label="定稿方式"
@@ -121,7 +126,7 @@ function FreezeForm({
             value={mode}
           />
           {mode === "clone" ? (
-            <Magpie.Field
+            <Field
               key="copy"
               validationMode="onSubmit"
               label="副本名称"
@@ -133,24 +138,24 @@ function FreezeForm({
                 readOnly={pending}
                 value={title}
               />
-            </Magpie.Field>
+            </Field>
           ) : (
             <p className="text-caption text-secondary wrap-anywhere">当前页面 · {board.title}</p>
           )}
         </div>
-      </Magpie.DialogBody>
-      <Magpie.DialogFooter>
-        <DialogClose disabled={pending} render={<Magpie.Button variant="ghost" />}>
+      </DialogBody>
+      <DialogFooter>
+        <DialogClose disabled={pending} render={<Button variant="tertiary" />}>
           取消
         </DialogClose>
-        <Magpie.Button
+        <Button
           loading={pending}
           type="submit"
-          variant={mode === "clone" ? "primary" : "danger"}
+          variant={mode === "clone" ? "primary" : "primary-destructive"}
         >
           {mode === "clone" ? "另存为定稿" : "确认定稿"}
-        </Magpie.Button>
-      </Magpie.DialogFooter>
-    </Magpie.DialogForm>
+        </Button>
+      </DialogFooter>
+    </DialogForm>
   );
 }

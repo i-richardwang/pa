@@ -1,10 +1,9 @@
 import type { AdminUser, AuthorizationGrant, PrincipalView } from "@pa/server/console-protocol";
-import { type FormEvent, type ReactElement, useEffect, useId, useState } from "react";
+import { type FormEvent, type ReactElement, useLayoutEffect, useId, useState } from "react";
 import { errorText } from "#/lib/errors";
 import { useCreateUserMutation, useUpdateUserAuthMutation } from "#/queries";
 import {
-  Magpie,
-  useOverlaySession,
+  useOverlayTarget,
   DialogClose,
   Form,
   FormError,
@@ -13,6 +12,16 @@ import {
   PasswordInput,
   SheetSection,
   toastManager,
+  Button,
+  Dialog,
+  DialogBody,
+  DialogFooter,
+  DialogForm,
+  useOverlayDraft,
+  Field,
+  Sheet,
+  SheetBody,
+  SheetFooter,
 } from "#/ui/index";
 import {
   AccessFields,
@@ -47,17 +56,15 @@ export function CreateUserDialog({
   const createMutation = useCreateUserMutation();
   const { reset } = createMutation;
 
-  const [form, setForm] = useState(NEW_USER_FORM);
+  const [form, setForm] = useOverlayDraft(open, NEW_USER_FORM);
   const { name, email, password, ...grant } = form;
   const change = (patch: Partial<CreateUserForm>) => {
     reset();
     setForm((current) => ({ ...current, ...patch }));
   };
 
-  useEffect(() => {
-    if (!open) return;
-    reset();
-    setForm(NEW_USER_FORM);
+  useLayoutEffect(() => {
+    if (open) reset();
   }, [open, reset]);
 
   async function handleSubmit(event: FormEvent): Promise<void> {
@@ -80,20 +87,21 @@ export function CreateUserDialog({
   const error = errorText(createMutation.error);
 
   return (
-    <Magpie.Dialog
+    <Dialog
       busy={createMutation.isPending}
+      onClosed={() => setForm(NEW_USER_FORM)}
       title="新建成员"
       size="lg"
       description={<span className="sr-only">创建账号并设置可查看的数据</span>}
       onOpenChange={onOpenChange}
       open={open}
     >
-      <Magpie.DialogForm onSubmit={(event) => void handleSubmit(event)}>
-        <Magpie.DialogBody>
+      <DialogForm onSubmit={(event) => void handleSubmit(event)}>
+        <DialogBody>
           <div data-expandable-form="" inert={createMutation.isPending}>
             <SheetSection>
               <div className="grid gap-3 sm:grid-cols-2">
-                <Magpie.Field
+                <Field
                   validate={(value) => (String(value).trim() ? null : "请填写姓名")}
                   label="姓名"
                 >
@@ -102,8 +110,8 @@ export function CreateUserDialog({
                     onChange={(event) => change({ name: event.target.value })}
                     value={name}
                   />
-                </Magpie.Field>
-                <Magpie.Field validate={(value) => emailProblem(String(value))} label="邮箱">
+                </Field>
+                <Field validate={(value) => emailProblem(String(value))} label="邮箱">
                   <Input
                     autoCapitalize="none"
                     autoComplete="off"
@@ -111,8 +119,8 @@ export function CreateUserDialog({
                     onChange={(event) => change({ email: event.target.value })}
                     value={email}
                   />
-                </Magpie.Field>
-                <Magpie.Field
+                </Field>
+                <Field
                   className="relative"
                   validate={(value) => passwordProblem(String(value))}
                   label="初始密码（至少 8 位）"
@@ -123,27 +131,24 @@ export function CreateUserDialog({
                     onChange={(event) => change({ password: event.target.value })}
                     value={password}
                   />
-                </Magpie.Field>
+                </Field>
                 <RoleSelect onChange={(next) => change({ role: next })} role={grant.role} />
               </div>
             </SheetSection>
             <AccessFields {...permissions} directory={directory} grant={grant} onChange={change} />
           </div>
-        </Magpie.DialogBody>
+        </DialogBody>
         <FormError>{error}</FormError>
-        <Magpie.DialogFooter>
-          <DialogClose
-            disabled={createMutation.isPending}
-            render={<Magpie.Button variant="ghost" />}
-          >
+        <DialogFooter>
+          <DialogClose disabled={createMutation.isPending} render={<Button variant="tertiary" />}>
             取消
           </DialogClose>
-          <Magpie.Button loading={createMutation.isPending} type="submit" variant="primary">
+          <Button loading={createMutation.isPending} type="submit" variant="primary">
             创建成员
-          </Magpie.Button>
-        </Magpie.DialogFooter>
-      </Magpie.DialogForm>
-    </Magpie.Dialog>
+          </Button>
+        </DialogFooter>
+      </DialogForm>
+    </Dialog>
   );
 }
 
@@ -161,16 +166,34 @@ export function EditAuthorizationSheet({
   onClose,
   ...permissions
 }: EditAuthorizationSheetProps): ReactElement | null {
-  return user ? (
-    <EditAuthorizationSession
-      {...permissions}
-      currentPrincipal={currentPrincipal}
-      directory={directory}
-      key={`${user.id}@${user.revision}`}
-      onClose={onClose}
-      user={user}
-    />
-  ) : null;
+  const { shown, onClosed } = useOverlayTarget(user);
+  const updateMutation = useUpdateUserAuthMutation();
+  const { reset } = updateMutation;
+  useLayoutEffect(() => {
+    if (user) reset();
+  }, [user, reset]);
+  return (
+    <Sheet
+      open={user != null}
+      onOpenChange={(open) => !open && onClose()}
+      onClosed={onClosed}
+      busy={updateMutation.isPending}
+      title={shown?.name}
+      description={shown?.banned ? `${shown.email} · 已停用，恢复后权限生效` : shown?.email}
+    >
+      {shown && (
+        <EditAuthorizationForm
+          {...permissions}
+          currentPrincipal={currentPrincipal}
+          directory={directory}
+          key={`${shown.id}@${shown.revision}`}
+          onClose={onClose}
+          user={shown}
+          updateMutation={updateMutation}
+        />
+      )}
+    </Sheet>
+  );
 }
 
 /** A set can be checked in a different order without changing anyone's access. */
@@ -209,7 +232,8 @@ function changedGrant(before: AuthorizationGrant, after: AuthorizationGrant): st
   return changes;
 }
 
-function EditAuthorizationSession({
+function EditAuthorizationForm({
+  updateMutation,
   user,
   directory,
   currentPrincipal,
@@ -217,10 +241,9 @@ function EditAuthorizationSession({
   ...permissions
 }: Omit<EditAuthorizationSheetProps, "user"> & {
   user: AdminUser;
+  updateMutation: ReturnType<typeof useUpdateUserAuthMutation>;
 }): ReactElement {
-  const session = useOverlaySession(onClose);
   const formId = useId();
-  const updateMutation = useUpdateUserAuthMutation();
   const { reset } = updateMutation;
   const [grant, setGrant] = useState<AuthorizationGrant>(() => ({
     role: user.role,
@@ -252,7 +275,7 @@ function EditAuthorizationSession({
         ...permittedGrant(grant),
       });
       toastManager.add({ type: "success", title: `已更新「${user.name}」的权限` });
-      session.onOpenChange(false);
+      onClose();
     } catch {
       // The form shows why it was turned down.
     }
@@ -261,13 +284,8 @@ function EditAuthorizationSession({
   const error = errorText(updateMutation.error);
 
   return (
-    <Magpie.Sheet
-      {...session}
-      busy={updateMutation.isPending}
-      title={user.name}
-      description={user.banned ? `${user.email} · 已停用，恢复后权限生效` : user.email}
-    >
-      <Magpie.SheetBody>
+    <>
+      <SheetBody>
         <Form id={formId} onSubmit={(event) => void handleSubmit(event)}>
           <div inert={updateMutation.isPending}>
             <SheetSection>
@@ -283,33 +301,33 @@ function EditAuthorizationSession({
             />
           </div>
         </Form>
-      </Magpie.SheetBody>
+      </SheetBody>
       <FormError>{error}</FormError>
-      <Magpie.SheetFooter>
+      <SheetFooter>
         <span
           aria-live="polite"
           className="mr-auto min-w-0 text-pretty text-caption text-secondary tabular-nums"
         >
           {changes.join(" · ")}
         </span>
-        <Magpie.Button
-          disabled={updateMutation.isPending}
-          onClick={() => session.onOpenChange(false)}
+        <Button
+          unavailable={updateMutation.isPending}
+          onClick={onClose}
           type="button"
-          variant="ghost"
+          variant="tertiary"
         >
           取消
-        </Magpie.Button>
-        <Magpie.Button
+        </Button>
+        <Button
           form={formId}
-          disabled={!changes.length}
+          unavailable={!changes.length}
           loading={updateMutation.isPending}
           type="submit"
           variant="primary"
         >
           保存权限
-        </Magpie.Button>
-      </Magpie.SheetFooter>
-    </Magpie.Sheet>
+        </Button>
+      </SheetFooter>
+    </>
   );
 }
