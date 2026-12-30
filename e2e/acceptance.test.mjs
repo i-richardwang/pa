@@ -388,7 +388,7 @@ const MODEL_TURNS = {
           {
             metrics: ["active_headcount"],
             group_by: [],
-            present: { records: true },
+            present: { records: true, kind: "people" },
           },
         ],
       ],
@@ -1444,6 +1444,12 @@ async function verifyAttribution(page, mockLlm) {
 
   // Headcount sums up; its groups' changes are therefore the change itself.
   const panel = stage.getByRole("region", { name: "归因拆解" });
+  const chooseHeadcount = () =>
+    panel
+      .getByRole("group", { name: "选择拆解指标" })
+      .getByRole("button", { name: /在职人数/ })
+      .click();
+  await chooseHeadcount();
   const current = (dimension) => panel.locator(`[data-dimension="${dimension}"]`);
   await panel.locator('[data-breakdown="additive_change"]').waitFor();
   await current("organization_name").waitFor();
@@ -1485,10 +1491,12 @@ async function verifyAttribution(page, mockLlm) {
   await button(panel, "关闭归因拆解").click();
   await panel.waitFor({ state: "detached" });
   await button(readyCard(stage), "归因拆解").click();
+  await chooseHeadcount();
   await chooseDimension("职级", "job_level_band");
   await button(panel, "按此维度查看主卡").click();
   await controlPill(stage, /^分组\s*职级$/).waitFor();
   await button(readyCard(stage), "归因拆解").click();
+  await chooseHeadcount();
   await current("job_level_band").waitFor();
   await panel
     .getByRole("button", { name: /^只看这个群体/ })
@@ -1522,6 +1530,7 @@ async function verifyAttribution(page, mockLlm) {
   await button(group, "返回调整查询").click();
   await button(sheet, "分组").and(page.locator(":focus")).waitFor();
   await button(sheet, "归因拆解").click();
+  await chooseHeadcount();
   await slices.first().waitFor();
   await chooseDimension("部门", "department_name");
   assert.equal(await panel.evaluate((el) => el.scrollWidth <= el.clientWidth), true);
@@ -1552,6 +1561,7 @@ async function verifyAttribution(page, mockLlm) {
   await button(chat, "发送").click();
   const exhibit = chat.getByRole("region", { name: /^卡片 · .*归因拆解$/ });
   await exhibit.locator('[data-breakdown="weighted_change"]').waitFor();
+  assert.equal(await exhibit.locator(".pa-result-sheet").count(), 0);
   assert.ok((await exhibit.locator("[data-slice]").count()) > 0);
   const brief = chat.getByRole("article", { name: "AI 回答" });
   await brief.getByText(attributionLead).waitFor();
@@ -1576,7 +1586,13 @@ async function verifyAttribution(page, mockLlm) {
   await page.keyboard.press("Escape");
   await dialog.waitFor({ state: "hidden" });
 
-  await button(exhibit, "打开原卡片").click();
+  await exhibit.getByRole("button", { name: /放大查看/ }).click();
+  const zoom = page.getByRole("dialog", { name: /全屏预览/ });
+  await zoom.locator('[data-breakdown="weighted_change"]').waitFor();
+  await button(zoom, "在探索中打开").click();
+  await page.waitForURL((url) => url.searchParams.get("run")?.startsWith("attr_"));
+  await stage.locator('[data-breakdown="weighted_change"]').waitFor();
+  await button(stage, "打开原卡片").click();
   await page.waitForURL((url) => url.searchParams.get("run")?.startsWith("attr_") === false);
   await readyCard(stage).locator('section[data-comparison="yoy"]').waitFor({ state: "attached" });
 }
@@ -1601,6 +1617,20 @@ async function verifyInlineRecords(page) {
   await search.and(page.locator(":focus")).waitFor();
   await page.keyboard.press("Escape");
   await list.locator("thead").getByText("全职当量").waitFor();
+  await chat
+    .locator("[data-exhibit]")
+    .getByRole("button", { name: /放大查看/ })
+    .click();
+  const zoom = page.getByRole("dialog", { name: /全屏预览/ });
+  await zoom
+    .getByRole("region", { name: "人员名单" })
+    .locator("thead")
+    .getByText("全职当量")
+    .waitFor();
+  await zoom.locator("[data-drilldown-cell]").first().click();
+  assert.equal(await page.getByRole("dialog", { name: "人员名单" }).count(), 0);
+  await page.keyboard.press("Escape");
+  await zoom.waitFor({ state: "hidden" });
   await button(list, "收起人员名单").click();
   assert.equal(await list.locator("tbody tr").count(), 0);
   await button(list, "展开人员名单").click();
@@ -1613,6 +1643,18 @@ async function verifyInlineRecords(page) {
     await page.getByRole("dialog", { name: /^(人员名单|构成记录|分母记录)$/ }).count(),
     0,
   );
+  await chat
+    .locator("[data-exhibit]")
+    .getByRole("button", { name: /放大查看/ })
+    .click();
+  await button(zoom, "在探索中打开").click();
+  const result = page.getByRole("region", { name: "探索结果" });
+  await result
+    .getByRole("region", { name: "人员名单", exact: true })
+    .locator("tbody tr")
+    .first()
+    .waitFor();
+  assert.equal(await page.getByRole("dialog", { name: "人员名单" }).count(), 0);
 }
 
 async function verifyLongReply(page, mockLlm) {
@@ -5663,11 +5705,12 @@ async function verifyMcpAndWidget(page, baseURL, mcpCall) {
   assert.equal(recordLink.origin, new URL(page.url()).origin);
   assert.equal(recordLink.pathname, "/explore");
   assert.equal(recordLink.searchParams.get("run"), shown.result._meta.payload.run_id);
-  assert.deepEqual([...recordLink.searchParams.keys()].sort(), ["measure", "row", "run"]);
+  assert.deepEqual([...recordLink.searchParams.keys()].sort(), ["records", "run"]);
+  assert.equal(JSON.parse(recordLink.searchParams.get("records"))[0].kind, "people");
   assert.equal(await page.evaluate(() => window.__widgetToolCalls.length), 0);
   const records = await page.context().newPage();
   await records.goto(recordLink.href);
-  const details = records.getByRole("dialog", { name: "人员名单" });
+  const details = records.getByRole("region", { name: "人员名单", exact: true });
   await details.locator("thead").getByText("员工姓名").waitFor();
   await details.locator("tbody tr").first().waitFor();
   await records.close();
@@ -5706,11 +5749,34 @@ async function verifyMcpAndWidget(page, baseURL, mcpCall) {
     await showCard(result._meta);
     return result._meta;
   };
+  const named = await queryCard({ group_by: [], present: { records: true, kind: "people" } });
+  assert.deepEqual(named.records, [{ measure: "active_headcount", row: 0, kind: "people" }]);
+  const rosterAction = widget.getByRole("button", {
+    name: "在 PA Studio 中查看人员名单",
+    exact: true,
+  });
+  await rosterAction.click();
+  await page.waitForFunction(
+    (run) => new URL(window.__recordLink).searchParams.get("run") === run,
+    named.payload.run_id,
+  );
+  assert.equal(await widget.getByText("员工姓名", { exact: true }).count(), 0);
+  assert.deepEqual(
+    JSON.parse(new URL(await page.evaluate(() => window.__recordLink)).searchParams.get("records")),
+    named.records,
+  );
+  const rosterUrl = await page.evaluate(() => window.__recordLink);
+  await page.evaluate(() => {
+    window.__recordLink = null;
+  });
+  await widget.locator('[data-drilldown-cell="true"]').first().click();
+  await page.waitForFunction((url) => window.__recordLink === url, rosterUrl);
   const sliced = await queryCard({
     group_by: ["job_level_band"],
     filters: [{ column: "organization_name", value: "产品与技术事业部" }],
   });
   // The widget's query controls are the card's own: the same pills and popups as the web console.
+  await rosterAction.waitFor({ state: "hidden" });
   const pick = (name, popup) => openControl(widget, widget, name, popup);
   const add = (name, popup) => addControl(widget, widget, name, popup);
   const remove = widget.getByRole("button", { name: /移除筛选/ });
@@ -5958,8 +6024,15 @@ async function verifyMcpAndWidget(page, baseURL, mcpCall) {
     metrics: ["active_headcount", turnoverRate],
     group_by: [],
     compare_to: "yoy",
+    present: { records: ["active_headcount"], kind: "people" },
   });
+  await rosterAction.waitFor();
   await button(widget, "归因拆解").click();
+  await rosterAction.waitFor({ state: "hidden" });
+  await widget
+    .getByRole("group", { name: "选择拆解指标" })
+    .getByRole("button", { name: /在职人数/ })
+    .click();
   await widget.locator('[data-breakdown="additive_change"]').waitFor();
   const lastCall = () => page.evaluate(() => window.__widgetToolCalls.at(-1));
   const token = { run_id: explained.payload.run_id, widget_token: explained.widget_token };
@@ -6036,6 +6109,10 @@ async function verifyMcpAndWidget(page, baseURL, mcpCall) {
     assert.equal(await widget.getByRole("alert").count(), 0);
   };
   await button(widget, "归因拆解").click();
+  await widget
+    .getByRole("group", { name: "选择拆解指标" })
+    .getByRole("button", { name: /年龄/ })
+    .click();
   await switchSources();
   const { result: ageSplit } = await mcpCall("tools/call", {
     name: "explain",

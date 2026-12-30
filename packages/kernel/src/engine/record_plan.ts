@@ -322,7 +322,6 @@ export function checkDrillPlan(
     nodes.push(planned);
   }
   nodes.reverse();
-  const keys = new Set([...groups, rel.primary_key]);
   return {
     ok: true,
     checked: {
@@ -336,8 +335,7 @@ export function checkDrillPlan(
       clock,
       fields,
       row_filter: measureRowFilter(measure, rel),
-      unique_entity:
-        !!rel.primary_key && rel.unique_keys.some((key) => key.every((k) => keys.has(k))),
+      unique_entity: lineage.unique_entity,
       accessed_sources: mergeAccessed(...reads),
     },
   };

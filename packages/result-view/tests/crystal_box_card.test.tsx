@@ -264,14 +264,14 @@ test("名单显示目标读数的筛选和度量条件，分母记录排除分�
 
 test("单个数字的操作区分人员名单、分母和构成记录，外部宿主只提供跳转", async () => {
   const cells: CrystalDrillCell[] = [];
-  const card = (kind: "records" | "denominator", people = false): CrystalBoxPayload => ({
+  const card = (kind: "records" | "denominator" | "people"): CrystalBoxPayload => ({
     ...pointCard,
-    columns: [{ ...pointCard.columns[1]!, drilldown: { kind, people, dimensions: [] } }],
+    columns: [{ ...pointCard.columns[1]!, drilldown: { kind, dimensions: [] } }],
     rows: [{ headcount: { value: 3 } }],
   });
   const local = { drilldown: (cell: CrystalDrillCell) => cells.push(cell) };
   const { container, rerender, getByRole } = render(
-    <CrystalBoxCard payload={card("records", true)} host={local} />,
+    <CrystalBoxCard payload={card("people")} host={local} />,
   );
   expect(container.querySelector("[data-drilldown-cell]")?.getAttribute("title")).toContain(
     "人员名单",
@@ -288,7 +288,7 @@ test("单个数字的操作区分人员名单、分母和构成记录，外部�
   rerender(
     <CrystalBoxCard
       payload={{
-        ...card("records", true),
+        ...card("people"),
         rows: [{ headcount: { value: null, suppressed: true } }],
       }}
       host={local}

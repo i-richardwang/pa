@@ -1,4 +1,4 @@
-import type { Scalar, ScalarType } from "@pa/kernel/protocol";
+import type { RecordKind, Scalar, ScalarType } from "@pa/kernel/protocol";
 
 export interface DrilldownColumn {
   key: string;
@@ -14,7 +14,7 @@ export interface DrilldownPage {
   title: string;
   measure: string;
   measure_title: string;
-  kind: "records" | "denominator";
+  kind: RecordKind;
   unique_entity: boolean;
   scope: "cell" | "overall";
   coordinates: { key: string; title: string; value: Scalar }[];

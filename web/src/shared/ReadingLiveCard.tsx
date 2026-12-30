@@ -1,9 +1,9 @@
-import { hasDrilldown } from "@pa/kernel/protocol";
+import type { RecordCell } from "@pa/kernel/protocol";
 import { ReadingCard, type ReadingCardHost, type ReadingCardProps } from "@pa/result-view";
-import { type ReactElement, useState } from "react";
+import type { ReactElement } from "react";
 import { definitionHost } from "#/shared/definition_host";
 import { toastManager, isolateWorkspace } from "#/ui/index";
-import { type DrillTarget, RecordsSheet } from "./RecordsSheet";
+import { useRecordAccess } from "./RecordAnswer";
 import { useCardExportCsv } from "./use_card_export_csv";
 
 export function useReadingExport() {
@@ -17,6 +17,7 @@ export function useReadingExport() {
 export function ReadingLiveCard({
   payload,
   allowDrilldown = true,
+  records,
   onExplore,
   exportCsv,
   tools,
@@ -25,14 +26,14 @@ export function ReadingLiveCard({
 }: Omit<ReadingCardProps, "host"> &
   Pick<ReadingCardHost, "onExplore" | "exportCsv"> & {
     allowDrilldown?: boolean;
+    records?: RecordCell[];
   }): ReactElement {
-  const [drill, setDrill] = useState<DrillTarget | null>(null);
-  const enabled = allowDrilldown && hasDrilldown(payload);
-  if (drill && (!enabled || drill.payload !== payload)) setDrill(null);
+  const access = useRecordAccess(payload, records, allowDrilldown);
   return (
     <>
       <ReadingCard
         {...frame}
+        supplement={access.supplement}
         tools={tools}
         pickerSlot={tools === null ? null : pickerSlot}
         payload={payload}
@@ -41,10 +42,10 @@ export function ReadingLiveCard({
           isolatePreview: isolateWorkspace,
           exportCsv,
           onExplore,
-          drilldown: enabled ? (cell) => setDrill({ payload, cell }) : undefined,
+          drilldown: access.drilldown,
         }}
       />
-      {enabled && <RecordsSheet onClose={() => setDrill(null)} target={drill} />}
+      {access.sheet}
     </>
   );
 }

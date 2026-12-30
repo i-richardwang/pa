@@ -65,3 +65,5 @@ export { ReadingCard, RecordConditions, type ReadingCardProps } from "./componen
 
 export { usePanelNavigation } from "./components/use_panel_navigation.ts";
 export { GroupPicker } from "./components/controls/GroupPanel.tsx";
+
+export { RecordLinks } from "./components/RecordLinks.tsx";

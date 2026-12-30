@@ -3,12 +3,17 @@ import {
   type CardHostContext,
   type CardPayload,
   CardPayloadSchema,
+  RecordCellsSchema,
+  type RecordCell,
   parseConsoleRunUrl,
+  consoleAttributionUrl,
+  isAttributionId,
   type CrystalAgentHandoff,
   type CrystalBoxPayload,
   isAttribution,
   PRODUCT_NAME,
   recordLink,
+  recordTarget,
   type RankingConflict,
 } from "@pa/kernel/protocol";
 import { type CardHost, type CardVisit, cardVisit, type DrillHistoryEntry } from "@pa/result-view";
@@ -47,9 +52,11 @@ export const EXPORTING_NOTICE = "正在导出 CSV…";
 
 type CrystalWidgetState = HostShellState & {
   payload: CardPayload | null;
+  records?: RecordCell[];
   /** Explicit presentation-layer visit for a CrystalBoxPayload (null for attributions or empty). */
   visit: CardVisit | null;
   context: CardHostContext | null;
+  attributionUrl?: string;
   /** Authorizes this card's tool calls when the host can relay them. */
   widgetToken: string | null;
   /** Counts the results the conversation delivered; an edit of the card on screen keeps it. */
@@ -63,6 +70,8 @@ type CrystalWidgetState = HostShellState & {
 };
 
 const CARD_RESET = {
+  records: undefined,
+  attributionUrl: undefined,
   context: null,
   widgetToken: null,
   refusal: null,
@@ -282,7 +291,13 @@ export function createCrystalCard(
         return show({ payload: null, error: null, status: SILENT_STATUS });
       const parsed = CardPayloadSchema.safeParse(params._meta?.payload);
       if (!parsed.success) return fail("分析结果无法显示。");
+      const records = RecordCellsSchema.optional().safeParse(params._meta?.records);
+      if (!records.success || (records.data && isAttribution(parsed.data)))
+        return fail("明细位置无效。");
       show({
+        records: records.data,
+        attributionUrl:
+          typeof params._meta?.console_url === "string" ? params._meta.console_url : undefined,
         payload: parsed.data,
         context: widgetContextFrom(params),
         widgetToken: widgetTokenFrom(params),
@@ -307,23 +322,17 @@ export function createCrystalCard(
   } satisfies ConnectHostShellHandlers;
 
   /** Navigation stays on the host bridge. No record request or credential crosses it. */
-  function recordOpener(state: CrystalWidgetState): CardHost["openRecordsLink"] {
+  function consoleActions(
+    state: CrystalWidgetState,
+  ): Pick<CardHost, "openRecordsLink"> & { onExplore?: (id: string, dimension?: string) => void } {
     const { payload, context } = state;
-    const address = context?.console_url;
-    if (
-      !payload ||
-      isAttribution(payload) ||
-      !address ||
-      !app.openLink ||
-      !state.capabilities?.openLinks ||
-      !parseConsoleRunUrl(address, payload.run_id)
-    )
-      return;
+    if (!payload || !app.openLink || !state.capabilities?.openLinks) return {};
+    const address = isAttribution(payload) ? state.attributionUrl : context?.console_url;
+    const base = address && parseConsoleRunUrl(address, payload.run_id);
+    if (!base) return {};
     const screen = onScreen;
-    return async ({ measure, row }) => {
-      if (!screen || !cards.isCurrent(screen)) return;
-      const url = recordLink(address, payload, measure, row);
-      if (!url) return;
+    const open = async (url?: string) => {
+      if (!url || !screen || !cards.isCurrent(screen)) return;
       store.set({ actionError: null });
       try {
         const result = await app.openLink!({ url }, { signal: screen.signal });
@@ -334,12 +343,25 @@ export function createCrystalCard(
       if (cards.isCurrent(screen))
         store.set({ actionError: `未能打开 ${PRODUCT_NAME}，请在对话中获取查看链接。` });
     };
+    return isAttribution(payload)
+      ? {
+          onExplore: (id, dimension) => {
+            if (isAttributionId(id)) return open(consoleAttributionUrl(base.origin, id, dimension));
+          },
+        }
+      : {
+          openRecordsLink: (position) => {
+            const cell =
+              "kind" in position ? position : recordTarget(payload, position, state.records);
+            if (cell) return open(recordLink(base.href, payload, cell));
+          },
+        };
   }
 
-  function host(state: CrystalWidgetState): CardHost {
+  function host(state: CrystalWidgetState): CardHost & ReturnType<typeof consoleActions> {
     const { context } = state;
     return {
-      openRecordsLink: recordOpener(state),
+      ...consoleActions(state),
       ...(serverToken(state) && {
         edit: rerunCard,
         metricRecipe: (measure, signal) =>

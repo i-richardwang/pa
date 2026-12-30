@@ -515,7 +515,11 @@ test("对比表只对可下钻的当前列和当前整体行开放明细下钻�
     column.key === "headcount"
       ? {
           ...column,
-          drilldown: { kind: "records" as const, dimensions: ["org_name"], overall: true },
+          drilldown: {
+            kind: "people" as const,
+            dimensions: ["org_name"],
+            overall: "records" as const,
+          },
         }
       : column,
   );
@@ -542,6 +546,8 @@ test("对比表只对可下钻的当前列和当前整体行开放明细下钻�
     container.querySelectorAll('[data-stage="table"] tfoot [data-drilldown-cell="true"]'),
   );
   expect(overallButtons.map((button) => button.textContent)).toEqual(["1,999"]);
+  expect(bodyButtons[0]!.getAttribute("title")).toContain("人员名单");
+  expect(overallButtons[0]!.getAttribute("title")).toContain("构成记录");
   const cell = bodyButtons[0]!.closest("td")!;
   expect(cell.querySelectorAll("button")).toHaveLength(1);
   expect(container.querySelector('tbody [aria-label*="定位"]')).toBeNull();

@@ -1,3 +1,4 @@
+import { consoleRunUrl } from "@pa/kernel/protocol";
 import assert from "node:assert/strict";
 import { test } from "bun:test";
 import { InMemoryTransport } from "@modelcontextprotocol/server";
@@ -121,15 +122,82 @@ test("an external MCP host gets the built-in agent's instructions, tools, schema
       assert.notEqual(reply.isError, true, JSON.stringify(reply.content));
       const result = reply.structuredContent as Record<string, unknown>;
       assert.notEqual((result.presentation as { mode: string }).mode, "records");
+      const cells = [{ measure: "headcount", row: 0, kind: "people" as const }];
+      const answerUrl = consoleRunUrl("https://pa.example", String(result.run_id), cells);
       assert.deepEqual(result.record_actions, [
         {
           measure: "headcount",
           kind: "people",
-          url: `https://pa.example/explore?run=${result.run_id}&measure=headcount&row=0`,
+          url: answerUrl,
         },
       ]);
       assert.doesNotMatch(JSON.stringify(reply), /Person [0-9]+|drillable_measures|can_drilldown/);
-      assert.equal("records" in (reply._meta as object), false);
+
+      assert.deepEqual((reply._meta as { records: unknown }).records, cells);
+      assert.deepEqual(result.requested_records, cells);
+      assert.equal(result.console_url, answerUrl);
+      assert.equal(empty.requested_records, undefined);
+      const summary = await query({ from: singleRow.run_id, present: true });
+      assert.equal("records" in (summary._meta as object), false);
+      const named = await query({
+        from: singleRow.run_id,
+        present: { records: true, kind: "people" },
+      });
+      assert.deepEqual((named._meta as { records: unknown }).records, [
+        { measure: "headcount", row: 0, kind: "people" },
+      ]);
+      assert.equal((named.structuredContent as { run_id: string }).run_id, singleRow.run_id);
+      const all = { op: "count_distinct", column: "employee_id" };
+      const high = { ...all, where: "perf_rating = 'A'" };
+      const ratio = { op: "safe_ratio", numerator: high, denominator: all };
+      const share = {
+        metrics: [
+          {
+            aggregate: {
+              title: "高绩效占比",
+              source: "staff",
+              time: "at(clock)",
+              measures: { ratio },
+            },
+          },
+        ],
+        clock: "2026-10",
+      };
+      for (const kind of [undefined, "people"]) {
+        const mismatch = await query({ ...share, present: { records: true, kind } });
+        assert.equal(mismatch.isError, true);
+        assert.match(JSON.stringify(mismatch.content), /分母记录.*人数指标/);
+      }
+      const people = await both("query", {
+        clock: "2026-10",
+        metrics: [
+          {
+            aggregate: {
+              title: "高绩效与全员",
+              source: "staff",
+              time: "at(clock)",
+              measures: { high, all },
+            },
+          },
+        ],
+        present: { records: ["high", "all", "high"], kind: "people" },
+      });
+      const pair = [
+        { measure: "high", row: 0, kind: "people" },
+        { measure: "all", row: 0, kind: "people" },
+      ];
+      assert.deepEqual(people.rows, [{ high: 3, all: 10 }]);
+      assert.deepEqual(people.requested_records, pair);
+      assert.deepEqual(
+        JSON.parse(new URL(String(people.console_url)).searchParams.get("records")!),
+        pair,
+      );
+      assert.doesNotMatch(JSON.stringify(people), /Person [0-9]+/);
+      const denominator = await both("query", {
+        ...share,
+        present: { records: true, kind: "denominator" },
+      });
+      assert.match(JSON.stringify(denominator.record_actions), /denominator/);
       const grouped = await both("query", {
         clock: "2026-10",
         metrics: [
@@ -157,7 +225,13 @@ test("an external MCP host gets the built-in agent's instructions, tools, schema
       });
       assert.equal("answer_hint" in total, false);
       assert.deepEqual(total.record_actions, [
-        { measure: "departures", kind: "records", url: `${url}&measure=departures&row=overall` },
+        {
+          measure: "departures",
+          kind: "records",
+          url: consoleRunUrl("https://pa.example", String(grouped.run_id), [
+            { measure: "departures", row: "overall", kind: "records" },
+          ]),
+        },
       ]);
       const compared = await both("query", { ...input, compare_to: "mom" });
       const { columns } = await both("create_export", { run_id: compared.run_id });
@@ -184,6 +258,7 @@ test("an external MCP host gets the built-in agent's instructions, tools, schema
         dimensions: ["org_name"],
       });
       assert.equal(explained.answer_hint, ANSWER_HINT);
+      assert.equal(explained.console_url, `https://pa.example/explore?run=${explained.run_id}`);
       const silentExplain = await both("explain", {
         run_id: overallStaff.run_id,
         dimensions: ["org_name"],

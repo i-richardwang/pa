@@ -170,6 +170,7 @@ export function TableStage({
       <ValueCell
         cell={cell}
         column={column}
+        position={position}
         decimals={decimals.get(column.key)}
         onDrill={
           onDrill && original(column.key) && drillableCell(payload, column.key, position)

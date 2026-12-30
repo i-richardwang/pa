@@ -1,6 +1,12 @@
 import "./widget.css";
 import { configureProtocolLocale, isAttribution, PRODUCT_NAME } from "@pa/kernel/protocol";
-import { applyDocumentTheme, AttributionCard, CrystalBoxCard, LoadingMark } from "@pa/result-view";
+import {
+  RecordLinks,
+  applyDocumentTheme,
+  AttributionCard,
+  CrystalBoxCard,
+  LoadingMark,
+} from "@pa/result-view";
 import { StrictMode, useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { copyText } from "#/lib/clipboard";
@@ -56,9 +62,23 @@ function HostedCrystalWidget() {
   return (
     <div {...frame}>
       {isAttribution(state.payload) ? (
-        <AttributionCard attribution={state.payload} host={host} key={state.delivery} />
+        <AttributionCard
+          onExplore={host.onExplore}
+          attribution={state.payload}
+          host={host}
+          key={state.delivery}
+        />
       ) : (
         <CrystalBoxCard
+          supplement={
+            state.records && (
+              <RecordLinks
+                payload={state.payload}
+                cells={state.records}
+                open={host.openRecordsLink}
+              />
+            )
+          }
           drillPath={state.visit?.drillPath}
           host={host}
           key={state.delivery}

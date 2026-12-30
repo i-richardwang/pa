@@ -83,7 +83,7 @@ const at = (clock: string, more: object = {}) => call("query", { ...QUERY, clock
 // ---------------------------------------------------------------------------------------------
 // Cards
 
-test("同一次统计可在下一轮展示名单，实时事件和历史只携带单元格定位", () =>
+test("同一次统计可在下一轮展示名单，实时事件和历史只携带明细引用", () =>
   withKernel(async ({ service, db }) => {
     const p = PRINCIPALS.detailD11;
     const { provider, requests } = scripted([
@@ -97,7 +97,7 @@ test("同一次统计可在下一轮展示名单，实时事件和历史只携�
     const { session_id } = first;
     const receipt = await agent.start(p, { message: "看名单", session_id });
     const events = await collect(agent.follow(p, receipt.turn_id));
-    const cell = { measure: "headcount", row: 0 };
+    const cell = { measure: "headcount", row: 0, kind: "people" };
     const [ref] = ofType(events, "card_ref");
     assert.deepEqual(ref?.records, [cell]);
     assert.equal(ref?.run_id, first.cards![0]!.run_id);
@@ -146,7 +146,11 @@ test("同轮同一统计的多份名单按请求顺序去重，静默查询不�
       () => [
         call(
           "query",
-          { clock: "2026-10", metrics: [{ aggregate }], present: { records: ["everyone"] } },
+          {
+            clock: "2026-10",
+            metrics: [{ aggregate }],
+            present: { records: ["everyone"], kind: "people" },
+          },
           "first",
         ),
       ],
@@ -163,7 +167,7 @@ test("同轮同一统计的多份名单按请求顺序去重，静默查询不�
     const agent = agentFor(service, db, provider);
     const receipt = await agent.start(p, { message: "在职和高绩效名单" });
     const events = await collect(agent.follow(p, receipt.turn_id));
-    const cells = ["everyone", "high"].map((measure) => ({ measure, row: 0 }));
+    const cells = ["everyone", "high"].map((measure) => ({ measure, row: 0, kind: "people" }));
     assert.deepEqual(
       ofType(events, "card_ref").map((c) => c.records),
       [cells.slice(0, 1), cells],
@@ -174,13 +178,6 @@ test("同轮同一统计的多份名单按请求顺序去重，静默查询不�
       [cells],
     );
     assert.deepEqual((await lastTurn(agent, p, receipt.session_id)).cards, cards);
-    db.prepare(
-      "UPDATE kernel_agent_turn_run SET record_cell_json=? WHERE turn_id=? AND presented",
-    ).run(JSON.stringify(cells[0]), receipt.turn_id);
-    assert.deepEqual(
-      (await lastTurn(agent, p, receipt.session_id)).cards![0]!.records,
-      cells.slice(0, 1),
-    );
   }));
 
 test("读取含追问操作字段的对话时，按已授权卡片生成当前建议", () =>

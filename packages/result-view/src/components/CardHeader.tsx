@@ -117,6 +117,7 @@ export function CardHeader({
   settings,
   overflow,
   saveSource,
+  hasRecords,
   attribution,
   children,
 }: {
@@ -132,6 +133,7 @@ export function CardHeader({
   overflow: MenuEntry[];
   /** Immutable snapshot of the reader's saveable presentation state. */
   saveSource: SaveSource;
+  hasRecords?: boolean;
   /** The attribution panel of a card that can be explained. */
   attribution?: Disclosure & { toggle: () => void; trigger: React.Ref<HTMLButtonElement> };
   /** Provenance of derived measures. */
@@ -171,8 +173,18 @@ export function CardHeader({
       : [];
   const saving = (save: CardHost["saveView"]) => save && (() => save(saveSource));
   const saves = [
-    ...action("save", "存为视图", <BookmarkPlus />, saving(host.saveView)),
-    ...action("pin", "添加到看板", <LayoutDashboard />, saving(host.pinToBoard)),
+    ...action(
+      "save",
+      hasRecords ? "将汇总存为视图" : "存为视图",
+      <BookmarkPlus />,
+      saving(host.saveView),
+    ),
+    ...action(
+      "pin",
+      hasRecords ? "将汇总添加到看板" : "添加到看板",
+      <LayoutDashboard />,
+      saving(host.pinToBoard),
+    ),
   ];
   const others: MenuEntry[] = [
     ...overflow,
@@ -184,8 +196,8 @@ export function CardHeader({
     ...(!kit ? saves : []),
     ...action("saveMetric", "存为个人指标", <Save />, host.saveMetric),
     ...action("certify", "发布为官方指标", <ShieldCheck />, host.certify),
-    ...action("copy", "复制表格", <Copy />, actions.copyTable),
-    ...action("export", "导出 CSV", <Download />, actions.exportCsv),
+    ...action("copy", hasRecords ? "复制汇总表" : "复制表格", <Copy />, actions.copyTable),
+    ...action("export", hasRecords ? "导出汇总 CSV" : "导出 CSV", <Download />, actions.exportCsv),
   ];
   if (kit) {
     const group = (key: string) =>

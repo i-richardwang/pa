@@ -16,7 +16,7 @@ import {
   type KernelRow,
   type OrgClause,
 } from "@pa/kernel";
-import { hasDrilldown, type ScopedOrgScope } from "@pa/kernel/protocol";
+import { consoleRunUrl, hasDrilldown, type ScopedOrgScope } from "@pa/kernel/protocol";
 import {
   compileEffectiveAccess,
   recordedRunViewer,
@@ -634,6 +634,7 @@ test("inspectRecords enforces every drilldown gate, RLS and cell filters without
   withKernel(async ({ service, db, publish }) => {
     const run = ok(await certified(service, admin));
     const page = await service.drilldown.inspectRecords(admin, {
+      kind: "people",
       run_id: run.run_id,
       measure: "headcount",
       row: 0,
@@ -648,6 +649,7 @@ test("inspectRecords enforces every drilldown gate, RLS and cell filters without
     assert.ok(page.columns.some((c) => c.key === "employee_name"));
     assert.ok(page.columns.some((c) => c.key === "perf_rating"));
     const next = await service.drilldown.inspectRecords(admin, {
+      kind: "people",
       run_id: run.run_id,
       measure: "headcount",
       row: 0,
@@ -658,6 +660,7 @@ test("inspectRecords enforces every drilldown gate, RLS and cell filters without
 
     const deptRun = ok(await certified(service, detailD11));
     const scoped = await service.drilldown.inspectRecords(detailD11, {
+      kind: "people",
       run_id: deptRun.run_id,
       measure: "headcount",
       row: 0,
@@ -669,6 +672,7 @@ test("inspectRecords enforces every drilldown gate, RLS and cell filters without
     assert.ok(!scoped.columns.some((c) => c.key === "perf_rating"));
     await rejectsWith(
       service.drilldown.inspectRecords(admin, {
+        kind: "people",
         run_id: deptRun.run_id,
         measure: "headcount",
         row: 0,
@@ -679,6 +683,7 @@ test("inspectRecords enforces every drilldown gate, RLS and cell filters without
     const analystRun = ok(await certified(service, analystA));
     await rejectsWith(
       service.drilldown.inspectRecords(analystA, {
+        kind: "people",
         run_id: analystRun.run_id,
         measure: "headcount",
         row: 0,
@@ -701,6 +706,7 @@ test("inspectRecords enforces every drilldown gate, RLS and cell filters without
     );
     await rejectsWith(
       service.drilldown.inspectRecords(admin, {
+        kind: "people",
         run_id: run.run_id,
         measure: "headcount",
         row: 999,
@@ -710,6 +716,7 @@ test("inspectRecords enforces every drilldown gate, RLS and cell filters without
     );
     await rejectsWith(
       service.drilldown.inspectRecords(admin, {
+        kind: "people",
         run_id: run.run_id,
         measure: "headcount",
         row: 0,
@@ -722,6 +729,7 @@ test("inspectRecords enforces every drilldown gate, RLS and cell filters without
     const deptCells = ok(await defineAndQuery(service, admin, byDepartment, "2026-10"));
     await rejectsWith(
       service.drilldown.inspectRecords(admin, {
+        kind: "people",
         run_id: deptCells.run_id,
         measure: "headcount",
         row: deptCells.rows.findIndex((r) => r.department_id?.value === "D21"),
@@ -751,6 +759,7 @@ test("inspectRecords enforces every drilldown gate, RLS and cell filters without
     assert.equal(hasDrilldown(renamedDept), true);
     await rejectsWith(
       service.drilldown.inspectRecords(admin, {
+        kind: "people",
         run_id: renamedDept.run_id,
         measure: "headcount",
         row: renamedDept.rows.findIndex((r) => r.dept?.value === "D21"),
@@ -759,6 +768,7 @@ test("inspectRecords enforces every drilldown gate, RLS and cell filters without
       "FORBIDDEN",
     );
     const renamedD10 = await service.drilldown.inspectRecords(admin, {
+      kind: "people",
       run_id: renamedDept.run_id,
       measure: "headcount",
       row: renamedDept.rows.findIndex((r) => r.dept?.value === "D10"),
@@ -782,6 +792,7 @@ test("inspectRecords enforces every drilldown gate, RLS and cell filters without
     assert.equal(
       (
         await service.drilldown.inspectRecords(admin, {
+          kind: "people",
           run_id: filteredAfterAgg.run_id,
           measure: "headcount",
           row: 0,
@@ -797,6 +808,7 @@ test("inspectRecords enforces every drilldown gate, RLS and cell filters without
     );
     await rejectsWith(
       service.drilldown.inspectRecords(admin, {
+        kind: "people",
         run_id: series.run_id,
         measure: "headcount",
         row: 0,
@@ -806,6 +818,7 @@ test("inspectRecords enforces every drilldown gate, RLS and cell filters without
       "VALIDATION_ERROR",
     );
     const september = await service.drilldown.inspectRecords(admin, {
+      kind: "people",
       run_id: series.run_id,
       measure: "headcount",
       row: 0,
@@ -838,6 +851,7 @@ test("inspectRecords enforces every drilldown gate, RLS and cell filters without
     assert.equal(hasDrilldown(survey), false);
     await rejectsWith(
       service.drilldown.inspectRecords(admin, {
+        kind: "records",
         run_id: survey.run_id,
         measure: "avg_score",
         row: 0,
@@ -868,6 +882,7 @@ test("inspectRecords enforces every drilldown gate, RLS and cell filters without
     assert.equal(hasDrilldown(plan), false);
     await rejectsWith(
       service.drilldown.inspectRecords(admin, {
+        kind: "people",
         run_id: plan.run_id,
         measure: "planned",
         row: 0,
@@ -879,6 +894,7 @@ test("inspectRecords enforces every drilldown gate, RLS and cell filters without
     await publish(VINTAGE_2);
     await rejectsWith(
       service.drilldown.inspectRecords(admin, {
+        kind: "people",
         run_id: run.run_id,
         measure: "headcount",
         row: 0,
@@ -1266,6 +1282,7 @@ test("output grain and drill lineage are enforced statically and by a live suppo
     assert.equal(hasDrilldown(deptsOnly), false);
     await rejectsWith(
       service.drilldown.inspectRecords(admin, {
+        kind: "people",
         run_id: deptsOnly.run_id,
         measure: "department_id",
         row: 0,
@@ -1326,8 +1343,9 @@ test("record defaults follow the target measure, filter and group without changi
         "2026-10",
       ),
     );
-    const inspect = async (measure: string) => {
+    const inspect = async (measure: string, kind = "people") => {
       const page = await service.drilldown.inspectRecords(user, {
+        kind,
         run_id: result.run_id,
         measure,
         row: 0,
@@ -1348,7 +1366,7 @@ test("record defaults follow the target measure, filter and group without changi
     grant(false, true);
     assert.deepEqual((await inspect("everyone")).initial, ["employee_id", "job_level", "org_name"]);
     grant(false, false);
-    assert.deepEqual((await inspect("everyone")).initial, ["job_level", "org_name"]);
+    assert.deepEqual((await inspect("everyone", "records")).initial, ["job_level", "org_name"]);
   }));
 
 test("each measure opens exactly its own records, including subset denominators", () =>
@@ -1371,6 +1389,7 @@ test("each measure opens exactly its own records, including subset denominators"
     const ids = async (run_id: string, measure = "people") =>
       (
         await service.drilldown.inspectRecords(admin, {
+          kind: measure === "p5_share" ? "denominator" : "people",
           run_id,
           measure,
           row: 0,
@@ -1428,7 +1447,8 @@ test("a tightened threshold is enforced on the records of a filtered measure, no
       ),
     );
     const at = { measure: "people", row: 0 };
-    const drill = (run_id: string) => service.drilldown.inspectRecords(admin, { run_id, ...at });
+    const drill = (run_id: string) =>
+      service.drilldown.inspectRecords(admin, { kind: "people", run_id, ...at });
     const rerun = async () =>
       ok(await service.queries.rerunCard(admin, { run_id: run.run_id })).run_id;
     const { total_matched } = await drill(run.run_id);
@@ -1855,6 +1875,7 @@ test("Crystal cards strip regression assertions and key drilldown by lineage dim
     );
     assert.deepEqual(payload.columns.find((c) => c.drilldown)?.drilldown?.dimensions, ["org_name"]);
     const page = await service.drilldown.inspectRecords(admin, {
+      kind: "people",
       run_id: labelled.run_id,
       measure: "headcount",
       row: 0,
@@ -2804,6 +2825,7 @@ test("A dept-scoped entity left join never drills into the right side's cropped 
       ),
     );
     const page = await service.drilldown.inspectRecords(detailD11, {
+      kind: "people",
       run_id: run.run_id,
       measure: "n",
       row: 0,
@@ -3397,7 +3419,7 @@ test("a package that cannot be served is refused with the reasons of everything 
 test("reopened cells keep the recorded department after a grant expands and discard legacy dimensions", () =>
   withKernel(async ({ service, db, publish, dir }) => {
     const run = ok(await certified(service, detailD11));
-    const address = { run_id: run.run_id, measure: "headcount", row: 0 };
+    const address = { kind: "people", run_id: run.run_id, measure: "headcount", row: 0 };
     const expanded: Principal = { ...detailD11, orgScope: { kind: "all" } };
     db.prepare(
       "UPDATE kernel_run SET values_json=json_set(values_json,'$.drillable_dimensions',json_array('obsolete')) WHERE id=?",
@@ -3474,13 +3496,14 @@ test("latest records stay at the shared watermark and padded full-join values ca
       row: card.rows.findIndex((r) => r.org_name?.value === "Org A"),
     };
     const page = await service.drilldown.inspectRecords(admin, {
+      kind: "people",
       ...address,
       measure: "headcount",
     });
     assert.equal(page.total_records, 7);
     assert.ok(page.rows.every((r) => r.snapshot_month === "2026-09-01"));
     await rejectsWith(
-      service.drilldown.inspectRecords(admin, { ...address, measure: "exits" }),
+      service.drilldown.inspectRecords(admin, { kind: "records", ...address, measure: "exits" }),
       403,
       "FORBIDDEN",
     );
@@ -3517,12 +3540,16 @@ test("a visible measure ignores a suppressed sibling and multi-period distinct c
     );
     assert.ok(card.rows[0]?.few?.suppressed);
     const address = { run_id: card.run_id, row: 0 };
-    const page = await service.drilldown.inspectRecords(admin, { ...address, measure: "people" });
+    const page = await service.drilldown.inspectRecords(admin, {
+      kind: "records",
+      ...address,
+      measure: "people",
+    });
     assert.equal(page.unique_entity, false);
     assert.equal(page.total_records, 13);
     assert.equal(card.rows[0]?.people?.value, 7);
     await rejectsWith(
-      service.drilldown.inspectRecords(admin, { ...address, measure: "few" }),
+      service.drilldown.inspectRecords(admin, { kind: "records", ...address, measure: "few" }),
       403,
       "FORBIDDEN",
     );
@@ -3571,9 +3598,17 @@ test("overall records bind the ungrouped entity join, including its dynamic join
       card.columns.find((c) => c.key === "people")?.drilldown?.overall,
       JSON.stringify(card.overall_row),
     );
-    const group = await service.drilldown.inspectRecords(admin, { ...address, row: 0 });
+    const group = await service.drilldown.inspectRecords(admin, {
+      kind: "people",
+      ...address,
+      row: 0,
+    });
     assert.ok(group.rows.every((r) => r.r_job_level === null));
-    const page = await service.drilldown.inspectRecords(admin, { ...address, row: "overall" });
+    const page = await service.drilldown.inspectRecords(admin, {
+      kind: "people",
+      ...address,
+      row: "overall",
+    });
     assert.equal(page.total_records, card.overall_row?.people?.value);
     assert.ok(page.rows.every((r) => r.r_job_level === r.job_level));
     assert.deepEqual(page.coordinates, []);
@@ -3724,12 +3759,12 @@ test("逐人授权仅来自本包，重开同一卡片时按目标指标和当�
       {
         measure: "people",
         kind: "people",
-        url: `${baseUrl}/explore?run=${run_id}&measure=people&row=0`,
+        url: consoleRunUrl(baseUrl, run_id, [{ measure: "people", row: 0, kind: "people" }]),
       },
       { measure: "high", unavailable: "permission" },
     ]);
-    const inspect = (measure: string) =>
-      service.drilldown.inspectRecords(user, { run_id, measure, row: 0 });
+    const inspect = (measure: string, kind = "people") =>
+      service.drilldown.inspectRecords(user, { kind, run_id, measure, row: 0 });
     const rosterPage = await inspect("people");
     assert.deepEqual(
       rosterPage.columns.map((c) => c.key),
@@ -3747,7 +3782,7 @@ test("逐人授权仅来自本包，重开同一卡片时按目标指标和当�
     const requestList = (measure?: string) =>
       tool.execute(user, {
         from: run_id,
-        present: { records: measure ? [measure] : true },
+        present: { records: measure ? [measure] : true, kind: "people" },
       });
     const ambiguous = await requestList();
     assert.equal(ambiguous.ok, false);
@@ -3763,7 +3798,7 @@ test("逐人授权仅来自本包，重开同一卡片时按目标指标和当�
     roster(true);
     const granted = await requestList("high");
     assert.ok(granted.ok, JSON.stringify(granted));
-    assert.deepEqual(granted.card?.records, [{ measure: "high", row: 0 }]);
+    assert.deepEqual(granted.card?.records, [{ measure: "high", row: 0, kind: "people" }]);
     assert.deepEqual(granted.structured.record_actions, [
       { measure: "people", kind: "people" },
       { measure: "high", kind: "people" },
@@ -3786,7 +3821,8 @@ test("逐人授权仅来自本包，重开同一卡片时按目标指标和当�
       measure: "people",
       kind: "records",
     });
-    const fields = (await inspect("people")).columns;
+    await rejectsWith(inspect("people"), 409, "CONFLICT");
+    const fields = (await inspect("people", "records")).columns;
     assert.deepEqual(
       fields.map((c) => c.key),
       ["job_level"],
@@ -3840,7 +3876,7 @@ test("主动选择的组织与按组织字段筛选、分组遵守同一明细�
       query({ group_by: ["org_name"] }),
     ]);
     const inspect = (run_id: string) =>
-      service.drilldown.inspectRecords(p, { run_id, measure: "people", row: 0 });
+      service.drilldown.inspectRecords(p, { kind: "people", run_id, measure: "people", row: 0 });
     for (const card of cards) {
       assert.equal(card.rows[0]!.people!.value, 6);
       assert.deepEqual(formatQueryForAgent(card).record_actions, [
@@ -3912,7 +3948,7 @@ test("无损投影不改变高绩效名单，入选条件仍需授权", () =>
       ids.push(result.run_id);
     }
     const read = (run_id: string) =>
-      service.drilldown.inspectRecords(p, { run_id, measure: "high", row: 0 });
+      service.drilldown.inspectRecords(p, { kind: "people", run_id, measure: "high", row: 0 });
     const first = await read(ids[0]!);
     assert.equal(first.total_records, 3);
     assert.ok(
@@ -3986,7 +4022,7 @@ test("同一主体跨月匹配的四种表达遵守同一明细授权，姓名�
       ids.push(result.run_id);
     }
     const read = (run_id: string) =>
-      service.drilldown.inspectRecords(p, { run_id, row: 0, measure: "matched" });
+      service.drilldown.inspectRecords(p, { kind: "people", run_id, row: 0, measure: "matched" });
     const names = async (id: string) => (await read(id)).rows.map((r) => r.employee_name).sort();
     const expected = await names(ids[0]!);
     assert.equal(new Set(expected).size, 9);
@@ -4008,4 +4044,126 @@ test("同一主体跨月匹配的四种表达遵守同一明细授权，姓名�
       );
       assert.deepEqual(page.rows.map((r) => r.employee_name).sort(), expected);
     }
+  }));
+test("明细授权变化不会把历史答案换成名单、构成记录或分母", () =>
+  withKernel(async ({ service, db }) => {
+    const p: Principal = { ...admin, userId: "detail_reader", role: "user", packIds: ["detail"] };
+    function grant(access: "summary" | "records" | "people") {
+      const columns = ["perf_rating", "job_level"];
+      upsertAccessPack(db, "detail", {
+        name: "绩效分析",
+        sources: {
+          staff: {
+            columns,
+            ...(access !== "summary" && { record_columns: columns }),
+            ...(access === "people" && { drilldown_pii_columns: ["employee_name"] }),
+          },
+        },
+      });
+    }
+    grant("summary");
+    const tool = createKernelToolSurface({ kernel: service })
+      .modelToolsFor(p)
+      .find((t) => t.name === "query")!;
+    const all = { op: "count_distinct", column: "employee_id" };
+    const high = { ...all, where: "perf_rating = 'A'" };
+    const ratio = { op: "safe_ratio", numerator: high, denominator: all };
+    const query = await tool.execute(p, {
+      clock: "2026-10",
+      metrics: [
+        {
+          aggregate: {
+            title: "高绩效",
+            source: "staff",
+            time: "at(clock)",
+            measures: { high, ratio },
+          },
+        },
+      ],
+    });
+    assert.ok(query.ok, JSON.stringify(query));
+    const run_id = query.structured.run_id;
+    const ask = (measure: string, kind?: string) =>
+      tool.execute(p, { from: run_id, present: { records: [measure], kind } });
+    const read = (cell: object) => service.drilldown.inspectRecords(p, { run_id, ...cell });
+    for (const kind of [undefined, "records", "people"]) {
+      const wrong = await ask("ratio", kind);
+      assert.ok(!wrong.ok);
+      assert.match(wrong.error.message, /分母记录/);
+    }
+    const ambiguous = await ask("high");
+    assert.ok(!ambiguous.ok);
+    assert.match(ambiguous.error.message, /present.kind/);
+    const roster = await ask("high", "people");
+    const denominator = await ask("ratio", "denominator");
+    assert.ok(roster.ok && denominator.ok);
+    const names = roster.card!.records![0]!;
+    const base = denominator.card!.records![0]!;
+    assert.deepEqual(names, { measure: "high", row: 0, kind: "people" });
+    assert.deepEqual(base, { measure: "ratio", row: 0, kind: "denominator" });
+    await rejectsWith(read(names), 403, "PII_UNAUTHORIZED");
+    grant("records");
+    const anonymous = await ask("high");
+    assert.ok(anonymous.ok);
+    const rows = anonymous.card!.records![0]!;
+    assert.deepEqual(rows, { measure: "high", row: 0, kind: "records" });
+    assert.equal((await read(rows)).total_records, 3);
+    await rejectsWith(read(names), 409, "CONFLICT");
+    grant("people");
+    await rejectsWith(
+      read({ ...rows, offset: 1, sort_by: "job_level", search: "P" }),
+      409,
+      "CONFLICT",
+    );
+    await rejectsWith(read({ measure: "ratio", row: 0 }), 400, "VALIDATION_ERROR");
+    await rejectsWith(read({ ...base, kind: "people" }), 409, "CONFLICT");
+    assert.equal((await read(base)).total_records, 10);
+    const listed = await read(names);
+    assert.equal(listed.total_records, 3);
+    assert.ok(listed.rows.every((r) => r.employee_name && r.perf_rating === "A"));
+    const fresh = await ask("high");
+    assert.ok(fresh.ok);
+    assert.deepEqual(fresh.card!.records, [names]);
+    grant("records");
+    await rejectsWith(read({ ...names, offset: 1 }), 409, "CONFLICT");
+    assert.equal((await read(rows)).total_records, 3);
+  }));
+
+test("月内一人一行，跨月整体只能查看构成记录", () =>
+  withKernel(async ({ service }) => {
+    const card = ok(
+      await service.queries.runAlgebraicQuery(admin, {
+        clock: "2026-10",
+        metrics: [
+          {
+            aggregate: {
+              title: "跨月去重人数",
+              source: "staff",
+              time: "during(clock - 1 month, clock)",
+              measures: { people: { op: "count_distinct", column: "employee_id" } },
+            },
+          },
+        ],
+        group_by: ["snapshot_month"],
+      }),
+    );
+    const column = card.columns.find((c) => c.key === "people")!;
+    assert.deepEqual(column.drilldown, {
+      dimensions: ["snapshot_month"],
+      kind: "people",
+      overall: "records",
+    });
+    const read = (row: number | "overall", kind: "people" | "records") =>
+      service.drilldown.inspectRecords(admin, {
+        run_id: card.run_id,
+        measure: "people",
+        row,
+        kind,
+      });
+    assert.equal((await read(0, "people")).total_records, 10);
+    assert.equal(card.overall_row!.people!.value, 11);
+    await rejectsWith(read("overall", "people"), 409, "CONFLICT");
+    const page = await read("overall", "records");
+    assert.equal(page.total_records, 20);
+    assert.equal(page.unique_entity, false);
   }));

@@ -1654,6 +1654,7 @@ test("local metrics survive business ranking, presentation handles, snapshot rep
       for (const measure of ["headcount", "p5_count"]) {
         assert.ok(current.columns.find((c) => c.key === measure)?.drilldown);
         const page = await service.drilldown.inspectRecords(admin, {
+          kind: "people",
           run_id: current.run_id,
           measure,
           row: 0,

@@ -37,7 +37,7 @@ const pageOne: DrilldownPage = {
   total_records: 75,
   measure: "active_headcount",
   measure_title: "在职人数",
-  kind: "records",
+  kind: "people",
   unique_entity: true,
   scope: "cell",
   coordinates: [{ key: "organization_name", title: "组织", value: "研发中心" }],
@@ -81,7 +81,7 @@ describe("RecordsSheet 实名明细不进入 TanStack Query 缓存", () => {
 
     const target = {
       payload: samplePayload,
-      cell: { measure: "active_headcount", row: 0 },
+      cell: { measure: "active_headcount", row: 0, kind: "people" as const },
     };
 
     const view = rtl.render(
@@ -105,6 +105,7 @@ describe("RecordsSheet 实名明细不进入 TanStack Query 缓存", () => {
     // Trigger page 2, then close sheet before page 2 settles -> signal must be aborted and rows unmounted.
     rtl.fireEvent.click(view.getByRole("button", { name: "下一页" }));
     expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(fetcher.mock.calls.map(([input]) => input.kind)).toEqual(["people", "people"]);
     expect(signals[1]?.aborted).toBe(false);
 
     view.rerender(
@@ -144,7 +145,7 @@ describe("RecordsSheet 实名明细不进入 TanStack Query 缓存", () => {
         onClose={() => undefined}
         target={{
           payload: samplePayload,
-          cell: { measure: "active_headcount", row: 0 },
+          cell: { measure: "active_headcount", row: 0, kind: "people" as const },
         }}
       />,
     );
@@ -171,7 +172,10 @@ describe("RecordsSheet 实名明细不进入 TanStack Query 缓存", () => {
           return new Promise((resolve) => pending.push(resolve));
         }}
         onClose={() => undefined}
-        target={{ payload: samplePayload, cell: { measure: "active_headcount", row: 0 } }}
+        target={{
+          payload: samplePayload,
+          cell: { measure: "active_headcount", row: 0, kind: "people" as const },
+        }}
       />,
     );
     await view.findByText("张明");
@@ -210,7 +214,10 @@ describe("RecordsSheet 实名明细不进入 TanStack Query 缓存", () => {
           });
     const sheet = (measure: string) => (
       <RecordsSheet
-        target={{ payload: samplePayload, cell: { measure, row: 0 } }}
+        target={{
+          payload: samplePayload,
+          cell: { measure, row: 0, kind: measure === "retention" ? "denominator" : "people" },
+        }}
         fetchRecords={fetchRecords}
         onClose={() => {}}
       />
@@ -236,7 +243,7 @@ describe("RecordsSheet 实名明细不进入 TanStack Query 缓存", () => {
     const asked: exploreQueries.InspectRecordsInput[] = [];
     const target = {
       payload: samplePayload,
-      cell: { measure: "active_headcount", row: 0 },
+      cell: { measure: "active_headcount", row: 0, kind: "people" as const },
     };
     const view = rtl.render(
       <RecordsSheet

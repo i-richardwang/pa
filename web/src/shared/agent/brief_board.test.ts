@@ -30,7 +30,7 @@ test("只收起同一轮完整选中的回答，原卡不能替代另一轮的�
     answered(6, [], { content: "仅正文" }),
     answered(8, [cardOf("c")], { content: "" }),
   ];
-  turns[3]!.cards![0]!.records = [{ row: 0, measure: "x" }];
+  turns[3]!.cards![0]!.records = [{ row: 0, measure: "x", kind: "records" }];
   const partial = [
     { kind: "prose", turn_id: 2 },
     { kind: "card", turn_id: 2, run_id: "a" },

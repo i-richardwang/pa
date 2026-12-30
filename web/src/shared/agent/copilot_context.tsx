@@ -1,3 +1,4 @@
+import type { RecordCell } from "@pa/kernel/protocol";
 import type { AgentTurnView } from "@pa/server/console-protocol";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -50,6 +51,8 @@ export interface PageContext {
   /** The version on screen, where the page is about one of its own. */
   unit_version?: string;
   run_id?: string;
+  /** Visible beside the assistant, never attached to a model mention. */
+  records?: RecordCell[];
 }
 
 export function pageReference(page?: PageContext): Mention | undefined {
@@ -200,6 +203,7 @@ export function useRegisterPageContext(page: PageContext | undefined): void {
     unit_id,
     unit_version,
     run_id,
+    records,
     source,
     detail,
     editRevision,
@@ -213,6 +217,7 @@ export function useRegisterPageContext(page: PageContext | undefined): void {
       unit_id,
       unit_version,
       run_id,
+      records,
       source,
       detail,
       editRevision,
@@ -226,6 +231,7 @@ export function useRegisterPageContext(page: PageContext | undefined): void {
     unit_id,
     unit_version,
     run_id,
+    records,
     source,
     detail,
     editRevision,

@@ -33,6 +33,7 @@ export interface ReadingCardProps<H extends ReadingCardHost = ReadingCardHost> {
   payload: CrystalBoxPayload;
   host?: H & Record<Exclude<keyof H, keyof ReadingCardHost>, never>;
   frame: "compact" | "standard";
+  supplement?: React.ReactNode;
   /** Undefined leaves the switches on the stage, null hides them. */
   tools?: HTMLElement | null;
   /** Undefined keeps the measure on the stage, null hides it. */
@@ -100,6 +101,7 @@ function ActiveConditions({ payload, tile }: { payload: CrystalBoxPayload; tile:
 
 export function ReadingCard<H extends ReadingCardHost>({
   payload: source,
+  supplement,
   host: provided,
   frame,
   tools,
@@ -137,7 +139,12 @@ export function ReadingCard<H extends ReadingCardHost>({
         onSelect: onExplore,
       });
     if (actions.copyTable)
-      entries.push({ key: "copy", label: "复制表格", icon: <Copy />, onSelect: actions.copyTable });
+      entries.push({
+        key: "copy",
+        label: supplement ? "复制汇总表" : "复制表格",
+        icon: <Copy />,
+        onSelect: actions.copyTable,
+      });
     const modes = actions.display ? presentationEntries(actions.display) : [];
     for (const group of [saves, modes]) {
       const [first, ...rest] = group;
@@ -155,6 +162,7 @@ export function ReadingCard<H extends ReadingCardHost>({
     />
   );
   const summary =
+    !supplement &&
     !fullscreen &&
     shown === "kpi" &&
     payload.rows.length === 1 &&
@@ -188,7 +196,10 @@ export function ReadingCard<H extends ReadingCardHost>({
               <StageSwitches actions={actions} compact />
               {menu}
               {actions.exportCsv && (
-                <IconButton label="导出 CSV" onClick={actions.exportCsv}>
+                <IconButton
+                  label={supplement ? "导出汇总 CSV" : "导出 CSV"}
+                  onClick={actions.exportCsv}
+                >
                   <Download />
                 </IconButton>
               )}
@@ -207,6 +218,7 @@ export function ReadingCard<H extends ReadingCardHost>({
         <MeasureWarnings payload={payload} />
         {inCaption && picker && pickerSlot && createPortal(picker, pickerSlot)}
         <ChartStage
+          hasRecords={!!supplement}
           payload={payload}
           host={host}
           scene={{ kind: "reading", frame, fullscreen }}
@@ -227,6 +239,7 @@ export function ReadingCard<H extends ReadingCardHost>({
             reading={payload.reading}
           />
         )}
+        {supplement}
         {!fullscreen && tools && menu && createPortal(menu, tools)}
         {fullscreen && (
           <CardFooter

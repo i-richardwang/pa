@@ -1,6 +1,6 @@
 import { cardOf } from "../../../tests/agent_harness";
 import { describe, expect, test } from "bun:test";
-import type { CrystalBoxPayload } from "@pa/kernel/protocol";
+import { consoleRunUrl, consoleAttributionUrl, type CrystalBoxPayload } from "@pa/kernel/protocol";
 import {
   cardLaunch,
   savedMetricLaunch,
@@ -46,26 +46,41 @@ const payload = {
 } as unknown as CrystalBoxPayload;
 
 describe("explore_model", () => {
-  test("明细坐标只随运行地址生效，接受整数行号或整体行", () => {
-    const link = { run: "run_1", measure: "headcount", row: "0" };
-    expect(validateExploreSearch(link)).toMatchObject({ ...link, row: 0 });
-    expect(validateExploreSearch({ ...link, row: 0 })).toMatchObject({ ...link, row: 0 });
-    expect(validateExploreSearch({ ...link, row: "overall" }).row).toBe("overall");
-    for (const invalid of [
-      { run: undefined },
-      { measure: "bad/name" },
-      { measure: "" },
-      { row: -1 },
-      { row: 1.5 },
-      { row: true },
-      { row: "overall_1" },
-      { row: "9007199254740992" },
-      { row: ["0"] },
-    ]) {
-      const parsed = validateExploreSearch({ ...link, ...invalid });
-      expect(parsed.row).toBeUndefined();
-      expect(parsed.measure).toBeUndefined();
-    }
+  test("多份名单与归因只沿用各自的定位信息", () => {
+    const targets = [
+      { measure: "high", row: 0, kind: "people" as const },
+      { measure: "all", row: "overall" as const, kind: "records" as const },
+    ];
+    const params = new URL(
+      consoleRunUrl("https://test.example", "run_1", [...targets, targets[0]!]),
+    ).searchParams;
+    const records = JSON.parse(params.get("records")!);
+    expect(
+      validateExploreSearch({ run: params.get("run"), records, dimension: "level" }),
+    ).toMatchObject({ records: targets, dimension: undefined });
+    const other = new URL(consoleAttributionUrl("https://test.example", "attr_1", "level"));
+    expect(
+      validateExploreSearch({
+        ...Object.fromEntries(other.searchParams),
+        records,
+      }),
+    ).toMatchObject({ dimension: "level", records: undefined });
+    expect(
+      validateExploreSearch({ run: "run_1", records: [...records, { ...targets[0], row: -1 }] })
+        .records,
+    ).toBeUndefined();
+  });
+  test("明细引用必须指定类型，同一位置的不同请求独立保留", () => {
+    const point = { measure: "headcount", row: 0 };
+    const run = "run_1";
+    expect(validateExploreSearch({ run, records: [point] }).records).toBeUndefined();
+    const records = [
+      { ...point, kind: "people" as const },
+      { ...point, kind: "records" as const },
+    ];
+    expect(validateExploreSearch({ run, records: [...records, records[0]] }).records).toEqual(
+      records,
+    );
   });
   test("validateExploreSearch 只保留非空字符串参数并支持 view、metrics 与 saved 页签", () => {
     expect(

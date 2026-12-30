@@ -68,7 +68,8 @@ function CardContext({ card, position }: { card: TurnCard; position: number }) {
   if (!payload || isAttribution(payload))
     return (
       <>
-        第 {position} 张 · {card.row_count} {card.base_run_id ? "个维度" : "行"}
+        {card.records && "仅保存汇总 · "}第 {position} 张 · {card.row_count}{" "}
+        {card.base_run_id ? "个维度" : "行"}
       </>
     );
   const groups = tableColumns(payload)
@@ -78,6 +79,7 @@ function CardContext({ card, position }: { card: TurnCard; position: number }) {
     <>
       {[
         `第 ${position} 张`,
+        card.records && "仅保存汇总",
         clockSummary(payload.clock, payload.meta.clock_points),
         groups.length ? `按${groups.join("、")}` : undefined,
       ]

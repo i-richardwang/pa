@@ -162,6 +162,7 @@ test("record and candidate probes are audited by coordinates and column, never b
     const cell_coordinates = { org_name: "Org A" };
     const SEARCH = "Person 0";
     await service.drilldown.inspectRecords(driller, {
+      kind: "people",
       run_id,
       measure: "headcount",
       row: 0,
@@ -169,7 +170,12 @@ test("record and candidate probes are audited by coordinates and column, never b
       offset: 1,
       limit: 2,
     });
-    await service.drilldown.inspectRecords(driller, { run_id, measure: "headcount", row: 0 });
+    await service.drilldown.inspectRecords(driller, {
+      kind: "people",
+      run_id,
+      measure: "headcount",
+      row: 0,
+    });
     await service.queries.listDimensionValues(admin, {
       source_ids: ["staff"],
       column: "org_name",
@@ -260,6 +266,7 @@ test("a refused request is audited with what it asked for", () =>
     const cell_coordinates = { org_name: "Org A" };
     await assert.rejects(
       service.drilldown.inspectRecords(analystA, {
+        kind: "people",
         run_id: own.payload.run_id,
         measure: "headcount",
         row: 0,
@@ -280,6 +287,7 @@ test("a refused request is audited with what it asked for", () =>
     // Refused overall-row drill without any drilldown grant: returns PII_UNAUTHORIZED and audits scope.
     await assert.rejects(
       service.drilldown.inspectRecords(analystA, {
+        kind: "people",
         run_id: own.payload.run_id,
         measure: "headcount",
         row: "overall",

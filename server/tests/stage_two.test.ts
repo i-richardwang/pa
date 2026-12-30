@@ -298,6 +298,7 @@ test("shared personal metrics resolve in governed drilldown with safe search, or
     assert.ok(shared.ok);
     const input = {
       run_id: shared.payload.run_id,
+      kind: "people",
       measure: "headcount",
       row: 0,
       search: "person 0",
@@ -468,7 +469,7 @@ test("the signal of a call's envelope cancels queries and drilldowns alike", () 
   withKernel(async ({ service, db }) => {
     const ran = await service.queries.runAlgebraicQuery(admin, query);
     assert.ok(ran.ok);
-    const drill = { run_id: ran.payload.run_id, measure: "headcount", row: 0 };
+    const drill = { kind: "people", run_id: ran.payload.run_id, measure: "headcount", row: 0 };
     const runs = () => db.prepare("SELECT id FROM kernel_run").all().length;
     const before = runs();
 

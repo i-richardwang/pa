@@ -108,12 +108,14 @@ export interface KernelCell {
 }
 export type KernelRow = Record<string, KernelCell>;
 
+export const RecordKindSchema = z.enum(["people", "records", "denominator"]);
+export type RecordKind = z.infer<typeof RecordKindSchema>;
+
 export interface ColumnDrilldown {
-  kind: "records" | "denominator";
+  kind: RecordKind;
   dimensions: string[];
-  overall?: boolean;
-  /** The measure counts people and its contributing records are unique per person. */
-  people?: boolean;
+  /** Dropping groups can change whether there is exactly one record per person. */
+  overall?: RecordKind;
 }
 
 export interface OutputColumn {
@@ -122,6 +124,8 @@ export interface OutputColumn {
     default_dimension: string;
   };
   drilldown?: ColumnDrilldown;
+  /** What the measure counts, independent of the fields this viewer may read. */
+  record_basis?: RecordKind;
   records_unavailable?: "permission" | "stale" | "unsupported";
   key: string;
   title: string;

@@ -1,31 +1,19 @@
 import {
-  columnDrilldown,
   hasDrilldown,
-  recordBlockReason,
-  type AttributionPayload,
+  consoleAttributionUrl,
+  recordCellKey,
   type CrystalBoxPayload,
   dotted,
   isAttribution,
   type QueryComparisonKind,
 } from "@pa/kernel/protocol";
-import type { RecordCell, TurnCard } from "@pa/server/console-protocol";
-import {
-  type SaveSource,
-  AttributionPanel,
-  RECORD_BLOCK_TEXT,
-  RecordConditions,
-  recordLabel,
-  clockSummary,
-  tableColumns,
-  TRUST,
-} from "@pa/result-view";
+import type { TurnCard } from "@pa/server/console-protocol";
+import { type SaveSource, clockSummary, tableColumns, TRUST } from "@pa/result-view";
 import { useQuery } from "@tanstack/react-query";
 import {
   BookmarkPlusIcon,
   FileCheck2Icon,
   LayoutDashboardIcon,
-  ChevronDownIcon,
-  LockKeyholeIcon,
   Maximize2Icon,
   ExternalLinkIcon,
   ChevronRightIcon,
@@ -34,9 +22,9 @@ import { type ReactElement, type ReactNode, useLayoutEffect, useRef, useState } 
 import { flushSync } from "react-dom";
 import { cn } from "#/lib/cn";
 import { errorText } from "#/lib/errors";
-import { fetchAttribution, shownCardQueryOptions, useRerunCardMutation } from "#/queries";
+import { AttributionLiveCard } from "#/shared/AttributionLiveCard";
+import { shownCardQueryOptions, useRerunCardMutation } from "#/queries";
 import { ReadingLiveCard, useReadingExport } from "#/shared/ReadingLiveCard";
-import { drillContextLabel, RecordsView } from "#/shared/RecordsSheet";
 import { LoadFailure } from "#/shared/LoadFailure";
 import { PinToBoardDialog } from "#/shared/PinToBoardDialog";
 import { SaveArtifactDialog } from "#/shared/SaveArtifactDialog";
@@ -79,23 +67,6 @@ function sliceSummary(payload: CrystalBoxPayload, folded: boolean): ReactNode {
       )}
       {summary}
     </>
-  );
-}
-
-/** Leaves the answer for the card. */
-function OpenCardButton({
-  label,
-  hint,
-  onClick,
-}: {
-  label: string;
-  hint: string;
-  onClick: () => void;
-}): ReactElement {
-  return (
-    <Button onClick={onClick} size="xs" title={hint}>
-      {label}
-    </Button>
   );
 }
 
@@ -220,60 +191,6 @@ function StaleResult({ host, run_id }: { host: BriefHost; run_id: string }) {
   );
 }
 
-function RecordSection({
-  payload,
-  cell,
-  multiple,
-}: {
-  payload: CrystalBoxPayload;
-  cell: RecordCell;
-  multiple: boolean;
-}): ReactElement {
-  const [open, setOpen] = useState(true);
-  const target = { payload, cell };
-  const blocked = recordBlockReason(payload, cell.measure, cell.row);
-  const title = recordLabel(columnDrilldown(payload, cell.measure));
-  const context = drillContextLabel(target);
-  const label = multiple ? dotted([title, context]) : title;
-  return (
-    <section
-      data-inline-records
-      aria-label={label}
-      className="flex min-w-0 flex-col border-t border-hairline pt-2"
-    >
-      <div className="px-3 pb-2 @xs/exhibit:px-4">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex flex-wrap items-baseline gap-x-2">
-            <span className="inline-flex items-center gap-1 text-sm font-medium">
-              <LockKeyholeIcon aria-hidden="true" className="size-3.5 text-ink-2" />
-              {title}
-            </span>
-            <span className="wrap-anywhere text-caption text-ink-2 tabular-nums">{context}</span>
-          </div>
-          {!blocked && (
-            <Button
-              variant="tertiary-subtle"
-              size="xs"
-              aria-expanded={open}
-              aria-label={`${open ? "收起" : "展开"}${label}`}
-              onClick={() => setOpen(!open)}
-            >
-              {open ? "收起" : "展开"}
-              <ChevronDownIcon aria-hidden="true" className={open ? "rotate-180" : undefined} />
-            </Button>
-          )}
-        </div>
-        {blocked ? (
-          <p className="text-caption text-ink-2">{RECORD_BLOCK_TEXT[blocked]}</p>
-        ) : (
-          <RecordConditions payload={payload} measure={cell.measure} inline />
-        )}
-      </div>
-      {!blocked && open && <RecordsView inline target={target} />}
-    </section>
-  );
-}
-
 function QueryExhibit({
   grouped,
   onReviewProposal,
@@ -312,40 +229,35 @@ function QueryExhibit({
   const { exportCsv } = useReadingExport();
   const { run_id } = payload;
   const sameRun = host.adjacentRun === run_id;
-  const canFold =
-    (sameRun || !!host.adjacentBoard) && !stale && !card.records?.length && !onReviewProposal;
+  const cells = card.records;
+  const covered =
+    !cells ||
+    (sameRun &&
+      cells.every((cell) =>
+        host.adjacentRecords?.some((other) => recordCellKey(other) === recordCellKey(cell)),
+      ));
+  const canFold = (sameRun || !!host.adjacentBoard) && !stale && covered && !onReviewProposal;
   const [choice, setChoice] = useState<{ board?: string; folded: boolean }>();
   const folded =
     canFold &&
     !expanded &&
     !shown &&
     (choice && choice.board === host.adjacentBoard ? choice.folded : sameRun);
-  // The card footer already explains freshness. Keep restrictions a refresh cannot fix.
-  const cells = (card.records ?? []).filter(({ measure, row }) => {
-    if (!stale) return true;
-    const reason = recordBlockReason(payload, measure, row);
-    return reason && reason !== "stale";
-  });
-  const covered =
-    payload.rows.length === 1 &&
-    payload.columns.every(
-      (c) => c.role !== "measure" || cells.some((cell) => cell.measure === c.key && cell.row === 0),
-    );
   const inspect = () => {
     setExpanded(false);
-    host.inspect(run_id);
+    host.inspect(run_id, cells);
   };
   function saveEntries(source: SaveSource) {
     const entries = [
       {
         key: "view",
-        label: onReviewProposal ? "另存为视图" : "存为视图",
+        label: cells ? "将汇总存为视图" : onReviewProposal ? "另存为视图" : "存为视图",
         icon: <BookmarkPlusIcon />,
         onSelect: () => setSaving({ kind: "view", source }),
       },
       {
         key: "board",
-        label: "添加到看板",
+        label: cells ? "将汇总添加到看板" : "添加到看板",
         icon: <LayoutDashboardIcon />,
         onSelect: () => setSaving({ kind: "board", source }),
       },
@@ -392,7 +304,7 @@ function QueryExhibit({
       footer={
         stale ? (
           <StaleResult host={host} run_id={run_id} />
-        ) : !cells.length && hasDrilldown(payload) ? (
+        ) : !cells?.length && hasDrilldown(payload) ? (
           <span className="text-micro text-secondary">AI 看不到实名明细</span>
         ) : null
       }
@@ -401,12 +313,20 @@ function QueryExhibit({
       <div
         ref={body}
         data-slot="exhibit-body"
-        className={`flex max-h-[min(28rem,65dvh)] min-w-0 flex-col overflow-auto px-3 pb-3 @xs/exhibit:px-4 ${compact ? "has-[[data-slot=chart-canvas]]:h-72" : "has-[[data-slot=chart-canvas]]:h-96"}`}
+        className={cn(
+          "flex min-w-0 flex-col px-3 pb-3 @xs/exhibit:px-4",
+          !cells && "max-h-[min(28rem,65dvh)] overflow-auto",
+          !cells &&
+            (compact
+              ? "has-[[data-slot=chart-canvas]]:h-72"
+              : "has-[[data-slot=chart-canvas]]:h-96"),
+        )}
       >
         <ReadingLiveCard
           condensedTools
           saveEntries={card.view_unsupported ? undefined : saveEntries}
-          allowDrilldown={expanded || !covered}
+          records={folded ? undefined : cells}
+          allowDrilldown={!stale}
           expanded={expanded}
           onExpandedChange={setExpanded}
           onExplore={compact || expanded ? inspect : undefined}
@@ -427,50 +347,6 @@ function QueryExhibit({
           onOpenBoard={(id) => host.navigate(`/boards/${encodeURIComponent(id)}`)}
         />
       )}
-      {cells.map((cell) => (
-        <RecordSection
-          key={`${cell.measure}:${cell.row}`}
-          payload={payload}
-          cell={cell}
-          multiple={cells.length > 1}
-        />
-      ))}
-    </ExhibitContents>
-  );
-}
-
-function AttributionExhibit({
-  card,
-  payload,
-  stale,
-  host,
-}: {
-  card: TurnCard;
-  payload: AttributionPayload;
-  stale: boolean;
-  host: BriefHost;
-}): ReactElement {
-  return (
-    <ExhibitContents
-      actions={
-        <OpenCardButton
-          hint="打开被拆解的卡片"
-          label="打开原卡片"
-          onClick={() => host.inspect(payload.base_run_id)}
-        />
-      }
-      title={card.title}
-      footer={stale ? "数据已更新，这里仍是当时的拆解。" : null}
-    >
-      <div className="px-4 pt-1 pb-3">
-        <AttributionPanel
-          frameTitle={card.title}
-          attribution={payload}
-          explain={(input, signal) =>
-            fetchAttribution({ run_id: payload.base_run_id, ...input }, signal)
-          }
-        />
-      </div>
     </ExhibitContents>
   );
 }
@@ -528,7 +404,17 @@ function AdmittedExhibit({
     );
   const { payload, stale } = data;
   if (isAttribution(payload))
-    return <AttributionExhibit card={card} host={host} payload={payload} stale={stale} />;
+    return (
+      <div className="p-3 @xs/exhibit:p-4">
+        <AttributionLiveCard
+          embedded
+          payload={payload}
+          stale={stale}
+          onOpenBase={() => host.inspect(payload.base_run_id)}
+          onExplore={(id, dimension) => host.navigate(consoleAttributionUrl("", id, dimension))}
+        />
+      </div>
+    );
   return (
     <QueryExhibit
       onReviewProposal={onReviewProposal}

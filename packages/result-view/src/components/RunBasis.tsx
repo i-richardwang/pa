@@ -1,5 +1,6 @@
 import {
   recordBlockReason,
+  RECORD_MISMATCH,
   clockSummary,
   type CrystalBoxPayload,
   type GovernanceGate,
@@ -46,6 +47,7 @@ export function gateText(
 }
 
 export const RECORD_BLOCK_TEXT = {
+  mismatch: RECORD_MISMATCH,
   stale: "数据已更新，请重新查询后查看明细。",
   permission: "当前权限仅支持汇总分析。",
   unsupported: "该指标不支持查看构成记录。",

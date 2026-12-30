@@ -128,8 +128,7 @@ export function useExploreCards({
     addressKey !== null &&
     !open.isPending &&
     !open.error &&
-    (current.addressKey === addressKey ||
-      (target?.kind === "run" && current.visit.payload.run_id === target.id));
+    current.addressKey === addressKey;
 
   // Use only the title already known for this address. A deep link needs no extra lookup.
   function openingTitle() {

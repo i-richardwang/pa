@@ -666,6 +666,7 @@ test("3. per-table drilldown gates inspectRecords per source, and revoking drill
       "organization_name",
     ]);
     const hcPage = await service.drilldown.inspectRecords(user, {
+      kind: "people",
       run_id: hc.payload.run_id,
       measure: "active_headcount",
       row: hc.payload.rows.findIndex((r) => r.organization_name?.value === "研发部"),
@@ -685,6 +686,7 @@ test("3. per-table drilldown gates inspectRecords per source, and revoking drill
     );
     const row = mixed.payload.rows.findIndex((r) => r.organization_name?.value === "研发部");
     const detail = await service.drilldown.inspectRecords(user, {
+      kind: "people",
       run_id: mixed.payload.run_id,
       row,
       measure: "active_headcount",
@@ -693,6 +695,7 @@ test("3. per-table drilldown gates inspectRecords per source, and revoking drill
     assert.equal(detail.columns[0]?.key, "employee_name");
     await assert.rejects(
       service.drilldown.inspectRecords(user, {
+        kind: "records",
         run_id: mixed.payload.run_id,
         row,
         measure: "hire_count",
@@ -709,6 +712,7 @@ test("3. per-table drilldown gates inspectRecords per source, and revoking drill
     assert.equal(hires.payload.columns.find((c) => c.drilldown)?.drilldown?.dimensions, undefined);
     await assert.rejects(
       service.drilldown.inspectRecords(user, {
+        kind: "records",
         run_id: hires.payload.run_id,
         measure: "hire_count",
         row: hires.payload.rows.findIndex((r) => r.organization_name?.value === "研发部"),
@@ -746,6 +750,7 @@ test("3. per-table drilldown gates inspectRecords per source, and revoking drill
     assert.equal(reopened.columns.find((c) => c.drilldown)?.drilldown?.dimensions, undefined);
     await assert.rejects(
       service.drilldown.inspectRecords(user, {
+        kind: "people",
         run_id: hc.payload.run_id,
         measure: "active_headcount",
         row: hc.payload.rows.findIndex((r) => r.organization_name?.value === "研发部"),
@@ -1106,6 +1111,7 @@ test("7. entity_survival auto-attaches for any granted same-entity source and st
       assert.equal(hasDrilldown(retention.payload), false);
       await assert.rejects(
         service.drilldown.inspectRecords(recruiter, {
+          kind: "denominator",
           run_id: retention.payload.run_id,
           measure: "retention_rate",
           row: retention.payload.rows.findIndex((r) => r.organization_name?.value === "研发部"),

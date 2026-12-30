@@ -106,14 +106,17 @@ describe("卡片请求的取消与取代", () => {
       CrystalBoxCard: ({
         payload,
         host: given,
+        supplement,
       }: {
         payload: CrystalBoxPayload;
         host: CardHost;
+        supplement?: React.ReactNode;
       }) => {
         host = given;
         return (
           <article aria-label="结果卡" aria-busy={given.busy}>
             <h2>{payload.title}</h2>
+            {supplement}
             <p data-testid="error">{given.feedback?.error}</p>
             <p data-testid="notice">{given.feedback?.notice}</p>
           </article>
@@ -331,29 +334,49 @@ describe("卡片请求的取消与取代", () => {
     });
 
     test("名单地址只在当前运行重开且目标单元格可下钻后请求，切换地址中止读取", async () => {
-      const link = { run: "run_one", measure: "headcount", row: 0 };
-      await openPage(link);
+      const cell = { measure: "headcount", row: 0, kind: "records" as const };
+      const link = { run: "run_one", records: [cell] };
+      const { view } = await openPage(link);
       expect(asked("inspectRecords")).toHaveLength(0);
       await asked("getCard")[0]!.answer(card("run_one"));
       expect(asked("inspectRecords")).toHaveLength(1);
       const request = asked("inspectRecords")[0]!;
-      expect(request.data).toMatchObject({ run_id: "run_one", measure: "headcount", row: 0 });
-      await rtl.act(async () => changeAddress({ ...link, row: 1 }));
+      expect(request.data).toMatchObject({ run_id: "run_one", ...cell });
+      await rtl.act(async () => changeAddress({ ...link, records: [{ ...cell, row: 1 }] }));
       expect(request.signal?.aborted).toBe(true);
-      expect(host.feedback?.error).toContain("明细当前不可查看");
-      await rtl.act(async () => host.feedback?.dismiss?.());
-      expect(address).toEqual({ run: "run_one" });
+      await asked("getCard")[1]!.answer(card("run_one"));
+      expect(view.getByText("当前没有可查看的记录。")).toBeTruthy();
       await rtl.act(async () => changeAddress({ ...link, run: "run_two" }));
-      await asked("getCard")[1]!.answer({
+      await asked("getCard")[2]!.answer({
         ...card("run_two"),
         rows: [{ headcount: { value: null, suppressed: true } }],
       });
-      expect(host.feedback?.error).toContain("样本受隐私保护");
+      expect(view.getByText(/样本受隐私保护/)).toBeTruthy();
       expect(asked("inspectRecords")).toHaveLength(1);
     });
 
+    test("同一运行从汇总跳到名单，必须等当前授权确认后再决定能否展示", async () => {
+      const run = "run_one";
+      const { view } = await openPage({ run });
+      const old = card(run);
+      await asked("getCard")[0]!.answer({
+        ...old,
+        columns: old.columns.map((c) => ({ ...c, drilldown: { ...c.drilldown, kind: "people" } })),
+      });
+      await rtl.act(async () =>
+        changeAddress({ run, records: [{ measure: "headcount", row: 0, kind: "people" }] }),
+      );
+      expect(asked("inspectRecords")).toHaveLength(0);
+      await asked("getCard")[1]!.answer(card(run));
+      expect(view.getByText(/当前可查的记录类型与原请求不符/)).toBeTruthy();
+      expect(asked("inspectRecords")).toHaveLength(0);
+    });
+
     test("历史名单链接重算后只打开新卡片，不用旧行号定位新人群", async () => {
-      const { press } = await openPage({ run: "run_old", measure: "headcount", row: 0 });
+      const { press } = await openPage({
+        run: "run_old",
+        records: [{ measure: "headcount", row: 0, kind: "people" }],
+      });
       const old = card("run_old");
       await asked("getCard")[0]!.answer({
         ...old,
@@ -372,7 +395,10 @@ describe("卡片请求的取消与取代", () => {
     });
 
     test("旧卡片仍说明明细权限限制，不引导用户靠刷新获取权限", async () => {
-      const { view } = await openPage({ run: "run_old", measure: "headcount", row: 0 });
+      const { view } = await openPage({
+        run: "run_old",
+        records: [{ measure: "headcount", row: 0, kind: "people" }],
+      });
       const old = card("run_old");
       await asked("getCard")[0]!.answer({
         ...old,
@@ -383,7 +409,7 @@ describe("卡片请求的取消与取代", () => {
         })),
       });
       expect(view.getByText("数据已更新，这里仍是当时的结果。")).toBeTruthy();
-      expect(host.feedback?.error).toContain("当前权限仅支持汇总分析");
+      expect(view.getByText(/当前权限仅支持汇总分析/)).toBeTruthy();
       expect(asked("inspectRecords")).toHaveLength(0);
     });
 

@@ -135,6 +135,11 @@ function toCallResult(
   const meta = card
     ? {
         payload: card.payload,
+        ...(card.records && { records: card.records }),
+        ...(baseUrl &&
+          isAttribution(card.payload) && {
+            console_url: consoleRunUrl(baseUrl, card.payload.run_id),
+          }),
         widget_token: widgetTokenFor(
           isAttribution(card.payload) ? card.payload.base_run_id : card.payload.run_id,
         ),

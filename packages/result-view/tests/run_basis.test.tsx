@@ -3,6 +3,7 @@ import { expect, test } from "bun:test";
 import { cleanup, render } from "./_dom.ts";
 import {
   drillableCell,
+  consoleRunUrl,
   hasDrilldown,
   recordBlockReason,
   recordLink,
@@ -25,7 +26,7 @@ test("名单入口、直达链接和运行依据以同一单元格权限为准",
   const { container, rerender } = render(<RunBasis payload={card} />);
   expect(container.textContent).toContain("样本受隐私保护");
   expect(hasDrilldown(card)).toBe(false);
-  expect(recordLink(url, card, name, 0)).toBeUndefined();
+  expect(recordLink(url, card, { measure: name, kind: "records", row: 0 })).toBeUndefined();
   card.rows = [{ org_name: { value: null, suppressed: true }, headcount: { value: 12 } }];
   expect(recordBlockReason(card, name)).toBe("suppressed");
   card.rows = [{ org_name: { value: null }, headcount: { value: 0 } }];
@@ -37,10 +38,14 @@ test("名单入口、直达链接和运行依据以同一单元格权限为准",
   expect(drillableCell(card, name, "overall")).toBe(false);
   card.columns[1] = {
     ...card.columns[1]!,
-    drilldown: { kind: "records", dimensions: ["org_name"], overall: true },
+    drilldown: { kind: "records", dimensions: ["org_name"], overall: "records" },
   };
   expect(hasDrilldown(card)).toBe(true);
-  expect(recordLink(url, card, name, "overall")).toBe(`${url}&measure=headcount&row=overall`);
+  expect(recordLink(url, card, { measure: name, kind: "records", row: "overall" })).toBe(
+    consoleRunUrl("https://pa.example", card.run_id, [
+      { measure: name, row: "overall", kind: "records" },
+    ]),
+  );
   for (const [reason, text] of [
     ["permission", "当前权限仅支持汇总分析"],
     ["stale", "数据已更新"],
@@ -49,7 +54,9 @@ test("名单入口、直达链接和运行依据以同一单元格权限为准",
     card.columns[1] = { ...card.columns[1]!, drilldown: undefined, records_unavailable: reason };
     rerender(<RunBasis payload={card} />);
     expect(container.textContent).toContain(text);
-    expect(recordLink(url, card, name, "overall")).toBeUndefined();
+    expect(
+      recordLink(url, card, { measure: name, kind: "records", row: "overall" }),
+    ).toBeUndefined();
   }
 });
 

@@ -307,6 +307,8 @@ function pickDimension(
 
 type PanelProps = {
   frameTitle?: string;
+  initialDimension?: string;
+  heading?: (data: AttributionPayload, dimension?: string) => ReactNode;
   explore?: (dimension: string) => Explore;
 } & (
   | { attribution: AttributionPayload; explain?: CardHost["explain"] }
@@ -322,7 +324,9 @@ export function AttributionPanel(props: PanelProps) {
   const attribution = "attribution" in props ? props.attribution : undefined;
   const baseRunId = "attribution" in props ? props.attribution.base_run_id : props.baseRunId;
   const [display, setDisplay] = useState<Display | undefined>(() =>
-    "attribution" in props ? { data: props.attribution } : undefined,
+    "attribution" in props
+      ? { data: props.attribution, dimension: props.initialDimension }
+      : undefined,
   );
   const [transition, setTransition] = useState<Transition | undefined>(() =>
     "attribution" in props ? undefined : { status: "loading", request: props.initialRequest },
@@ -410,6 +414,7 @@ export function AttributionPanel(props: PanelProps) {
   const select = (dim: string) => choose(measure.key, dim);
   return (
     <div className="@container flex min-w-0 flex-col gap-2.5 text-xs">
+      {props.heading?.(data, dimension?.key)}
       <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
         {explain && measures.length > 1 ? (
           <MeasurePicker

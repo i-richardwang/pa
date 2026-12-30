@@ -409,9 +409,19 @@ function conjuncts(expr?: Expr): string[] {
     : [canonical(expr)];
 }
 
-function drillKind(m: MeasureSpec, input: EntityRelation): DrillLineage["kind"] | undefined {
-  if (m.op !== "safe_ratio")
-    return input.repeats_records && m.op === "count_distinct" ? undefined : "records";
+function drillKind(
+  m: MeasureSpec,
+  input: EntityRelation,
+  unique: boolean,
+): DrillLineage["kind"] | undefined {
+  if (m.op !== "safe_ratio") {
+    if (input.repeats_records && m.op === "count_distinct") return;
+    const primary = input.primary_key;
+    const person = unique && primary && input.columns[primary]?.identity?.person;
+    return person && (m.op === "count" || (m.op === "count_distinct" && m.column === primary))
+      ? "people"
+      : "records";
+  }
   const { numerator: n, denominator: d } = m;
   if (
     (n.op !== "count" && n.op !== "count_distinct") ||
@@ -522,14 +532,19 @@ export function checkAggregate(ctx: Ctx, node: AggregateNode, input: RelationTyp
     sources: input.sources,
   };
   if (entity?.drillable_base && !staysEntity && !crossClock) {
+    const primary = entity.primary_key;
+    const keys = new Set([...groups, primary]);
+    const unique_entity =
+      !!primary && entity.unique_keys.some((key) => key.every((k) => keys.has(k)));
     const group_bindings = groups.map((group_key) => ({ group_key, output_key: group_key }));
     for (const [measure_key, m] of Object.entries(node.measures)) {
-      const kind = drillKind(m, entity);
+      const kind = drillKind(m, entity, unique_entity);
       if (kind)
         columns[measure_key]!.drill_source = {
           agg_node_id: node.id,
           measure_key,
           group_bindings,
+          unique_entity,
           kind,
         };
     }

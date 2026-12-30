@@ -176,31 +176,30 @@ export function capabilities(
   return { ...card, columns };
 }
 
-function recordPlan(viewer: DrilldownViewer, graph: CheckedGraph, key: string) {
+function recordPlan(
+  ctx: RequestContext,
+  viewer: DrilldownViewer,
+  graph: CheckedGraph,
+  key: string,
+) {
   const lineage = graph.output.type.columns[key]?.drill_source;
   if (!lineage) return "unsupported";
   const plan = checkDrillPlan(graph, viewer, lineage.agg_node_id, lineage.measure_key);
-  return plan.ok ? { lineage, checked: plan.checked } : plan.reason;
+  if (!plan.ok) return plan.reason;
+  const kind =
+    lineage.kind === "people" && !identifiesPeople(ctx, plan.checked) ? "records" : lineage.kind;
+  return { kind, lineage, checked: plan.checked };
 }
 
-/** A person count is a list only if each participating row identifies a different person. */
-function isPeopleList(ctx: RequestContext, checked: CheckedDrillPlan) {
+function identifiesPeople(ctx: RequestContext, checked: CheckedDrillPlan) {
   const relation = checked.pre.type;
   const primary = relation.layer === "entity" && relation.primary_key;
-  const identifiable = [...checked.fields].some(
+  return [...checked.fields].some(
     ([name, { column }]) =>
       name === primary ||
       column.origins?.some(
         ({ source, column }) => ctx.policy.sources[source]?.columns[column]?.pii,
       ),
-  );
-  return !!(
-    primary &&
-    identifiable &&
-    checked.unique_entity &&
-    relation.columns[primary]?.identity?.person &&
-    (checked.measure.op === "count" ||
-      (checked.measure.op === "count_distinct" && checked.measure.column === primary))
   );
 }
 
@@ -259,14 +258,16 @@ export function projectRun({ run, ctx, checked, composed }: Projection) {
     columns: values.columns.map((column) => {
       const measure = column.role === "measure" && measures.get(column.key);
       if (!measure) return column;
-      const plan = recordPlan(viewer, main, column.key);
+      const lineage = main.output.type.columns[column.key]?.drill_source;
+      const plan = recordPlan(ctx, viewer, main, column.key);
       const action = !live && typeof plan !== "string" ? "stale" : plan;
       if (typeof action !== "string") recordPlans.cell.set(column.key, action.checked);
       const cell = values.overall_row?.[column.key];
-      if (typeof action !== "string" && overall && cell?.value != null && !cell.suppressed) {
-        const total = recordPlan(viewer, overall, column.key);
-        if (typeof total !== "string") recordPlans.overall.set(column.key, total.checked);
-      }
+      const total =
+        typeof action !== "string" && overall && cell?.value != null && !cell.suppressed
+          ? recordPlan(ctx, viewer, overall, column.key)
+          : undefined;
+      if (typeof total === "object") recordPlans.overall.set(column.key, total.checked);
       // Never reinterpret an explicit base unit or apply a new scale to an unknown one.
       const unit = measure.value_unit;
       const compatible = column.value_unit
@@ -275,14 +276,16 @@ export function projectRun({ run, ctx, checked, composed }: Projection) {
       return {
         ...column,
         title: measure.title,
+        ...(lineage && {
+          record_basis: lineage.kind,
+        }),
         ...(typeof action === "string"
           ? { records_unavailable: action }
           : {
               drilldown: {
-                kind: action.lineage.kind,
-                ...(isPeopleList(ctx, action.checked) && { people: true }),
+                kind: action.kind,
                 dimensions: action.lineage.group_bindings.map((b) => b.output_key),
-                ...(recordPlans.overall.has(column.key) && { overall: true }),
+                ...(typeof total === "object" && { overall: total.kind }),
               },
             }),
         ...(unit && compatible && { value_unit: unit }),

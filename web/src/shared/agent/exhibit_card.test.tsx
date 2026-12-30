@@ -62,7 +62,7 @@ const CARD_PAYLOAD: CrystalBoxPayload = {
   },
 } as unknown as CrystalBoxPayload;
 
-const records = { measure: "active_headcount", row: 0 };
+const records = { measure: "active_headcount", row: 0, kind: "people" as const };
 
 const withList: CrystalBoxPayload = {
   ...CARD_PAYLOAD,
@@ -70,7 +70,7 @@ const withList: CrystalBoxPayload = {
     c.key === records.measure
       ? {
           ...c,
-          drilldown: { kind: "records", dimensions: ["organization_name"], people: true },
+          drilldown: { kind: "people", dimensions: ["organization_name"] },
         }
       : c,
   ),
@@ -83,7 +83,7 @@ const recordPage: DrilldownPage = {
   total_records: 1,
   measure: records.measure,
   measure_title: "在职人数",
-  kind: "records",
+  kind: "people",
   unique_entity: true,
   scope: "cell",
   coordinates: [{ key: "organization_name", title: "事业部", value: "机密事业部" }],
@@ -278,17 +278,97 @@ describe("ExhibitCard 只读简报", () => {
     }
   });
 
-  function exhibit(client: QueryClient, cells?: RecordCell[]) {
+  function exhibit(client: QueryClient, cells?: RecordCell[], adjacentRecords?: RecordCell[]) {
     const { run_id, title, trust_badge, rows } = withList;
     return (
       <QueryClientProvider client={client}>
         <ExhibitCard
           card={{ run_id, title, trust_badge, row_count: rows.length, records: cells }}
-          host={{ inspect: () => {}, navigate: () => {}, adjacentBoard: "b1" }}
+          host={{
+            inspect: () => {},
+            navigate: () => {},
+            ...(adjacentRecords
+              ? { adjacentRun: run_id, adjacentRecords }
+              : { adjacentBoard: "b1" }),
+          }}
         />
       </QueryClientProvider>
     );
   }
+
+  test("相邻的汇总不能代替名单，完整展示同一答案后侧栏才收起并释放明细", async () => {
+    fetchCard = async () => ({ payload: withList, stale: false });
+    const client = new QueryClient();
+    const view = rtl.render(exhibit(client, [records], []));
+    await view.findByText("示例员工");
+    view.rerender(exhibit(client, [records], [{ ...records, kind: "records" }]));
+    expect(view.getByText("示例员工")).toBeTruthy();
+    view.rerender(exhibit(client, [records], [records]));
+    expect(view.queryByText("示例员工")).toBeNull();
+    expect(inspectRecords.mock.calls[0]![0].signal.aborted).toBe(true);
+    expect(inspectRecords).toHaveBeenCalledTimes(1);
+  });
+
+  test("放大保留同一份名单，点对应的数字定位原名单，收起后重新按权限读取", async () => {
+    fetchCard = async () => ({ payload: withList, stale: false });
+    const view = rtl.render(exhibit(new QueryClient(), [records]));
+    const row = await view.findByText("示例员工");
+    const click = (el: Element) =>
+      rtl.act(async () => {
+        rtl.fireEvent.click(el);
+      });
+    await click(view.getByRole("button", { name: /放大查看/ }));
+    const dialog = await view.findByRole("dialog", { name: /全屏预览/ });
+    expect(dialog.contains(row)).toBe(true);
+    const cell = dialog.querySelector("[data-drilldown-cell]")!;
+    await click(cell);
+    expect(document.activeElement).toBe(view.getByRole("region", { name: "人员名单" }));
+    expect(inspectRecords).toHaveBeenCalledTimes(1);
+    await click(view.getByRole("button", { name: "收起人员名单" }));
+    await click(cell);
+    await view.findByText("示例员工");
+    expect(inspectRecords).toHaveBeenCalledTimes(2);
+    expect(view.queryByRole("dialog", { name: "人员名单" })).toBeNull();
+  });
+
+  test("多指标卡内的名单只接管自己的读数，另一个读数仍可临时下钻", async () => {
+    const payload = {
+      ...withList,
+      columns: [...withList.columns, { ...withList.columns[1]!, key: "joined", title: "入职人数" }],
+      rows: [{ ...withList.rows[0], joined: { value: 7 } }],
+    };
+    fetchCard = async () => ({ payload, stale: false });
+    const view = rtl.render(exhibit(new QueryClient(), [records]));
+    await view.findByText("示例员工");
+    const [first, second] = view.container.querySelectorAll("[data-drilldown-cell]");
+    await rtl.act(async () => {
+      rtl.fireEvent.click(first!);
+    });
+    expect(inspectRecords).toHaveBeenCalledTimes(1);
+    await rtl.act(async () => {
+      rtl.fireEvent.click(second!);
+    });
+    expect(await view.findByRole("dialog", { name: "人员名单" })).toBeTruthy();
+    expect(inspectRecords.mock.calls.map(([req]) => (req.data as RecordCell).measure)).toEqual([
+      records.measure,
+      "joined",
+    ]);
+  });
+
+  test("重开时只剩构成记录权限，不能用它代替原来的人员名单", async () => {
+    fetchCard = async () => ({
+      payload: {
+        ...withList,
+        columns: withList.columns.map((c) =>
+          c.drilldown ? { ...c, drilldown: { ...c.drilldown, kind: "records" } } : c,
+        ),
+      },
+      stale: false,
+    });
+    const view = rtl.render(exhibit(new QueryClient(), [{ ...records, kind: "people" }]));
+    await view.findByText(/当前可查的记录类型与原请求不符/);
+    expect(inspectRecords).not.toHaveBeenCalled();
+  });
 
   test("明确要求名单时直接展示推荐字段，收起即释放，展开重查，撤权后恢复汇总", async () => {
     fetchCard = async () => ({ payload: withList, stale: false });
@@ -344,8 +424,8 @@ describe("ExhibitCard 只读简报", () => {
   });
 
   test("同一卡片的名单独立折叠，受限读数只说明原因且不查明细", async () => {
-    const second = { measure: "joined", row: 0 };
-    const blocked = { measure: "high", row: 0 };
+    const second = { measure: "joined", row: 0, kind: "people" as const };
+    const blocked = { measure: "high", row: 0, kind: "people" as const };
     const payload: CrystalBoxPayload = {
       ...withList,
       view_spec: {

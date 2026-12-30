@@ -1,9 +1,12 @@
 import { TrustBadgeSchema as trustBadge, type KernelDiagnostic } from "@pa/kernel";
 import {
-  agentScope,
-  isPercent,
   PRODUCT_NAME,
   PRODUCT_SLUG,
+  RecordCellsSchema,
+  RecordKindSchema,
+  recordKind,
+  agentScope,
+  isPercent,
   type CrystalBoxPayload,
 } from "@pa/kernel/protocol";
 import type {
@@ -11,13 +14,13 @@ import type {
   BaselineComparison,
   MetricDefinitionDoc,
   CardHostContext,
-  CardPayload,
+  RecordCell,
   CsvExportResult,
   DimensionValues,
 } from "@pa/kernel/protocol";
 import { z } from "zod";
 import type { Principal } from "../platform/principal.ts";
-import type { RecordCell, ProposalEffect, WriteChange } from "../protocol/agent.ts";
+import type { ProposalEffect, WriteChange } from "../protocol/agent.ts";
 import {
   describeDiagnosticsFailure,
   describeKernelError,
@@ -83,9 +86,9 @@ export const KERNEL_AGENT_INSTRUCTIONS = `你是 ${PRODUCT_NAME} 分析助手，
 - \`explain\` 各维度独立拆解同一总量，禁止跨维度相加，也不要说某维度解释了总变化的百分之几。
 
 ## 名单与构成记录
-- 仅在用户明确要看名单或构成记录时，在 \`query\` 中保留人群条件并传 \`present: {records:true}\`（多指标时传列名数组），绝不按姓名或工号分组；只问统计量时不展开。
+- 仅在用户明确要看名单或构成记录时，在 \`query\` 中保留人群条件并传 \`present: {records:true}\`，名单加 \`kind:"people"\`，查带目标人群条件的人数，不用占比的分母代替；构成记录加 \`kind:"records"\`，仅明确要分母时用 \`kind:"denominator"\`。多指标传列名数组，绝不按姓名或工号分组；只问统计量时不展开。
 - 按 \`record_actions\` 区分人员名单（\`people\`）、构成记录（\`records\`）与分母队列（\`denominator\`）；不可用时只说明原因，不编造名单。
-- 外部客户端请求名单时直接提供 \`record_actions\` 中的 \`url\`，没有直达地址时可提供 \`console_url\` 查看汇总。
+- 外部客户端用 \`console_url\` 打开本次回答，包含 \`requested_records\` 指定的全部明细位置。单项链接见 \`record_actions\`。
 
 ## 报错与权限红线
 严格按报错返回的 \`disposition\` 与 \`next_action\` 行动：
@@ -140,7 +143,9 @@ export type KernelToolOutcome =
       /** What storage keeps in place of a `text` that holds a short-lived credential. */
       persistedText?: string;
       /** The card the call shows, with what its controls may offer its viewer. */
-      card?: { payload: CardPayload; context?: CardHostContext; records?: RecordCell[] };
+      card?:
+        | { payload: CrystalBoxPayload; context?: CardHostContext; records?: RecordCell[] }
+        | { payload: AttributionPayload; context?: never; records?: never };
       /** What an open card asked for besides a card. */
       data?:
         | DimensionValues
@@ -244,7 +249,32 @@ function requestedCells(
     );
   if (present.records === true ? keys.length !== 1 : measures.some((key) => !keys.includes(key)))
     throw invalid(`请用 present.records 数组指定指标列，可选 ${keys.join("、")}`);
-  if (!present.row && payload.rows.length === 0) return;
+  const targets = measures.map((measure) => {
+    const column = payload.columns.find((c) => c.key === measure)!;
+    const live = recordKind(column.drilldown, present.row);
+    const basis = column.record_basis;
+    if (basis === "denominator" && present.kind !== "denominator")
+      throw invalid(
+        `${measure} 只能提供分母记录。要看目标人群，请改查带人群条件的人数指标。仅当用户明确要求分母时指定 kind: "denominator"。`,
+      );
+    const kind = present.kind ?? live;
+    if (!kind)
+      throw invalid(
+        `${measure} 当前没有可用的明细操作，请按用户意图明确指定 present.kind（people 或 records）。`,
+      );
+    if (live && live !== kind)
+      throw invalid(
+        `${measure} 当前提供的是${live === "people" ? "人员名单" : "构成记录"}，与请求的 ${kind} 不符，请核对指标和人群条件。`,
+      );
+    if (
+      !live &&
+      basis &&
+      ((kind === "denominator" && basis !== kind) || (kind === "people" && basis === "records"))
+    )
+      throw invalid(`${measure} 的统计口径与请求的 ${kind} 不符，请核对指标和人群条件。`);
+    return { measure, kind };
+  });
+  if (!present.row && !payload.rows.length) return;
   const row = recordRow(payload, present.row);
   if (row === undefined) {
     const rowSummary =
@@ -256,11 +286,11 @@ function requestedCells(
     }
     throw invalid(
       payload.overall_row
-        ? `${rowSummary}（存在整体汇总行 overall_row），无法直接定位单行明细。若用户明确要看整体名单，可用 from: "${payload.run_id}" 传 present: { records: ${JSON.stringify(present.records)}, row: "overall" }；若要看单个分组或时点，请先限定到 1 行。`
+        ? `${rowSummary}（存在整体汇总行 overall_row），无法直接定位单行明细。若用户明确要看整体名单，可用 from: "${payload.run_id}" 传 present: ${JSON.stringify({ ...present, row: "overall" })}；若要看单个分组或时点，请先限定到 1 行。`
         : `${rowSummary}（无整体汇总行 overall_row），请先用 filters、org_scope 或单时点 clock 将结果限定到 1 行后再查看明细。`,
     );
   }
-  return measures.map((measure) => ({ measure, row }));
+  return targets.map(({ measure, kind }) => ({ measure, row, kind }));
 }
 
 const queryOutput = z.looseObject({
@@ -279,11 +309,12 @@ const queryOutput = z.looseObject({
   truncation_reason: z.enum(["row_limit", "size_limit"]).optional(),
   truncation_note: z.string().optional(),
   console_url: z.string().optional(),
+  requested_records: RecordCellsSchema.optional(),
   record_actions: z.array(
     z.union([
       z.strictObject({
         measure: z.string(),
-        kind: z.enum(["people", "records", "denominator"]),
+        kind: RecordKindSchema,
         url: z.string().optional(),
       }),
       z.strictObject({
@@ -308,6 +339,7 @@ const exportOutput = z.looseObject({
   notes: z.array(z.string()),
 });
 const explainOutput = z.looseObject({
+  console_url: z.string().optional(),
   ok: z.literal(true),
   run_id: z.string(),
   base_run_id: z.string(),
@@ -855,6 +887,7 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
         const structured = formatAttributionForAgent(payload, {
           card_presented: present,
           top_n: input.top_n,
+          baseUrl: exports?.baseUrl,
         });
         return {
           ok: true,
