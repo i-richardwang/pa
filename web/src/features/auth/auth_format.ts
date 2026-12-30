@@ -1,8 +1,9 @@
 import { authErrorMessage, authStatusMessage } from "@pa/server/console-protocol";
 import { parseAppErrorPayload } from "#/lib/errors";
+import { PRODUCT_NAME } from "#/lib/page_title";
 
 const OAUTH_SCOPE_TITLES: Record<string, string> = {
-  mcp: "按你的数据权限使用 PA 分析工具",
+  mcp: `按你的数据权限使用 ${PRODUCT_NAME} 分析工具`,
   offline_access: "在本次会话结束后继续访问",
   openid: "确认你的账号身份",
   profile: "读取账号资料",

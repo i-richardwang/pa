@@ -5271,6 +5271,8 @@ async function mcpClient(baseURL, apiKey) {
     capabilities: {},
     clientInfo: { name: "acceptance", version: "1.0.0" },
   });
+  assert.equal(result.serverInfo.name, "pa-studio");
+  assert.equal(result.serverInfo.title, "PA Studio");
   assert.deepEqual(result.serverInfo.icons, [
     { src: `${baseURL}/icon-192.png`, mimeType: "image/png", sizes: ["192x192"] },
   ]);
@@ -5549,7 +5551,7 @@ async function verifyMcpAndWidget(page, baseURL, mcpCall) {
     );
   }
 
-  const resource = await mcpCall("resources/read", { uri: "ui://pa/crystal.html" });
+  const resource = await mcpCall("resources/read", { uri: "ui://pa-studio/crystal.html" });
   assert.match(resource.result.contents[0].text, /<!doctype html>/i);
 
   // Verify the built MCP widget uses a navigation request for records and _meta.widget_token for aggregate operations.
@@ -6500,7 +6502,7 @@ async function main() {
     cli("create_user", zeroPackAdminEmail, "零包管理员", "admin");
     const [dashboardId, reportId] = cli("seed_demo", adminEmail).trim().split("\n").slice(-2);
     const apiKey = cli("issue_key", adminEmail, "acceptance-mcp").trim();
-    const dashboard = { id: dashboardId, title: "演示经营看板 · 人员分析" };
+    const dashboard = { id: dashboardId, title: "演示经营看板 · 经营总览" };
     const report = { id: reportId, title: "演示定稿汇报 · 组织健康" };
 
     const chrome = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";

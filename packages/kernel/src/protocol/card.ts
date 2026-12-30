@@ -8,6 +8,7 @@ import {
   type ValueUnit,
   TRUST_BADGE_LABEL,
 } from "./schema_primitives.ts";
+import { PRODUCT_NAME } from "./product.ts";
 import { versionLabel, ViewSpecSchema, type ViewSpec } from "./view_spec.ts";
 import { z } from "zod";
 import { MetricChangeSchema, type DefinitionDiff, type MetricChange } from "./diff.ts";
@@ -366,7 +367,7 @@ export function agentHandoffPrompt(handoff: CrystalAgentHandoff): string {
     limit,
   } = handoff;
   return [
-    "请基于这张 PA 分析卡片继续调整分析结构：",
+    `请基于这张 ${PRODUCT_NAME} 分析卡片继续调整分析结构：`,
     `- 卡片：「${title}」（${TRUST_BADGE_LABEL[trust_badge]}）`,
     `- run_id：${run_id}`,
     ...(handoff.degenerate_terms ?? []).map(({ title, reason }) => `- 「${title}」${reason}`),

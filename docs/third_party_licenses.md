@@ -1,6 +1,6 @@
 # Third-party licenses
 
-The PA console includes the following attribution for
+PA Studio includes the following attribution for
 [shadcn/ui](https://github.com/shadcn-ui/ui), licensed as follows:
 
 MIT License

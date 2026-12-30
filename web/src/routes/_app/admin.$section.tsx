@@ -1,6 +1,7 @@
 import { createFileRoute, notFound, useNavigate } from "@tanstack/react-router";
 import { ADMIN_PAGES, isAdminSection, PageNotFound } from "#/ui/index";
 import { AdminPage, DEFAULT_USERS_QUERY } from "#/features/admin";
+import { pageTitle } from "#/lib/page_title";
 import { readySoon } from "#/lib/route_data";
 import {
   accessPacksQueryOptions,
@@ -50,13 +51,10 @@ export const Route = createFileRoute("/_app/admin/$section")({
   head: ({ params }) => ({
     meta: [
       {
-        title: [
+        title: pageTitle(
           ADMIN_PAGES.find((page) => page.key === params.section)?.label,
           "系统管理",
-          "PA 人员分析",
-        ]
-          .filter(Boolean)
-          .join(" · "),
+        ),
       },
     ],
   }),

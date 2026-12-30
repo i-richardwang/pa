@@ -1,6 +1,7 @@
 import { createFileRoute, useNavigate, useRouterState } from "@tanstack/react-router";
 import { useCallback, type ReactElement } from "react";
 import { ExplorePage, exploreTarget, validateExploreSearch } from "#/features/explore";
+import { pageTitle } from "#/lib/page_title";
 import { useReturnVisit } from "#/shared/visit_history";
 import { artifactsQueryOptions, officialViewsQueryOptions } from "#/queries";
 
@@ -15,7 +16,7 @@ export const Route = createFileRoute("/_app/explore")({
     if (deps.saved) await context.queryClient.prefetchQuery(artifactsQueryOptions);
     else await context.queryClient.prefetchQuery(officialViewsQueryOptions);
   },
-  head: () => ({ meta: [{ title: "探索 · PA 人员分析" }] }),
+  head: () => ({ meta: [{ title: pageTitle("探索") }] }),
   component: ExploreRoute,
 });
 

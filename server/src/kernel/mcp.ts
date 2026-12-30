@@ -13,7 +13,7 @@ import {
   registerAppResource,
   registerAppTool,
 } from "@modelcontextprotocol/ext-apps/server";
-import { consoleRunUrl, isAttribution } from "@pa/kernel/protocol";
+import { consoleRunUrl, isAttribution, PRODUCT_NAME, PRODUCT_SLUG } from "@pa/kernel/protocol";
 import { z } from "zod";
 import type { Principal } from "../platform/principal.ts";
 import { type DescribedKernelError, describeKernelError, kernelErrors } from "./errors.ts";
@@ -195,9 +195,9 @@ export function createKernelMcpServer(
   const origin = deps.exports?.baseUrl;
   const server = new McpServer(
     {
-      name: "pa",
+      name: PRODUCT_SLUG,
       version,
-      title: "PA 人员分析",
+      title: PRODUCT_NAME,
       icons: origin
         ? [{ src: `${origin}/icon-192.png`, mimeType: "image/png", sizes: ["192x192"] }]
         : undefined,
@@ -270,7 +270,7 @@ export function createKernelMcpServer(
     CRYSTAL_CARD_URI,
     {
       _meta: { ui },
-      description: "PA 透明口径分析结果卡片（展示图表、数据表、可信等级、口径与数据水位）",
+      description: `${PRODUCT_NAME} 透明口径分析结果卡片（展示图表、数据表、可信等级、口径与数据水位）`,
     },
     async () => ({
       contents: [
@@ -280,8 +280,7 @@ export function createKernelMcpServer(
           text: await widgetHtml(join(webDir, "widget", "crystal.html")),
           _meta: {
             ui,
-            "openai/widgetDescription":
-              "展示人员分析结果图表与数据表，附带可信等级、业务口径与数据水位",
+            "openai/widgetDescription": `展示 ${PRODUCT_NAME} 分析结果图表与数据表，附带可信等级、业务口径与数据水位`,
             "openai/widgetPrefersBorder": false,
             "openai/widgetCSP": { connect_domains: [], resource_domains: [] },
           },

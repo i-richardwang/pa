@@ -1,3 +1,4 @@
+import { PRODUCT_NAME } from "@pa/kernel/protocol";
 import { createTransport } from "nodemailer";
 import { z } from "zod";
 import { EMAIL_OTP_TTL_SECONDS } from "../protocol/accounts.ts";
@@ -42,7 +43,7 @@ function smtp(config: MailConfig) {
   });
   const deliver: Deliver = (message) =>
     transport.sendMail({
-      from: { name: "PA", address: config.from },
+      from: { name: PRODUCT_NAME, address: config.from },
       ...message,
       textEncoding: "base64",
       signal: AbortSignal.timeout(10_000),
@@ -80,7 +81,7 @@ export function createLoginMailer(
       healthy = false;
       checkAfter = now() + checkInterval;
     }
-    console.warn("PA 登录邮件投递失败", {
+    console.warn(`${PRODUCT_NAME} 登录邮件投递失败`, {
       reason: shared ? code : probing ? "GATEWAY" : "DELIVERY",
       durationMs: now() - start,
     });
@@ -110,9 +111,9 @@ export function createLoginMailer(
       try {
         await gateway.deliver({
           to: email,
-          subject: "PA 登录验证码",
+          subject: `${PRODUCT_NAME} 登录验证码`,
           text: [
-            "请在 PA 登录页输入以下验证码，请勿转发或告知他人。",
+            `请在 ${PRODUCT_NAME} 登录页输入以下验证码，请勿转发或告知他人。`,
             "",
             otp,
             "",

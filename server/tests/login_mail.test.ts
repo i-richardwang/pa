@@ -45,7 +45,7 @@ test("login mail only puts the code in the body, with issuance time and validity
   await mailer.send(recipient, otp);
   assert.equal(messages.length, 1);
   assert.equal(messages[0].to, recipient);
-  assert.equal(messages[0].subject, "PA 登录验证码");
+  assert.equal(messages[0].subject, "PA Studio 登录验证码");
   assert.match(messages[0].text, /^035947$/m);
   assert.match(messages[0].text, /\d{2}:\d{2}:\d{2} UTC，5 分钟内有效/);
   assert.doesNotMatch(messages[0].text, /https?:/);

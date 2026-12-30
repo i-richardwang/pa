@@ -1641,7 +1641,7 @@ test("serveKernelMcp exposes the model tools, aggregate app tools and the Crysta
     }
     for (const name of ["query", "explain"]) {
       const cardMeta = tools.get(name)?._meta as { ui: { resourceUri: string } };
-      assert.equal(cardMeta.ui.resourceUri, "ui://pa/crystal.html", name);
+      assert.equal(cardMeta.ui.resourceUri, "ui://pa-studio/crystal.html", name);
     }
 
     const discovered = await call(analystA, "catalog", {});
@@ -1730,7 +1730,7 @@ test("serveKernelMcp exposes the model tools, aggregate app tools and the Crysta
     const saved = await call(admin, "save_view", { action: "save", run_id: runId });
     assert.equal(saved.structuredContent.view.logic_pin.metrics[0].unit_id, "headcount_by_org");
     const resource = await rpc(service, admin, webDir, "resources/read", {
-      uri: "ui://pa/crystal.html",
+      uri: "ui://pa-studio/crystal.html",
     });
     assert.equal(resource.contents[0].text, "<title>crystal</title>");
   }));

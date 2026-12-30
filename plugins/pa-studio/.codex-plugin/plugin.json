@@ -1,0 +1,28 @@
+{
+  "name": "pa-studio",
+  "version": "0.3.0",
+  "description": "通过 PA Studio 探索指标、保存视图并编排看板。",
+  "author": {
+    "name": "PA Studio"
+  },
+  "mcpServers": "./.mcp.json",
+  "interface": {
+    "displayName": "PA Studio",
+    "shortDescription": "可信的语义指标查询与可视化",
+    "longDescription": "按当前账号的组织范围与数据权限包查找指标、定义个人指标、组合查询并保存视图。启用看板服务后可编排看板。支持 MCP Apps 的客户端可在结果卡中调整条件、比较基线和导出汇总数据。实名明细仅在 PA Studio 受控查阅。",
+    "developerName": "PA Studio",
+    "category": "Productivity",
+    "capabilities": [
+      "Read",
+      "Interactive"
+    ],
+    "defaultPrompt": [
+      "有哪些可用的指标和官方视图？",
+      "按组织比较最近三个月的在职人数，并显示同比变化",
+      "将当前分析保存为定格快照"
+    ],
+    "brandColor": "#1A1A1A",
+    "logo": "./assets/logo.svg",
+    "composerIcon": "./assets/logo.svg"
+  }
+}

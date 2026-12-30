@@ -8,6 +8,7 @@ import {
 } from "@tanstack/react-router";
 import type { ReactElement, ReactNode } from "react";
 import "#/styles/app.css";
+import { PRODUCT_NAME } from "#/lib/page_title";
 import {
   ErrorBoundary,
   SearchInput,
@@ -23,15 +24,15 @@ import {
 // 与 @pa/result-view theme_store.ts 同步：仅显式偏好写入 data-theme 与 colorScheme，
 // 跟随系统时清理 data-theme 并声明 light dark，既防深色首屏闪烁又不破坏 system 偏好检测。
 const THEME_SCRIPT =
-  'try{var r=document.documentElement;if(localStorage.getItem("pa.nav-open")==="0"&&!localStorage.getItem("ui.sidebar"))localStorage.setItem("ui.sidebar","collapsed");localStorage.removeItem("pa.nav-open");var t=localStorage.getItem("pa-theme");if(t==="light"||t==="dark"){r.dataset.theme=t;r.style.colorScheme=t}else{delete r.dataset.theme;r.style.colorScheme="light dark"}}catch{}';
+  'try{var r=document.documentElement,t=localStorage.getItem("pa-theme");if(t==="light"||t==="dark"){r.dataset.theme=t;r.style.colorScheme=t}else{delete r.dataset.theme;r.style.colorScheme="light dark"}}catch{}';
 
 export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()({
   head: () => ({
     meta: [
       { charSet: "utf-8" },
       { name: "viewport", content: "width=device-width, initial-scale=1" },
-      { name: "application-name", content: "PA 人员分析" },
-      { title: "PA 人员分析" },
+      { name: "application-name", content: PRODUCT_NAME },
+      { title: PRODUCT_NAME },
     ],
     links: [
       { rel: "icon", sizes: "16x16 32x32 48x48", href: "/favicon.ico" },

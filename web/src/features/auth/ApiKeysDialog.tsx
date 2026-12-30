@@ -1,9 +1,11 @@
+import { PRODUCT_SLUG } from "@pa/kernel/protocol";
 import { LoadingMark } from "@pa/result-view";
 import type { ApiKey } from "@pa/server/console-protocol";
 import { useQuery } from "@tanstack/react-query";
 import { PlusIcon } from "lucide-react";
 import { type FormEvent, type ReactElement, useEffect, useRef, useState } from "react";
 import { errorText } from "#/lib/errors";
+import { PRODUCT_NAME } from "#/lib/page_title";
 import { apiKeysQueryOptions, useCreateApiKeyMutation, useRevokeApiKeyMutation } from "#/queries";
 import { LoadFailure } from "#/shared/LoadFailure";
 import {
@@ -155,7 +157,7 @@ export function ApiKeysDialog({ open, onOpenChange }: ApiKeysDialogProps): React
               <SheetSection>
                 <div className="flex items-center justify-between gap-4">
                   <p className="text-pretty text-secondary text-xs leading-5">
-                    让 AI 客户端或脚本以你的权限访问 PA。
+                    让 AI 客户端或脚本以你的权限访问 {PRODUCT_NAME}。
                   </p>
                   <Button
                     onClick={() => {
@@ -398,7 +400,7 @@ function ClientSetup({ apiKey }: { apiKey?: string }): ReactElement {
     cursor: {
       note: `写入 ~/.cursor/mcp.json${keyNote}。`,
       config: JSON.stringify(
-        { mcpServers: { pa: { url, headers: { Authorization: authorization } } } },
+        { mcpServers: { [PRODUCT_SLUG]: { url, headers: { Authorization: authorization } } } },
         null,
         2,
       ),
@@ -409,7 +411,7 @@ function ClientSetup({ apiKey }: { apiKey?: string }): ReactElement {
     },
     codex: {
       note: `写入 ~/.codex/config.toml${keyNote}。`,
-      config: `[mcp_servers.pa]\nurl = ${JSON.stringify(url)}\nhttp_headers = { Authorization = ${JSON.stringify(authorization)} }`,
+      config: `[mcp_servers.${PRODUCT_SLUG}]\nurl = ${JSON.stringify(url)}\nhttp_headers = { Authorization = ${JSON.stringify(authorization)} }`,
     },
     other: {
       note: `以 Streamable HTTP 连接这个地址，请求头带上密钥${keyNote}。`,

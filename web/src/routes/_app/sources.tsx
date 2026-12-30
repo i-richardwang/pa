@@ -1,5 +1,6 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { UnitsPage } from "#/features/units";
+import { pageTitle } from "#/lib/page_title";
 import { continueVisit } from "#/shared/visit_history";
 import { prefetchCatalog, useCatalogNavigation } from "./-catalog";
 
@@ -8,7 +9,7 @@ export const Route = createFileRoute("/_app/sources")({
     source: typeof search.source === "string" ? search.source : undefined,
   }),
   loader: ({ context }) => prefetchCatalog(context.queryClient, "sources"),
-  head: () => ({ meta: [{ title: "数据源 · PA 人员分析" }] }),
+  head: () => ({ meta: [{ title: pageTitle("数据源") }] }),
   component: SourcesRoute,
 });
 

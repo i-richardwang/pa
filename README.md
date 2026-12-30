@@ -1,6 +1,6 @@
-# PA · People Analytics Service
+# PA Studio
 
-PA 是面向组织和人才数据的语义分析服务。用指标定义计算方法，用视图组织一次分析，用看板编排日常经营与定稿汇报。控制台、内置 AI 助手和 MCP 客户端共用语义内核与查看者权限。公开仓库只附带确定性生成的虚构 Demo。
+PA Studio 是 People Analytics 语义分析工作台与服务。通过声明式语义包定义指标与口径，用视图组织一次分析，用看板编排日常经营与定稿汇报。工作台、内置 AI 助手和 MCP 客户端共用语义内核与查看者权限。公开仓库只附带确定性生成的虚构 Demo。
 
 - 在 `/chat` 与 AI 助手对话，或在业务页面用 `Cmd/Ctrl+J` 打开右侧边栏，引用页面对象继续分析。
 - 在 `/boards` 编排视图和文字，分享带观察条件的链接，或另存一份锁定口径、数据版本和时点的汇报。接收者仍按自己的权限运行。
@@ -90,7 +90,7 @@ docker compose ps
 
 PA 默认提供 OAuth 动态客户端注册（DCR），并关闭客户端元数据文档（CIMD）。内网部署可保持 `PA_OAUTH_CIMD=0`，支持 DCR 的客户端可直接向 PA 注册，无需 PA 访问客户端的公网元数据地址。需要使用 URL 作为客户端 ID 且 PA 能直接访问对应的 HTTPS 文档时，设置 `PA_OAUTH_CIMD=1`，DCR 仍可用。更改配置后重启服务，使用 Docker Compose 时运行 `docker compose up -d` 以应用新配置。已缓存旧配置的客户端可能需要断开后重新授权。
 
-在支持 Streamable HTTP 的客户端添加 `<PA_BASE_URL>/mcp`。选择 OAuth 2.0 时，客户端通过资源元数据发现授权服务器，完成浏览器登录并授权 `mcp` 作用域。使用 API Key 时，在控制台账户菜单创建密钥，将其放入客户端的 `Authorization: Bearer <key>` 请求头，密钥对话框提供 Cursor、Claude Desktop 与 Codex 的配置片段。支持 MCP Apps 的客户端可打开 CrystalBox 结果卡。询问人员名单时，MCP 查询随汇总结果提供 PA 查看链接，普通文本客户端也能使用，无需卡片再次调用工具。支持打开链接的宿主还可从卡片直达该读数。控制台按当前登录者的权限显示明细。PA 自带的 AI 助手可以在对话中直接展开获授权的名单。两种入口都不会将实名行交给模型。
+在支持 Streamable HTTP 的客户端添加 `<PA_BASE_URL>/mcp`。选择 OAuth 2.0 时，客户端通过资源元数据发现授权服务器，完成浏览器登录并授权 `mcp` 作用域。使用 API Key 时，在账户菜单创建密钥，将其放入客户端的 `Authorization: Bearer <key>` 请求头，密钥对话框提供 Cursor、Claude Desktop 与 Codex 的配置片段。支持 MCP Apps 的客户端可打开 CrystalBox 结果卡。询问人员名单时，MCP 查询随汇总结果提供 PA Studio 查看链接，普通文本客户端也能使用，无需卡片再次调用工具。支持打开链接的宿主还可从卡片直达该读数。工作台按当前登录者的权限显示明细。PA Studio 自带的 AI 助手可以在对话中直接展开获授权的名单。两种入口都不会将实名行交给模型。
 
 模型工具由 [tools.ts](server/src/kernel/tools.ts) 注册。`catalog` 发现能力，`lookup` 核对组织与筛选值，`query` 执行分析，通过统一的 `metrics[]` 数组支持已登记指标、`inline` 完整 DAG 与 `aggregate` 单源简写并排混查，`explain` 按维度拆解卡片的总量或对比差值，`define_metric` 登记或修订个人指标（支持 `steps`、`aggregate` 及通过 `from_run` / `from_view` 从已有卡片或视图显式提取局部指标），`save_view` 独立保存或归档视图（随视图保留局部指标，不自动登记个人指标），`create_export` 为能执行本地脚本的客户端签发一次性 CSV 下载链接。配置看板服务后提供 `board`，只有管理员可用 `certify_metric`。已打开的 MCP App 另凭卡片令牌调用 `rerun_card`、`metric_recipe`、`compare_baseline`、`explain_card`、`list_dimension_values` 和 `export_csv`。语义接口不开放 SQL。
 

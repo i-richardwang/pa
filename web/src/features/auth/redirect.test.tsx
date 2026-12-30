@@ -39,7 +39,7 @@ describe("sanitizeRedirect", () => {
 
 describe("OAuth 权限翻译与参数解析", () => {
   test("将标准与 MCP scope 映射为中文说明，未知 scope 保留原名", () => {
-    expect(describeOAuthScope("mcp")).toBe("按你的数据权限使用 PA 分析工具");
+    expect(describeOAuthScope("mcp")).toBe("按你的数据权限使用 PA Studio 分析工具");
     expect(describeOAuthScope("offline_access")).toBe("在本次会话结束后继续访问");
     expect(describeOAuthScope("openid")).toBe("确认你的账号身份");
     expect(describeOAuthScope("profile")).toBe("读取账号资料");
@@ -93,7 +93,7 @@ test("SSR 安全：无 window 环境下渲染 LoginPage 与 ConsentPage 不抛�
       <LoginPage authMode="password" redirect="/explore?unit=active_headcount" />
     </QueryClientProvider>,
   );
-  expect(loginHtml).toContain("人员分析");
+  expect(loginHtml).toContain("PA Studio");
   expect(loginHtml).toContain("邮箱");
   expect(loginHtml).toContain("密码");
   expect(loginHtml).toContain("登录");

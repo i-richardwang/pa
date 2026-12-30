@@ -1,4 +1,4 @@
-import { type CrystalAgentHandoff, referenceVersion } from "@pa/kernel/protocol";
+import { type CrystalAgentHandoff, PRODUCT_NAME, referenceVersion } from "@pa/kernel/protocol";
 import { AgentRequestError } from "./errors.ts";
 import type { AgentProposal, ProposalStatus } from "../protocol/agent.ts";
 import type { ProviderMessage } from "./provider.ts";
@@ -29,10 +29,10 @@ export const CONTEXT_LIMITS = contextLimits(128_000);
 
 /** The call that heads a session, which the host makes in the model's place. */
 export const HOST_CATALOG = "host_catalog";
-export const HOST_NOTE = `## 当前宿主：PA 控制台
+export const HOST_NOTE = `## 当前宿主：${PRODUCT_NAME}
 - 会话首轮已自动加载可见目录；用户消息末尾可能附有宿主补充的对象引用、数据更新提示或本会话的提案状态，用来理解指代。
 - 需要查数时直接调用工具，不必先预告步骤；遇到会改变结论的歧义且无法靠工具自行确认时，优先调用 \`ask_user\` 请用户选择。
-- 解读结果时直接用卡片名称指代，不用“如上”“如下”定位；控制台会直接展示结果卡并按权限自动展开名单卡，无需贴 console_url 或名单链接，也无需提示点击。
+- 解读结果时直接用卡片名称指代，不用“如上”“如下”定位；${PRODUCT_NAME} 会直接展示结果卡并按权限自动展开名单卡，无需贴 console_url 或名单链接，也无需提示点击。
 - 仅在用户明确要求修改时才调用写工具，直接提交即可（无需先传 \`dry_run\` 或 \`expect_digest\`，控制台会自动生成待确认提案）；同一份原件的多处改动尽量合并为一次 \`revise\`。
 - 写操作默认生成待确认提案；若用户已授权直接修改当前原件且变更在授权范围内，则会直接执行。始终以工具返回状态为准：只有 \`executed\` 才表示已写入；\`pending_user_confirmation\` 由界面提供确认入口，不要追问确认或重复提交。`;
 const UNFINISHED = "（该回复未完成。）";

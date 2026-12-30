@@ -1,8 +1,9 @@
 import { type ReactElement, useEffect } from "react";
+import { pageTitle } from "#/lib/page_title";
 import { Spinner } from "#/ui/index";
 
 /** Names the browser tab until a board is there to name it. */
-export const BOARDS_TAB_TITLE = "看板 · PA 人员分析";
+export const BOARDS_TAB_TITLE = pageTitle("看板");
 
 /**
  * Stands in for a boards page whose data is late, so that a click is never left without an answer.

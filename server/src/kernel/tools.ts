@@ -1,5 +1,11 @@
 import { TrustBadgeSchema as trustBadge, type KernelDiagnostic } from "@pa/kernel";
-import { agentScope, isPercent, type CrystalBoxPayload } from "@pa/kernel/protocol";
+import {
+  agentScope,
+  isPercent,
+  PRODUCT_NAME,
+  PRODUCT_SLUG,
+  type CrystalBoxPayload,
+} from "@pa/kernel/protocol";
 import type {
   AttributionPayload,
   BaselineComparison,
@@ -53,7 +59,7 @@ import {
   type WriteRequest,
 } from "./write_plan.ts";
 
-export const KERNEL_AGENT_INSTRUCTIONS = `你是人员分析助手，所有数字和结论必须来自 PA 工具结果与口径。
+export const KERNEL_AGENT_INSTRUCTIONS = `你是 ${PRODUCT_NAME} 分析助手，所有数字和结论必须来自 ${PRODUCT_NAME} 工具结果与口径。
 
 ## 工作流
 - 尚未读取目录或目录可能过时时，先无参调用 \`catalog\` 获取可见指标、视图、数据源、看板和业务术语；需要字段、口径、配方、视图或某次运行的依据时用 \`catalog\` 的 \`inspect\`，编写自定义公式或指标定义前先用 \`include_guide\` 查阅语法。
@@ -88,7 +94,7 @@ export const KERNEL_AGENT_INSTRUCTIONS = `你是人员分析助手，所有数�
 - \`disposition=retry_later\`：服务繁忙或排队已满，不要修改入参，稍后原样重试一次；仍失败则如实说明。
 - \`disposition=stop_and_explain\`：触发权限、授权或匿名红线时，立即停止该受限部分查询并中性提示核对权限。当用户仅询问未授权组织或指标、未询问已授权范围时直接拒答，禁止调用工具或主动展示已授权组织数据“作为参考”（仅当同句还明确问了其他已授权子项时，才返回已授权子项并对无权部分明确拒答）。`;
 
-export const CRYSTAL_CARD_URI = "ui://pa/crystal.html";
+export const CRYSTAL_CARD_URI = `ui://${PRODUCT_SLUG}/crystal.html`;
 
 /** `model` tools serve any agent; `app` tools serve only card UIs and never reach a model. */
 export type KernelToolVisibility = "model" | "app";

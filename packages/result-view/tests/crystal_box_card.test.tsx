@@ -227,7 +227,7 @@ test("实名明细只由宿主出借：有 drilldown 时单元格可点，没有
   );
   expect(widget.container.querySelectorAll('button[data-drilldown-cell="true"]').length).toBe(0);
   const hint = widget.container.querySelector("[data-drill-hint]");
-  expect(hint?.textContent).toBe("实名明细需在 PA Web 控制台查看");
+  expect(hint?.textContent).toBe("实名明细需在 PA Studio 查看");
   // It stands beside the caliber, not among the conditions the reader can change.
   expect(hint?.closest('[aria-label="查询控件"]')).toBeNull();
 });
@@ -283,7 +283,7 @@ test("单个数字的操作区分人员名单、分母和构成记录，外部�
   rerender(
     <CrystalBoxCard payload={card("records")} host={{ openRecordsLink: local.drilldown }} />,
   );
-  await click(getByRole("button", { name: "在 PA 中查看构成记录" }));
+  await click(getByRole("button", { name: "在 PA Studio 中查看构成记录" }));
   expect(cells).toHaveLength(2);
   rerender(
     <CrystalBoxCard

@@ -1,14 +1,14 @@
 {
-  "name": "pa-local",
+  "name": "pa-studio-local",
   "interface": {
-    "displayName": "PA Local"
+    "displayName": "PA Studio Local"
   },
   "plugins": [
     {
-      "name": "pa",
+      "name": "pa-studio",
       "source": {
         "source": "local",
-        "path": "./plugins/pa"
+        "path": "./plugins/pa-studio"
       },
       "policy": {
         "installation": "AVAILABLE",

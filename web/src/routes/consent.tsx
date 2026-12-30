@@ -1,10 +1,11 @@
 import { createFileRoute } from "@tanstack/react-router";
 import type { ReactElement } from "react";
 import { ConsentPage } from "#/features/auth";
+import { pageTitle } from "#/lib/page_title";
 
 export const Route = createFileRoute("/consent")({
   head: () => ({
-    meta: [{ title: "应用授权 · PA 人员分析" }],
+    meta: [{ title: pageTitle("应用授权") }],
   }),
   component: ConsentRoute,
 });

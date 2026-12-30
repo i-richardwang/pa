@@ -1,6 +1,7 @@
 import { ProgressNote } from "@pa/result-view";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactElement, useEffect, useMemo, useState } from "react";
+import { PRODUCT_NAME } from "#/lib/page_title";
 import { publicOAuthClientQueryOptions } from "#/queries";
 import { mayPass } from "#/shared/LoadFailure";
 import { Button } from "#/ui/index";
@@ -48,7 +49,7 @@ export function VerifiedOAuthRequest({
         description="结果已交给应用，可以关闭此页。"
         title={
           answered.accepted
-            ? `已允许「${answered.clientName}」访问 PA`
+            ? `已允许「${answered.clientName}」访问 ${PRODUCT_NAME}`
             : `已拒绝「${answered.clientName}」的请求`
         }
       >
@@ -71,7 +72,10 @@ export function VerifiedOAuthRequest({
   }
   if (clientQuery.isError && mayPass(clientQuery.error)) {
     return (
-      <AuthFrame description="没能连上 PA，请求本身可能没有问题。" title="暂时无法验证授权请求">
+      <AuthFrame
+        description={`没能连上 ${PRODUCT_NAME}，请求本身可能没有问题。`}
+        title="暂时无法验证授权请求"
+      >
         <Button
           className="mt-8 h-11 w-full text-sm md:h-11"
           loading={clientQuery.isFetching}

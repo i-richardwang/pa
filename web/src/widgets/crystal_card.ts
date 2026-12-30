@@ -7,6 +7,7 @@ import {
   type CrystalAgentHandoff,
   type CrystalBoxPayload,
   isAttribution,
+  PRODUCT_NAME,
   recordLink,
   type RankingConflict,
 } from "@pa/kernel/protocol";
@@ -226,7 +227,7 @@ export function createCrystalCard(
           actionNotice:
             delivery === "host"
               ? `已导出 ${csv.filename}`
-              : "已开始下载；没收到可到 PA Web 控制台导出",
+              : `已开始下载；没收到可到 ${PRODUCT_NAME} 导出`,
         });
     } catch (error) {
       if (isAbortError(error, handle.signal) || !exports.isCurrent(handle)) return;
@@ -331,7 +332,7 @@ export function createCrystalCard(
         // Missing host support and explicit link rejection have the same fallback.
       }
       if (cards.isCurrent(screen))
-        store.set({ actionError: "未能打开 PA 控制台，请在对话中获取查看链接。" });
+        store.set({ actionError: `未能打开 ${PRODUCT_NAME}，请在对话中获取查看链接。` });
     };
   }
 
