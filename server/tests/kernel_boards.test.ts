@@ -791,6 +791,7 @@ test("card actions keep the viewport's scope and the historical vintage of board
 
     // 2. inspectRecords on a filtered tile run returns ONLY people inside the viewport filter.
     const filteredRecords = await service.drilldown.inspectRecords(admin, {
+      kind: "people",
       run_id: filtered.payload.run_id,
       measure: "headcount",
       row: 0,
@@ -806,6 +807,7 @@ test("card actions keep the viewport's scope and the historical vintage of board
     });
     assert.deepEqual(plain(deptFiltered.payload.rows), [{ org_name: "Org A", headcount: 3 }]);
     const deptRecords = await service.drilldown.inspectRecords(admin, {
+      kind: "people",
       run_id: deptFiltered.payload.run_id,
       measure: "headcount",
       row: 0,

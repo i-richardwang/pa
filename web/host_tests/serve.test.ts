@@ -82,9 +82,9 @@ test("only the aborted request's own disconnect bypasses Start error reporting",
 test("cancelling a static response releases its file before GC and the host keeps serving", () =>
   withHost("", async (url, stop) => {
     for (let i = 0; i < 3; i++) {
-      assert.equal((await fetch(url + "cancel-asset")).status, 204);
+      assert.equal((await fetch(`${url}cancel-asset`)).status, 204);
     }
-    const asset = await fetch(url + "assets/chunk.js");
+    const asset = await fetch(`${url}assets/chunk.js`);
     assert.equal(await asset.text(), "export default 42;");
     stop();
   }));

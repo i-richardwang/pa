@@ -1,12 +1,10 @@
-import { hasDrilldown, recordBlockReason } from "@pa/kernel/protocol";
+import { recordAnswerBlock, type RecordCell } from "@pa/kernel/protocol";
 import {
   type CardHost,
   CardToolbarKit,
   type CardVisit,
-  type CrystalDrillCell,
   cardVisit,
   CrystalBoxCard,
-  RECORD_BLOCK_TEXT,
 } from "@pa/result-view";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactElement, useEffect, useLayoutEffect, useMemo, useState } from "react";
@@ -32,7 +30,7 @@ import {
 import { definitionHost } from "#/shared/definition_host";
 import { useCardExportCsv } from "./use_card_export_csv";
 import { QueryDrawer, QuerySheet } from "./QueryDrawer";
-import { type DrillTarget, RecordsSheet } from "./RecordsSheet";
+import { useRecordAccess } from "./RecordAnswer";
 
 const cardToolbar = {
   Toolbar: QueryToolbar,
@@ -49,7 +47,7 @@ export function LiveCard({
   displaySlot,
   zoomSlot,
   visit,
-  linkedCell,
+  records,
   onVisitChange,
   busy: busyExternal = false,
   onSaveView,
@@ -60,7 +58,7 @@ export function LiveCard({
   displaySlot?: HTMLElement | null;
   zoomSlot?: HTMLElement | null;
   visit: CardVisit;
-  linkedCell?: CrystalDrillCell & { dismiss: () => void };
+  records?: RecordCell[];
   /** Shows the card visit an edit produced. */
   onVisitChange: (visit: CardVisit) => void;
   /** The surface is opening another card in place of this one. */
@@ -81,13 +79,8 @@ export function LiveCard({
     variables,
   } = useRerunCardMutation();
   const [edits] = useState(createRequestCoordinator);
-  const [drill, setDrill] = useState<DrillTarget | null>(null);
   const { stale } = payload;
-  const blocked = linkedCell && recordBlockReason(payload, linkedCell.measure, linkedCell.row);
-  const linked =
-    linkedCell && !blocked
-      ? { payload, cell: { measure: linkedCell.measure, row: linkedCell.row } }
-      : undefined;
+  const access = useRecordAccess(payload, records, true, visit);
   const [notice, setNotice] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const { exportCsv } = useCardExportCsv({ onExported: setNotice, onFailed: setActionError });
@@ -101,7 +94,6 @@ export function LiveCard({
       resetRerun();
       setActionError(null);
       setNotice(null);
-      setDrill(null);
     },
     [visit, edits, resetRerun],
   );
@@ -158,13 +150,7 @@ export function LiveCard({
     edit,
     busy: busyExternal || rerunning,
     opening: busyExternal,
-    feedback:
-      linkedCell && blocked && blocked !== "stale" && !actionError && !notice
-        ? {
-            error: `链接中的明细当前不可查看。${RECORD_BLOCK_TEXT[blocked]}`,
-            dismiss: linkedCell.dismiss,
-          }
-        : { error: actionError, notice, dismiss: () => setActionError(null) },
+    feedback: { error: actionError, notice, dismiss: () => setActionError(null) },
     dimensions: context?.dimensions,
     orgHierarchy: context?.org_hierarchy,
     hierarchies: context?.hierarchies,
@@ -181,7 +167,7 @@ export function LiveCard({
     isolatePreview: isolateWorkspace,
     compareBaseline: (signal) => fetchBaseline(payload.run_id, signal),
     explain: (input, signal) => fetchAttribution({ run_id: payload.run_id, ...input }, signal),
-    drilldown: hasDrilldown(payload) ? (cell) => setDrill({ payload, cell }) : undefined,
+    drilldown: access.drilldown,
     saveView: onSaveView,
     pinToBoard: onPinToBoard,
     saveMetric: onSaveMetric,
@@ -192,7 +178,7 @@ export function LiveCard({
     <>
       {stale && (
         <div className="flex flex-wrap items-center gap-2 text-caption text-ink-2">
-          {blocked === "stale"
+          {records?.some((cell) => recordAnswerBlock(payload, cell) === "stale")
             ? "数据已更新，请在最新结果中重新选择明细。"
             : "数据已更新，这里仍是当时的结果。"}
           <Button
@@ -207,15 +193,15 @@ export function LiveCard({
         </div>
       )}
       <CardToolbarKit value={{ ...cardToolbar, displaySlot, zoomSlot }}>
-        <CrystalBoxCard drillPath={drillPath} host={host} payload={payload} visitKey={visit} />
+        <CrystalBoxCard
+          supplement={access.supplement}
+          drillPath={drillPath}
+          host={host}
+          payload={payload}
+          visitKey={visit}
+        />
       </CardToolbarKit>
-      <RecordsSheet
-        onClose={() => {
-          setDrill(null);
-          if (linked) linkedCell?.dismiss();
-        }}
-        target={linked ?? drill}
-      />
+      {access.sheet}
     </>
   );
 }

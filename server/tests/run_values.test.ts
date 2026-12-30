@@ -338,9 +338,12 @@ test("新发布只阻断原本可查的明细，权限和不支持原因在旧�
       const summary = formatQueryForAgent(payload);
       assert.equal(summary.stale, true);
       assert.deepEqual(summary.record_actions, [{ measure, unavailable: reason }]);
-      await assert.rejects(service.drilldown.inspectRecords(reader, { run_id, row: 0, measure }), {
-        code,
-      });
+      await assert.rejects(
+        service.drilldown.inspectRecords(reader, { kind: "people", run_id, row: 0, measure }),
+        {
+          code,
+        },
+      );
     }
   }));
 

@@ -15,7 +15,10 @@ import { hasAnyReading } from "./presentation/profile.ts";
 import { periodText } from "./period.ts";
 import type { KernelCell, KernelRow, OutputColumn, Scalar } from "./types.ts";
 
-export type TableColumn = Omit<OutputColumn, "suppressible" | "drilldown" | "records_unavailable">;
+export type TableColumn = Omit<
+  OutputColumn,
+  "suppressible" | "drilldown" | "records_unavailable" | "record_basis"
+>;
 export interface ComparisonColumn {
   measure: OutputColumn;
   label: string;
@@ -89,7 +92,13 @@ export function projectResultTable(payload: CrystalBoxPayload): ResultTable {
       ? comparison
       : undefined;
   const own = current.map(
-    ({ suppressible: _, drilldown: __, records_unavailable: _reason, ...col }) => {
+    ({
+      suppressible: _,
+      drilldown: __,
+      records_unavailable: _reason,
+      record_basis: _basis,
+      ...col
+    }) => {
       const key = col.key;
       const title = rawMeasureTitle({
         ...col,

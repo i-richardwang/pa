@@ -1,3 +1,4 @@
+import { consoleRunUrl } from "@pa/kernel/protocol";
 import { boardLayout } from "@pa/server/console-protocol";
 import {
   Maximize2Icon,
@@ -123,19 +124,21 @@ export function AgentWorkspace({
   const adjacent = presentation === "docked" ? page : undefined;
   const [saved, setSaved] = useState<BriefOrigin>();
   const adjacentRun = adjacent?.run_id;
+  const adjacentRecords = adjacent?.records;
   const adjacentBoard = adjacent?.board_id;
   const origin =
     saved && saved.boardId === adjacentBoard && saved.sessionId === sessionId ? saved : undefined;
   const host = useMemo<BriefHost>(
     () => ({
       adjacentRun,
+      adjacentRecords,
       adjacentBoard,
       origin,
       unsavedBoard,
-      inspect: (runId) => onNavigate(`/explore?run=${encodeURIComponent(runId)}`),
+      inspect: (runId, records) => onNavigate(consoleRunUrl("", runId, records)),
       navigate: onNavigate,
     }),
-    [onNavigate, adjacentRun, adjacentBoard, unsavedBoard, origin],
+    [onNavigate, adjacentRun, adjacentRecords, adjacentBoard, unsavedBoard, origin],
   );
   const expanded = presentation === "expanded";
   useEscape(

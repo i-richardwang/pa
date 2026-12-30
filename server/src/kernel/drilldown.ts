@@ -16,6 +16,7 @@ import {
   UnsafeIntegerError,
   verifyScannedSources,
 } from "@pa/kernel";
+import { RecordCellSchema, RECORD_MISMATCH, recordAnswerBlock } from "@pa/kernel/protocol";
 import { z } from "zod";
 import type { Principal } from "../platform/principal.ts";
 import { viewLogic } from "../protocol/artifacts.ts";
@@ -29,13 +30,11 @@ import type { ExecutionEnvelope, ExecutionGate } from "./execution.ts";
 export const DRILLDOWN_DEFAULT_LIMIT = 25;
 export const DRILLDOWN_MAX_LIMIT = 100;
 
-export const inspectRecordsInput = z.strictObject({
+export const inspectRecordsInput = RecordCellSchema.extend({
   run_id: z.string().min(1).max(200),
   search: z.string().trim().max(200).optional(),
   sort_by: z.string().min(1).max(200).optional(),
   sort_dir: z.enum(["asc", "desc"]).optional(),
-  measure: z.string().regex(/^[a-z][a-z0-9_]*$/),
-  row: z.union([z.number().int().min(0), z.literal("overall")]),
   offset: z.number().int().min(0).default(0),
   limit: z.number().int().min(1).max(DRILLDOWN_MAX_LIMIT).default(DRILLDOWN_DEFAULT_LIMIT),
 });
@@ -168,6 +167,9 @@ async function inspectRunRecords(
     const column = card.payload.columns.find((c) => c.key === input.measure);
     throw recordRefusal(column?.records_unavailable);
   }
+  const blocked = recordAnswerBlock(card.payload, input);
+  if (blocked === "mismatch") throw kernelErrors.conflict(RECORD_MISMATCH);
+  if (blocked) throw unavailable("当前无法读取该单元格");
   const { pre } = checked;
   if (clock_label && !checked.clock.points.some((p) => p.label === clock_label))
     throw unavailable("观察时点不匹配");
@@ -262,7 +264,7 @@ async function inspectRunRecords(
       measure: input.measure,
       measure_title,
       scope,
-      kind: lineage.kind,
+      kind: input.kind,
       coordinates: target.coordinates,
       ...(clock_label && { clock_label }),
       unique_entity: checked.unique_entity,

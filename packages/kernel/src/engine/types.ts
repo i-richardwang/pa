@@ -1,5 +1,11 @@
 import type { TimeUnit, ValueUnit } from "../protocol/schema_primitives.ts";
-import type { ExecutionMeta, QuantityKind, ScalarType, TimeGrain } from "../protocol/types.ts";
+import type {
+  RecordKind,
+  ExecutionMeta,
+  QuantityKind,
+  ScalarType,
+  TimeGrain,
+} from "../protocol/types.ts";
 import type { PhysicalScalarType } from "./ir.ts";
 
 /** One org-authorization layer: a row passes when any of its grants admits it. */
@@ -140,7 +146,8 @@ export interface DrillLineage {
   agg_node_id: string;
   measure_key: string;
   group_bindings: readonly DrillGroupBinding[];
-  kind: "records" | "denominator";
+  unique_entity: boolean;
+  kind: RecordKind;
 }
 
 export interface RelationBase {

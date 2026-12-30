@@ -49,12 +49,14 @@ export function KpiStage({
   fill,
   onDrill,
   external = false,
+  hasRecords,
 }: Omit<MeasureEntry, "column"> & {
   compact: boolean;
   summary?: boolean;
   fill: boolean;
   onDrill?: (cell: CrystalDrillCell) => void;
   external?: boolean;
+  hasRecords?: boolean;
 }) {
   // A shifted clock names its own reference point; any other reference is named by its label.
   const shifted = payload.comparison?.kind === "yoy" || payload.comparison?.kind === "mom";
@@ -112,7 +114,7 @@ export function KpiStage({
         onDrill && drillableCell(payload, column.key, rowIndex)
           ? () => onDrill({ measure: column.key, row: rowIndex })
           : undefined;
-      const records = recordLabel(column.drilldown);
+      const records = recordLabel(column.drilldown?.kind);
       const entry = lookup(row, column.key);
       const reference =
         payload.comparison && comparisonNames(payload.comparison, column.key).reference;
@@ -184,7 +186,7 @@ export function KpiStage({
               </span>
             </p>
           )}
-          {sole && open && (
+          {sole && open && !hasRecords && (
             <button
               type="button"
               className="mt-2 inline-flex cursor-pointer items-center gap-1 rounded-xs text-xs text-interactive-strong hover:underline pa-focus"

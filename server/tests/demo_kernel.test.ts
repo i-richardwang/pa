@@ -764,6 +764,7 @@ demoTest(
     );
     assert.equal(hasDrilldown(piiRun), true);
     const drillPage = await service.drilldown.inspectRecords(DETAIL_ANALYST, {
+      kind: "people",
       run_id: piiRun.run_id,
       measure: "active_headcount",
       row: piiRun.rows.findIndex((r) => r.organization_name?.value === "产品与技术事业部"),
@@ -793,6 +794,7 @@ demoTest(
       const seen: unknown[] = [];
       for (let offset = 0; offset < drillPage.total_matched; offset += 100) {
         const page = await service.drilldown.inspectRecords(DETAIL_ANALYST, {
+          kind: "people",
           run_id: piiRun.run_id,
           measure: "active_headcount",
           row: piiRun.rows.findIndex((r) => r.organization_name?.value === "产品与技术事业部"),
@@ -819,6 +821,7 @@ demoTest(
         }),
       );
       return service.drilldown.inspectRecords(ADMIN, {
+        kind: metric === "new_hire_90d_attrition" ? "denominator" : "records",
         run_id: run.run_id,
         measure: run.columns.find((c) => c.drilldown)!.key,
         row: run.rows.findIndex((r) => r.organization_name?.value === organization_name),
@@ -868,6 +871,7 @@ demoTest(
     assert.equal(hasDrilldown(noPiiRun), false);
     await assert.rejects(
       service.drilldown.inspectRecords(ANALYST_PRODUCT_TECH, {
+        kind: "people",
         run_id: noPiiRun.run_id,
         measure: "active_headcount",
         row: noPiiRun.rows.findIndex((r) => r.organization_name?.value === "产品与技术事业部"),
@@ -2759,6 +2763,7 @@ demoTest("超过百行的对比按完整差值取前五，重开和实名下钻�
   assert.equal(hasDrilldown(rank), true);
   const drill = (row: number) =>
     service.drilldown.inspectRecords(ADMIN, {
+      kind: "people",
       run_id: rank.run_id,
       measure: "active_headcount",
       row,
@@ -2796,6 +2801,7 @@ demoTest(
           ["voluntary_leaver_count", 9],
         ] as const) {
           const page = await service.drilldown.inspectRecords(ADMIN, {
+            kind: "records",
             run_id: card.run_id,
             row,
             measure,
@@ -2808,6 +2814,7 @@ demoTest(
       if (id === "org_health_snapshot") {
         assert.equal(card.columns.find((c) => c.key === "respondents")?.drilldown, undefined);
         const page = await service.drilldown.inspectRecords(ADMIN, {
+          kind: "people",
           run_id: card.run_id,
           row: 0,
           measure: "active_headcount",
@@ -2830,6 +2837,7 @@ demoTest(
     );
     assert.ok(hc.columns.find((c) => c.key === "active_headcount")?.drilldown?.overall);
     const page = await service.drilldown.inspectRecords(ADMIN, {
+      kind: "people",
       run_id: hc.run_id,
       row: "overall",
       measure: "active_headcount",
@@ -2937,7 +2945,12 @@ demoTest("同部门留存只取决于可见部门明细授权，隐藏编码不�
     ),
   );
   const read = (p: Principal) =>
-    service.drilldown.inspectRecords(p, { run_id: card.run_id, measure: "retained", row: 0 });
+    service.drilldown.inspectRecords(p, {
+      kind: "people",
+      run_id: card.run_id,
+      measure: "retained",
+      row: 0,
+    });
   assert.equal(card.rows[0]!.retained!.value, 2195);
   const page = await read(viewer);
   assert.equal(page.total_records, 2195);

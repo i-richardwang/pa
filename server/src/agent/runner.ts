@@ -86,11 +86,11 @@ const unavailableTool = (name: string, appTools: readonly KernelTool[]) => ({
   message: `工具 ${name} 不对智能体开放`,
   next_action:
     name === "inspect_records"
-      ? "实名明细不能直接进入对话；要向用户展示名单，请用 query 保留原人群条件并传 present: {records:true}。"
+      ? "实名明细不能直接进入对话；要向用户展示名单，请用 query 保留原人群条件并传 present: {records:true,kind:'people'}。"
       : name === "export_csv"
         ? "export_csv 仅供卡片界面内部调用；请引导用户直接在结果卡片中导出 CSV，不要重复调用该工具。"
         : (appTools.find((t) => t.name === name)?.alternative ??
-          "只能使用当前工具清单中已开放的工具，不要调用未开放工具；用户要看名单时在 query 中传 present: {records:true}。"),
+          "只能使用当前工具清单中已开放的工具，不要调用未开放工具；用户要看名单时在 query 中传 present: {records:true,kind:'people'}。"),
 });
 
 /**

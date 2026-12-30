@@ -1,5 +1,10 @@
 import {
   type CrystalBoxPayload,
+  RecordCellsSchema,
+  uniqueRecordCells,
+  recordCellKey,
+  type RecordCell,
+  isAttributionId,
   resultContext,
   periodText,
   isLocalMetricRef,
@@ -14,9 +19,9 @@ import { pinIntentBadge } from "#/shared/saved_view";
 export type ExploreSearch = {
   /** Reopen a card by the run that produced it. */
   run?: string;
+  dimension?: string;
   /** A cell of that run, addressed before any display sorting or filtering. */
-  measure?: string;
-  row?: number | "overall";
+  records?: RecordCell[];
   /** Run an official preset view by view_id. */
   view?: string;
   /** Combine comma-separated metric IDs. */
@@ -40,23 +45,14 @@ const METRIC_IDENT_RE = /^[a-z][a-z0-9_]*$/;
 export function validateExploreSearch(search: Record<string, unknown>): ExploreSearch {
   const pick = (value: unknown) =>
     typeof value === "string" && value.trim() && value.length <= 600 ? value.trim() : undefined;
-  const measure = pick(search.measure);
-  const row =
-    typeof search.row === "string" && /^(0|[1-9][0-9]*)$/.test(search.row)
-      ? Number(search.row)
-      : search.row;
-  const cell =
-    pick(search.run) &&
-    measure &&
-    METRIC_IDENT_RE.test(measure) &&
-    (row === "overall" || (typeof row === "number" && Number.isSafeInteger(row) && row >= 0))
-      ? ({ measure, row } as const)
-      : undefined;
+  const run = pick(search.run);
+  const query = run && !isAttributionId(run);
+  const cells = query ? RecordCellsSchema.safeParse(search.records).data : undefined;
   // 路由器把原始查询参数合并回校验结果，无效值须显式置空才不会漏到页面。
   return {
     ...Object.fromEntries(SEARCH_KEYS.map((key) => [key, pick(search[key])])),
-    measure: cell?.measure,
-    row: cell?.row,
+    records: cells && uniqueRecordCells(cells),
+    dimension: run && isAttributionId(run) ? pick(search.dimension) : undefined,
     tab: search.tab === "saved" ? "saved" : undefined,
   };
 }
@@ -77,11 +73,13 @@ export function parseMetricsParam(raw: string | undefined): string[] {
 
 /** What an Explore address asks to be shown; one address names one target. */
 export type ExploreTarget =
-  | { kind: "run" | "view" | "unit" | "artifact"; id: string }
+  | { kind: "run"; id: string; records?: RecordCell[] }
+  | { kind: "view" | "unit" | "artifact"; id: string }
   | { kind: "metrics"; ids: string[] };
 
 export function exploreTarget(search: ExploreSearch): ExploreTarget | null {
-  if (search.run) return { kind: "run", id: search.run };
+  if (search.run)
+    return { kind: "run", id: search.run, ...(search.records && { records: search.records }) };
   if (search.artifact) return { kind: "artifact", id: search.artifact };
   if (search.view) return { kind: "view", id: search.view };
   const ids = parseMetricsParam(search.metrics);
@@ -96,10 +94,15 @@ function addressed(target: ExploreTarget): string {
   return target.id;
 }
 
-/** Identity of a target: Explore never launches the address it is already showing. */
-export const targetKey = (target: ExploreTarget): string => `${target.kind}:${addressed(target)}`;
+/** A new answer on the same run must be admitted against current grants. */
+export function targetKey(target: ExploreTarget) {
+  if (target.kind === "run" && target.records)
+    return JSON.stringify([target.id, ...target.records.map(recordCellKey)]);
+  return `${target.kind}:${addressed(target)}`;
+}
 
 export function targetSearch(target: ExploreTarget): ExploreSearch {
+  if (target.kind === "run" && target.records) return { run: target.id, records: target.records };
   return { [target.kind]: addressed(target) };
 }
 

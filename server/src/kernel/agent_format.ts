@@ -4,6 +4,8 @@ import {
   attributionBadge,
   compactNumber,
   consoleRunUrl,
+  recordKind,
+  type RecordCell,
   recordLink,
   recordBlockReason,
   projectResultTable,
@@ -29,7 +31,6 @@ import type {
   Scalar,
 } from "@pa/kernel";
 
-import type { RecordCell } from "../protocol/agent.ts";
 import { replayedComparison } from "./query.ts";
 
 /** Rows a model reads whole; a longer result it reads the first `PREVIEW_ROW_LIMIT` of. */
@@ -254,12 +255,15 @@ export function formatQueryForAgent(
   const record_actions = columns
     .filter((c) => c.role === "measure")
     .map(({ key: measure, drilldown }) => {
-      const row = records ? records.find((c) => c.measure === measure)?.row : recordRow(payload);
+      const target = records?.find((c) => c.measure === measure);
+      const row = records ? target?.row : recordRow(payload);
       const unavailable = recordBlockReason(payload, measure, row);
-      if (unavailable || !drilldown) return { measure, unavailable: unavailable ?? "unsupported" };
-      const kind = drilldown.people ? "people" : drilldown.kind;
+      const kind = recordKind(drilldown, row);
+      if (unavailable || !kind) return { measure, unavailable: unavailable ?? "unsupported" };
       const url =
-        console_url && row !== undefined && recordLink(console_url, payload, measure, row);
+        console_url &&
+        row !== undefined &&
+        recordLink(console_url, payload, target ?? { measure, row, kind });
       return { measure, kind, ...(url && { url }) };
     });
   const table = projectResultTable(payload);
@@ -294,8 +298,9 @@ export function formatQueryForAgent(
     meta: {
       suppressed_cell_count: meta.suppressed_cell_count,
     },
-    ...(console_url && { console_url }),
+    ...(extras.baseUrl && { console_url: consoleRunUrl(extras.baseUrl, payload.run_id, records) }),
     record_actions,
+    ...(records && { requested_records: records }),
     card_presented,
     ...(extras.scope_changed && {
       scope_changed: true as const,
@@ -352,7 +357,8 @@ export function formatAttributionForAgent(
   {
     card_presented = true,
     top_n = DEFAULT_ATTRIBUTION_SLICES,
-  }: { card_presented?: boolean; top_n?: number } = {},
+    baseUrl,
+  }: { card_presented?: boolean; top_n?: number; baseUrl?: string } = {},
 ) {
   const {
     dimensions,
@@ -385,6 +391,7 @@ export function formatAttributionForAgent(
   return {
     ok: true,
     ...head,
+    ...(baseUrl && { console_url: consoleRunUrl(baseUrl, payload.run_id) }),
     measure: rawMeasure(measure),
     measures: measures.map(rawMeasure),
     current_total: compactNumber(current_total),

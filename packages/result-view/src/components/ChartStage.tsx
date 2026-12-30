@@ -144,6 +144,7 @@ export function ChartStage({
   host,
   scene,
   summary,
+  hasRecords,
   actions,
   canRemoveFilters,
   picker,
@@ -157,6 +158,7 @@ export function ChartStage({
   host: Pick<CardHost, "busy" | "drilldown" | "openRecordsLink" | "orgDirectory">;
   scene: CardScene;
   summary: boolean;
+  hasRecords?: boolean;
   actions?: Pick<ResultActions, "display" | "copyTable">;
   canRemoveFilters?: boolean;
   picker?: React.ReactNode;
@@ -298,6 +300,7 @@ export function ChartStage({
           compact={embedded}
           fill={fill}
           onDrill={onDrill}
+          hasRecords={hasRecords}
           external={!host.drilldown && !!host.openRecordsLink}
         />
       ) : shown === "chart" && compiled ? (

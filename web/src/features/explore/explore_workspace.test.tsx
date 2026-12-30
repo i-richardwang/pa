@@ -897,8 +897,9 @@ test("添加到看板时所选目标消失会禁用提交", async () => {
   const page = await openExplore({ run: "run_a" }, false);
   await page.press("添加到看板");
   const dlg = harness.rtl.within(page.view.getByRole("dialog", { name: "添加到看板" }));
+  const select = await dlg.findByRole("combobox", { name: "看板" });
   await harness.rtl.act(async () => {
-    harness.rtl.fireEvent.click(dlg.getByRole("combobox", { name: "看板" }));
+    harness.rtl.fireEvent.click(select);
   });
   const opt = page.view
     .getAllByRole("option", { name: "看板二" })
@@ -907,11 +908,14 @@ test("添加到看板时所选目标消失会禁用提交", async () => {
     harness.rtl.fireEvent.pointerDown(opt);
     harness.rtl.fireEvent.click(opt);
   });
+  expect(select.textContent).toContain("看板二");
   boards = [boards[0]!];
   await harness.rtl.act(async () => {
     await page.client.invalidateQueries();
   });
-  expect(dlg.getByText(/所选看板已不可用/)).toBeTruthy();
+  expect(await dlg.findByText(/所选看板已不可用/)).toBeTruthy();
+  expect(select.textContent).toContain("原看板已不可用");
+  expect(harness.called("pinRunFn")).toHaveLength(0);
   expect(dlg.getByRole("button", { name: "添加" }).getAttribute("aria-disabled")).toBe("true");
 });
 

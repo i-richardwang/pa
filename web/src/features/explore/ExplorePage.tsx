@@ -1,9 +1,10 @@
-import { cardCalls } from "@pa/kernel/protocol";
+import { cardCalls, isAttribution, isAttributionId } from "@pa/kernel/protocol";
 import type { SaveSource } from "@pa/result-view";
 import { useQuery } from "@tanstack/react-query";
-import { type ReactElement, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactElement, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { usePageTitle } from "#/lib/page_title";
-import { sessionQueryOptions } from "#/queries";
+import { AttributionLiveCard } from "#/shared/AttributionLiveCard";
+import { sessionQueryOptions, shownCardQueryOptions } from "#/queries";
 import { useRegisterPageContext } from "#/shared/agent/copilot_context";
 import { catalogNavigation } from "#/shared/assets/units_model";
 import { ViewsTab } from "./ViewsTab";
@@ -83,19 +84,93 @@ function OpeningCard({ title }: { title?: string }) {
   );
 }
 
-export function ExplorePage({
-  search,
-  returnTab,
-  origin,
-  onSearchChange,
-  onNavigate,
-}: {
+type ExploreProps = {
   search: ExploreSearch;
   returnTab?: "saved";
   origin?: { label: string; href: string };
   onSearchChange: ChangeExploreSearch;
   onNavigate: (href: string) => void;
-}): ReactElement {
+};
+
+export function ExplorePage(props: ExploreProps) {
+  const { run } = props.search;
+  return run && isAttributionId(run) ? (
+    <ExploreAttribution key={run} {...props} run={run} />
+  ) : (
+    <ExploreQuery {...props} />
+  );
+}
+
+function ExploreAttribution({
+  search,
+  run,
+  onSearchChange,
+  origin,
+  onNavigate,
+  returnTab,
+}: ExploreProps & { run: string }) {
+  const { data, error, isFetchedAfterMount, refetch } = useQuery({
+    ...shownCardQueryOptions(run),
+    refetchOnMount: "always",
+  });
+  const payload =
+    !error && isFetchedAfterMount && data && isAttribution(data.payload) ? data.payload : undefined;
+  usePageTitle(payload?.title);
+  const leave = useCallback(
+    () => (origin ? onNavigate(origin.href) : onSearchChange({ tab: returnTab })),
+    [origin, onNavigate, onSearchChange, returnTab],
+  );
+  useSetTitlebarTitle(
+    useMemo(
+      () => (
+        <HeaderTextAction
+          icon={<ChevronLeftIcon />}
+          variant="ghost"
+          onClick={leave}
+          aria-label={`返回${origin?.label ?? "探索"}`}
+        >
+          {origin?.label ?? "探索"}
+        </HeaderTextAction>
+      ),
+      [origin, leave],
+    ),
+  );
+  return (
+    <section
+      aria-label="探索结果"
+      className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]"
+    >
+      <DocumentColumn className="min-h-full gap-4 pt-2 pb-8">
+        {error ? (
+          <PageFailure
+            error={error}
+            noun="这份归因分析"
+            leave={{ label: `返回${origin?.label ?? "探索"}`, onClick: leave }}
+            retry={() => void refetch()}
+          />
+        ) : payload ? (
+          <AttributionLiveCard
+            key={search.dimension}
+            payload={payload}
+            stale={data?.stale}
+            initialDimension={search.dimension}
+            onOpenBase={() => onSearchChange({ run: payload.base_run_id })}
+          />
+        ) : (
+          <OpeningCard />
+        )}
+      </DocumentColumn>
+    </section>
+  );
+}
+
+function ExploreQuery({
+  search,
+  returnTab,
+  origin,
+  onSearchChange,
+  onNavigate,
+}: ExploreProps): ReactElement {
   const session = useQuery(sessionQueryOptions);
   const isAdmin = session.data?.principal?.role === "admin";
   const [cardDialog, setCardDialog] = useState<CardDialog | null>(null);
@@ -158,11 +233,13 @@ export function ExplorePage({
     () => recent.filter((item) => item.run_id !== card?.run_id),
     [recent, card?.run_id],
   );
+  const records = cards.settled && search.run === card?.run_id ? search.records : undefined;
   useRegisterPageContext(
     cards.settled && card
       ? {
           label: `卡片「${card.title}」`,
           run_id: card.run_id,
+          records,
           source,
           detail: recent.find((item) => item.run_id === card.run_id)?.detail,
         }
@@ -350,18 +427,7 @@ export function ExplorePage({
                 displaySlot={displaySlot}
                 zoomSlot={zoomSlot}
                 busy={cards.opening}
-                linkedCell={
-                  cards.settled &&
-                  search.run === current.visit.payload.run_id &&
-                  search.measure &&
-                  search.row !== undefined
-                    ? {
-                        measure: search.measure,
-                        row: search.row,
-                        dismiss: () => onSearchChange({ run: search.run }, { replace: true }),
-                      }
-                    : undefined
-                }
+                records={records}
                 onCertify={
                   publishable && subject
                     ? () => setCardDialog({ ...subject, kind: "certify" })

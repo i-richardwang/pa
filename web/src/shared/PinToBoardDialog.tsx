@@ -232,12 +232,16 @@ function PinToBoardForm({
     );
   }
 
+  // Keep a missing choice represented while the options refresh. Removing it would let
+  // the select restore its initial value and redirect the save without a user selection.
+  const targets = editableBoards.map((board) => ({
+    value: board.id,
+    label: boardOptionLabel(board),
+    disabled: false,
+  }));
+  if (targetMissing) targets.push({ value: choice.id, label: "原看板已不可用", disabled: true });
   const selectValue =
-    targetMissing || targetDrifted || targetNeedsSelection
-      ? null
-      : creatingNew
-        ? NEW_BOARD
-        : (activeBoard?.id ?? null);
+    choice.kind === "board" && !targetDrifted ? choice.id : creatingNew ? NEW_BOARD : null;
 
   return (
     <DialogForm onSubmit={(event) => void handleSubmit(event)}>
@@ -271,13 +275,7 @@ function PinToBoardForm({
             <div className="grid gap-1.5">
               <Field label="看板">
                 <Select
-                  options={[
-                    ...editableBoards.map((board) => ({
-                      value: board.id,
-                      label: boardOptionLabel(board),
-                    })),
-                    { value: NEW_BOARD, label: "新建看板或报告" },
-                  ]}
+                  options={[...targets, { value: NEW_BOARD, label: "新建看板或报告" }]}
                   onValueChange={(next) => {
                     if (!next) return;
                     presentation.changeTarget();

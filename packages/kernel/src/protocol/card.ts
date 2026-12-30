@@ -1,4 +1,5 @@
 import {
+  IdentSchema,
   TrustBadgeSchema as trustBadge,
   type TrustBadge,
   ScalarSchema as scalar,
@@ -31,6 +32,7 @@ import {
 } from "./org.ts";
 import {
   own,
+  RecordKindSchema,
   type ExecutionMeta,
   type KernelRow,
   type OutputColumn,
@@ -71,6 +73,40 @@ export interface CrystalBoxPayload {
   /** Each derived metric shown against its official parent. */
   diffs?: MetricChange[];
   comparison?: QueryComparison;
+}
+
+export function recordKind(drill: OutputColumn["drilldown"], row?: RecordPosition["row"]) {
+  return row === "overall" ? drill?.overall : drill?.kind;
+}
+
+/** Figures locate a cell. Only a bound answer can be reopened or read. */
+const RecordPositionSchema = z.strictObject({
+  measure: IdentSchema,
+  row: z.union([z.int().nonnegative(), z.literal("overall")]),
+});
+export type RecordPosition = z.infer<typeof RecordPositionSchema>;
+export const RecordCellSchema = RecordPositionSchema.extend({ kind: RecordKindSchema });
+export type RecordCell = z.infer<typeof RecordCellSchema>;
+export const RecordCellsSchema = RecordCellSchema.array().min(1);
+
+export function recordCellKey(cell: RecordCell) {
+  return `${cell.measure}:${cell.row}:${cell.kind}`;
+}
+
+export function uniqueRecordCells(cells: RecordCell[]) {
+  return [...new Map(cells.map((cell) => [recordCellKey(cell), cell])).values()];
+}
+
+/** A click on an answered figure returns to that answer, even if its grant has changed. */
+export function recordTarget(
+  payload: CrystalBoxPayload,
+  { measure, row }: RecordPosition,
+  answers?: RecordCell[],
+): RecordCell | undefined {
+  const kind = recordKind(columnDrilldown(payload, measure), row);
+  if (!kind || recordBlockReason(payload, measure, row)) return;
+  const matches = answers?.filter((c) => c.measure === measure && c.row === row);
+  return matches?.find((c) => c.kind === kind) ?? matches?.[0] ?? { measure, row, kind };
 }
 
 export function columnDrilldown(payload: CrystalBoxPayload, key: string) {
@@ -126,6 +162,16 @@ export function recordBlockReason(
   return cellBlock(payload.rows[row], column, false);
 }
 
+export const RECORD_MISMATCH = "当前可查的记录类型与原请求不符，请重新选择指标或核对权限。";
+
+/** Reopening a requested list may no longer yield the same kind under today's grants. */
+export function recordAnswerBlock(payload: CrystalBoxPayload, cell: RecordCell) {
+  const blocked = recordBlockReason(payload, cell.measure, cell.row);
+  if (blocked) return blocked;
+  const drill = columnDrilldown(payload, cell.measure);
+  if (recordKind(drill, cell.row) !== cell.kind) return "mismatch" as const;
+}
+
 export function drillableCell(
   payload: CrystalBoxPayload,
   measure: string,
@@ -144,8 +190,16 @@ export function hasDrilldown(payload: CrystalBoxPayload, measure?: string): bool
   );
 }
 
-export function consoleRunUrl(baseUrl: string, runId: string): string {
-  return `${baseUrl}/explore?run=${encodeURIComponent(runId)}`;
+export function consoleRunUrl(baseUrl: string, runId: string, cells?: RecordCell[]): string {
+  const url = `${baseUrl}/explore?run=${encodeURIComponent(runId)}`;
+  if (!cells?.length) return url;
+  return `${url}&records=${encodeURIComponent(JSON.stringify(cells))}`;
+}
+
+export function consoleAttributionUrl(baseUrl: string, runId: string, dimension?: string) {
+  return (
+    consoleRunUrl(baseUrl, runId) + (dimension ? `&dimension=${encodeURIComponent(dimension)}` : "")
+  );
 }
 
 /** The PA server supplies a canonical run address in private host context. */
@@ -167,14 +221,12 @@ export function parseConsoleRunUrl(consoleUrl: string, runId: string): URL | und
 export function recordLink(
   consoleUrl: string,
   payload: CrystalBoxPayload,
-  measure: string,
-  row: number | "overall",
+  cell: RecordCell,
 ): string | undefined {
   const url = parseConsoleRunUrl(consoleUrl, payload.run_id);
-  if (!url || !drillableCell(payload, measure, row)) return;
-  url.searchParams.set("measure", measure);
-  url.searchParams.set("row", String(row));
-  return url.href;
+  if (!url || recordAnswerBlock(payload, cell)) return;
+  const { measure, row, kind } = cell;
+  return consoleRunUrl(url.origin, payload.run_id, [{ measure, row, kind }]);
 }
 
 /** A derived run re-run against its certified parent under the same clock and shared params. */
@@ -423,13 +475,13 @@ const OutputColumnSchema: z.ZodType<OutputColumn> = z
         default_dimension: z.string().min(1),
       })
       .optional(),
+    record_basis: RecordKindSchema.optional(),
     records_unavailable: z.enum(["permission", "stale", "unsupported"]).optional(),
     drilldown: z
       .strictObject({
-        kind: z.enum(["records", "denominator"]),
+        kind: RecordKindSchema,
         dimensions: z.array(z.string()),
-        overall: z.boolean().optional(),
-        people: z.boolean().optional(),
+        overall: RecordKindSchema.optional(),
       })
       .optional(),
   })
@@ -438,7 +490,6 @@ const OutputColumnSchema: z.ZodType<OutputColumn> = z
       (!c.drilldown && !c.records_unavailable) ||
       (c.role === "measure" && !(c.drilldown && c.records_unavailable)),
   )
-  .refine((c) => !c.drilldown?.people || c.drilldown.kind === "records")
   .refine((c) => !c.value_unit || c.scalar === "number", "value_unit 只能用于数值列");
 
 const KernelRowSchema: z.ZodType<KernelRow> = z.record(

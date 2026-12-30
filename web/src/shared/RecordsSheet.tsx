@@ -1,5 +1,6 @@
 import {
-  columnDrilldown,
+  recordCellKey,
+  type RecordCell,
   dotted,
   formatMeasureValue,
   HIDDEN_LABEL,
@@ -8,7 +9,7 @@ import {
   type Scalar,
 } from "@pa/kernel/protocol";
 import type { DrilldownPage } from "@pa/server/console-protocol";
-import { type CrystalDrillCell, LoadingMark, RecordConditions, recordLabel } from "@pa/result-view";
+import { LoadingMark, RecordConditions, recordLabel } from "@pa/result-view";
 import { ChevronLeftIcon, ChevronRightIcon, Columns3Icon } from "lucide-react";
 import { type ReactElement, type RefObject, useEffect, useRef, useState } from "react";
 import { matches } from "#/shared/catalog";
@@ -42,7 +43,7 @@ import { LoadFailure } from "./LoadFailure";
 
 const PAGE_SIZE = 50;
 
-export type DrillTarget = { payload: CrystalBoxPayload; cell: CrystalDrillCell };
+export type DrillTarget = { payload: CrystalBoxPayload; cell: RecordCell };
 type DrilldownFetcher = typeof fetchDrilldownRecords;
 
 function display(value: Scalar | undefined): string {
@@ -93,9 +94,7 @@ export function RecordsSheet({
         target && (
           <SheetHeader className="max-sm:px-4">
             <div className="flex flex-wrap items-baseline gap-x-2 pr-8">
-              <SheetTitle className="pe-0">
-                {recordLabel(columnDrilldown(target.payload, target.cell.measure))}
-              </SheetTitle>
+              <SheetTitle className="pe-0">{recordLabel(target.cell.kind)}</SheetTitle>
               <SheetDescription className="wrap-anywhere tabular-nums">
                 {drillContextLabel(target)}
               </SheetDescription>
@@ -123,7 +122,7 @@ type RecordsViewProps = {
 
 export function RecordsView(props: RecordsViewProps): ReactElement {
   const { payload, cell } = props.target;
-  return <RecordsBody key={JSON.stringify([payload.run_id, cell.measure, cell.row])} {...props} />;
+  return <RecordsBody key={`${payload.run_id}:${recordCellKey(cell)}`} {...props} />;
 }
 
 function RecordsBody({
@@ -159,7 +158,7 @@ function RecordsBody({
   const seqRef = useRef(0);
 
   const runId = target.payload.run_id;
-  const { row, measure } = target.cell;
+  const { row, measure, kind } = target.cell;
   // biome-ignore lint/correctness/useExhaustiveDependencies: attempt 只用于重新请求同一页
   useEffect(() => {
     if (!active) return;
@@ -172,6 +171,7 @@ function RecordsBody({
         run_id: runId,
         row,
         measure,
+        kind,
         offset,
         ...(sort && { sort_by: sort.key, sort_dir: sort.dir }),
         ...(term && { search: term }),
@@ -195,7 +195,7 @@ function RecordsBody({
       seqRef.current += 1;
       controller.abort();
     };
-  }, [active, runId, measure, row, offset, fetchRecords, sort, term, attempt]);
+  }, [active, runId, measure, row, kind, offset, fetchRecords, sort, term, attempt]);
 
   // Another page starts from its first row; the columns the reader scrolled to stay in view.
   const scroller = useRef<HTMLDivElement>(null);

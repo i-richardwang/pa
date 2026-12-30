@@ -9,7 +9,12 @@ import {
 } from "@pa/kernel";
 import { ANSWER_HINT, formatQueryForAgent } from "../src/kernel/agent_format.ts";
 import { crystalCsv, csvFilename } from "../src/kernel/card_actions.ts";
-import { projectResultTable } from "@pa/kernel/protocol";
+import {
+  consoleRunUrl,
+  projectResultTable,
+  recordAnswerBlock,
+  recordTarget,
+} from "@pa/kernel/protocol";
 
 const clock: OutputColumn = {
   key: "__clock_label",
@@ -365,7 +370,9 @@ test("多行展示卡片附带精简表达提示，单行、空表、静默与�
   assert.equal("answer_hint" in formatQueryForAgent(many(5), { card_presented: false }), false);
   assert.equal(
     "answer_hint" in
-      formatQueryForAgent(many(5), { records: [{ measure: "headcount", row: "overall" }] }),
+      formatQueryForAgent(many(5), {
+        records: [{ measure: "headcount", row: "overall", kind: "people" }],
+      }),
     false,
   );
 });
@@ -493,7 +500,7 @@ test("单侧为空保留对侧原值与仅对照侧存在的分组", () => {
 test("展开对照表时扁平列不携带交互下钻元数据，且智能体摘要仅报告可下钻的当前指标", () => {
   const drillable: OutputColumn = {
     ...headcount,
-    drilldown: { kind: "records", dimensions: ["org"], overall: true },
+    drilldown: { kind: "people", dimensions: ["org"], overall: "records" },
   };
   const payload = against(
     card([org, drillable], [{ org: "A", headcount: 6 }]),
@@ -502,7 +509,15 @@ test("展开对照表时扁平列不携带交互下钻元数据，且智能体�
   const table = projectResultTable(payload);
   assert.ok(table.columns.every((col) => !("drilldown" in col)));
   const agent = formatQueryForAgent(payload);
-  assert.deepEqual(agent.record_actions, [{ measure: "headcount", kind: "records" }]);
+  assert.deepEqual(agent.record_actions, [{ measure: "headcount", kind: "people" }]);
+  payload.overall_row = { headcount: { value: 6 } };
+  const summary = { measure: "headcount", row: "overall" as const };
+  const rows = { ...summary, kind: "records" as const };
+  assert.deepEqual(recordTarget(payload, summary), rows);
+  assert.equal(recordAnswerBlock(payload, { ...summary, kind: "people" }), "mismatch");
+  assert.deepEqual(formatQueryForAgent(payload, { records: [rows] }).record_actions, [
+    { measure: "headcount", kind: "records" },
+  ]);
 });
 
 test("模型仅获得可打开的记录链接，区分分母队列和被保护的数值", () => {
@@ -518,7 +533,7 @@ test("模型仅获得可打开的记录链接，区分分母队列和被保护�
     {
       measure: "ratio",
       kind: "denominator",
-      url: "https://pa.example/explore?run=run_1&measure=ratio&row=0",
+      url: consoleRunUrl(baseUrl, "run_1", [{ measure: "ratio", row: 0, kind: "denominator" }]),
     },
   ]);
 });

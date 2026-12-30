@@ -1,3 +1,4 @@
+import { uniqueRecordCells } from "@pa/kernel/protocol";
 import { randomUUID } from "node:crypto";
 import { RecordCellsSchema, type RecordCell } from "../protocol/agent.ts";
 import type {
@@ -20,9 +21,7 @@ const decoded = <T>(value: unknown) =>
   typeof value === "string" ? (JSON.parse(value) as T) : undefined;
 
 function storedCells(json: unknown): RecordCell[] | undefined {
-  if (json == null) return;
-  const value = decoded(json);
-  return RecordCellsSchema.parse(Array.isArray(value) ? value : [value]);
+  return json == null ? undefined : RecordCellsSchema.parse(decoded(json));
 }
 
 export interface StoredSession extends AgentSessionRecord {
@@ -372,10 +371,7 @@ export class AgentSessionStore {
         cardId,
       );
       const cells = storedCells(prior?.record_cell_json) ?? [];
-      for (const next of RecordCellsSchema.parse(show)) {
-        if (!cells.some((c) => c.measure === next.measure && c.row === next.row)) cells.push(next);
-      }
-      cell = JSON.stringify(cells);
+      cell = JSON.stringify(uniqueRecordCells([...cells, ...RecordCellsSchema.parse(show)]));
     }
     const values = [turnId, Number(!!show), cell, cardId, userId];
     const card = this.row(

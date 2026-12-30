@@ -1,5 +1,7 @@
 import {
   formatMeasureValue,
+  recordKind,
+  type RecordPosition,
   HIDDEN_LABEL,
   type KernelCell,
   type OutputColumn,
@@ -47,12 +49,14 @@ export function ValueCell({
   cell,
   column,
   decimals,
+  position,
   onDrill,
 }: {
   cell: KernelCell | undefined;
   column: OutputColumn;
   /** Shared with the figures above and below. */
   decimals?: number;
+  position?: RecordPosition["row"];
   onDrill?: () => void;
 }) {
   if (cell?.suppressed)
@@ -70,7 +74,7 @@ export function ValueCell({
   const empty = cell?.value === null || cell?.value === undefined;
   const text = formatMeasureValue(cell?.value ?? null, column, decimals);
   if (!onDrill || empty) return <span className={empty ? "text-tertiary" : undefined}>{text}</span>;
-  const action = `查看「${column.title}」${recordLabel(column.drilldown)}`;
+  const action = `查看「${column.title}」${recordLabel(recordKind(column.drilldown, position))}`;
   return (
     <DrillButton padded title={action} label={`${text}，${action}`} onDrill={onDrill}>
       {text}

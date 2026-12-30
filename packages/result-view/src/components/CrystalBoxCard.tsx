@@ -1,5 +1,6 @@
 import {
   hasDrilldown,
+  measureTitle,
   requiredGroupBy,
   scalarLabel,
   type ViewFilter,
@@ -12,7 +13,8 @@ import { DefinitionHost } from "./MeasureDefinition.tsx";
 import { useRunPanel } from "./use_run_panel.ts";
 import { QueryActionRef } from "./control_kit.tsx";
 import { CardToolbarKit, CardEditorSheet, ResultSheet } from "./CardToolbar.tsx";
-import { BarChart3 } from "lucide-react";
+import { ActionButton } from "./ActionButton.tsx";
+import { BarChart3, Split } from "lucide-react";
 import { observeElementSize } from "../theme/element_size.ts";
 import { useState, useContext, useId, useLayoutEffect, useMemo, useRef } from "react";
 import type { CardHost } from "../card_host.ts";
@@ -45,6 +47,7 @@ import { PlotEditor, TablePlotSelection } from "./PlotEditor.tsx";
 
 interface CrystalBoxCardProps {
   payload: CrystalBoxPayload;
+  supplement?: React.ReactNode;
   /** Session drill path for this visit; defaults to empty (stateless). */
   drillPath?: readonly DrillHistoryEntry[];
   /** Opaque identity of the current visit so switching visits resets pending choices even on same `run_id`. */
@@ -61,6 +64,7 @@ const EMPTY_DRILL_PATH: readonly DrillHistoryEntry[] = [];
  */
 export function CrystalBoxCard({
   payload: source,
+  supplement,
   drillPath = EMPTY_DRILL_PATH,
   visitKey,
   host: provided = BARE_HOST,
@@ -132,26 +136,26 @@ export function CrystalBoxCard({
   const stageKind = stage.presentation.stageKind;
   const targets = explainableMeasures(payload);
   const focus = stage.presentation.focus;
-  const target = focus !== undefined ? targets.find((c) => c.key === focus) : targets[0];
-  const measure = target?.key;
-  const initialDimension = target?.attribution?.default_dimension;
+  const candidates = focus === undefined ? targets : targets.filter((c) => c.key === focus);
   const [panel, setPanel] = useState<{
     visit: unknown;
     source: CrystalBoxPayload;
-    measure: string;
+    focus?: string;
+    measure?: string;
   }>();
-  const available = readable && explain && measure !== undefined && initialDimension;
+  const available = readable && explain && candidates.length > 0;
   if (
     panel &&
     (!available ||
       panel.visit !== visitIdentity ||
       panel.source !== source ||
-      panel.measure !== measure)
+      panel.focus !== focus)
   )
     setPanel(undefined);
   const showing = !!panel && !!available;
-  const toggle = () =>
-    setPanel(panel || !measure ? undefined : { visit: visitIdentity, source, measure });
+  const toggle = () => setPanel(panel ? undefined : { visit: visitIdentity, source, focus });
+  const target =
+    candidates.length === 1 ? candidates[0] : candidates.find((c) => c.key === panel?.measure);
   const comparison = payload.comparison;
   const once = comparison?.kind === "latest" || comparison?.kind === "run";
   const explore: React.ComponentProps<typeof AttributionPanel>["explore"] = (key) => {
@@ -284,12 +288,29 @@ export function CrystalBoxCard({
         trigger.current?.focus({ preventScroll: true });
       }}
     >
-      <AttributionPanel
-        initialRequest={{ measure, dimensions: [initialDimension] }}
-        baseRunId={payload.run_id}
-        explain={explain}
-        explore={host.edit && explore}
-      />
+      {target?.attribution ? (
+        <AttributionPanel
+          initialRequest={{
+            measure: target.key,
+            dimensions: [target.attribution.default_dimension],
+          }}
+          baseRunId={payload.run_id}
+          explain={explain}
+          explore={host.edit && explore}
+        />
+      ) : (
+        <fieldset aria-label="选择拆解指标" className="flex items-center flex-wrap gap-2">
+          <span className="text-secondary">要拆解哪个指标？</span>
+          {candidates.map((c) => (
+            <ActionButton
+              key={c.key}
+              label={measureTitle(c)}
+              icon={<Split />}
+              onClick={() => setPanel({ visit: visitIdentity, source, focus, measure: c.key })}
+            />
+          ))}
+        </fieldset>
+      )}
       {once && host.edit && (
         <p className="text-secondary">一次性对照无法随筛选重放，调整主卡会取消该对照。</p>
       )}
@@ -307,13 +328,22 @@ export function CrystalBoxCard({
         data-surface="analysis"
       >
         <ResultSheet
-          supplement={workspace && analysis}
+          supplement={
+            !replaceStage && supplement ? (
+              <>
+                {supplement}
+                {workspace && analysis}
+              </>
+            ) : (
+              workspace && analysis
+            )
+          }
           footer={
             <CardFooter
               payload={payload}
               copyText={host.copyText}
               recordsElsewhere={
-                hasDrilldown(payload) && !host.drilldown && readable
+                !replaceStage && !supplement && hasDrilldown(payload) && !host.drilldown && readable
                   ? host.openRecordsLink
                     ? "link"
                     : "hint"
@@ -354,6 +384,7 @@ export function CrystalBoxCard({
                 }
                 fullscreen={fullscreen}
                 onToggleFullscreen={toggleFullscreen}
+                hasRecords={!!supplement}
                 saveSource={stage.presentation.saveSource}
                 attribution={
                   available
@@ -387,6 +418,7 @@ export function CrystalBoxCard({
                 }
               />
               <ChartStage
+                hasRecords={!!supplement}
                 payload={payload}
                 host={host}
                 scene={{ kind: "analysis", fullscreen }}

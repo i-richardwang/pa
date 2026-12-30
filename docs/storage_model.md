@@ -15,7 +15,7 @@
 | `kernel_artifact` | 已存视图、所有者、可见性、视图定义（含可重放的业务对照）、可选的局部指标列表（`local_units_json`）与三项版本策略。逻辑锁为 `{ mode, metrics, params, logic_digest }` |
 | `kernel_board`、`kernel_board_tile` | 看板、修订号及视图或 Markdown 瓦片布局。`model_authored` 标记模型来源，`authored_publication_version` 记录已知的数据依据。两者由服务端写入，手动保存请求不得指定 |
 | `kernel_agent_session`、`kernel_agent_turn` | 会话与轮次的运行状态、租约与失败原因。`grant_json` 记产生会话的完整分析授权（角色、组织子句与数据表/列白名单），不含实名下钻授权，轮次不另记。`messages_json` 按实际收发的次序保存提问、工具调用、工具结果与结论，其中的一次性下载链接只留占位说明，为空时以 `content` 作为一条普通消息。`context_tokens` 是该轮结束时的上下文大小。`publication_version` 是回答开始时的数据版本，据此判断是否要告知模型数据已更新，没有卡片的正文存为看板时也以它为准。`trace_json` 记旁白与工具步骤，不记模型的思考 |
-| `kernel_agent_turn_run` | 轮次依赖的运行、对比记录与归因，是核对会话权限的依据。`presented` 表示回答向用户展示了这张卡片，`record_cell_json` 按请求顺序保存本轮这张卡要展开的单元格（度量和行），相同定位只存一次 |
+| `kernel_agent_turn_run` | 轮次依赖的运行、对比记录与归因，是核对会话权限的依据。`presented` 表示回答向用户展示了这张卡片，`record_cell_json` 按请求顺序保存去重后的明细引用数组（度量、原始行和请求类型），仅展示汇总时为空 |
 | `kernel_agent_proposal` | 智能体提出的写操作：参数、所提内容的摘要 `digest`、状态与执行结果的标识。将写入的内容不保存，打开与确认时按当前账号重新解析，`title` 只供已办结或无法解析的提案显示 |
 | `kernel_audit_log` | 语义操作、合规查阅、账号、数据权限包与密钥变更及审计导出的审计，被拒绝的请求同样入账。一次用户或模型操作只记一行，并标注来源通道、访问数据源列表与所改动的对象。访问数据源存于独立的 `accessed_sources_json`（`NULL` 表示 `0025` 迁移前未采集的历史记录，原 `sensitivity_tags_json` 列原样保留）。`request_json` 记下这次问了什么，`source` 标出宿主代为发起的查阅，`proposal_id` 关联所执行的提案 |
 
@@ -51,7 +51,7 @@
 
 迁移 [0029](../server/src/storage/migrations/0029_board_layout.sql) 为看板增加 `layout_mode`。网格（`grid`）按坐标排布，文档（`document`）按 `position` 排序。旧报告一次性按纵坐标、横坐标和原顺序确定文档顺序，保留坐标、修订号、文字来源和视图引用。原有 `preset` 继续表示版本策略，`dashboard` 允许动态追踪，`report` 要求所有视图均已锁定。定稿保持排版不变。
 
-迁移 [0030](../server/src/storage/migrations/0030_turn_record_cell.sql) 为已展示的统计卡片增加可空的单元格定位。读取时兼容单个定位对象，未指定定位的旧轮次沿用汇总展示。重新打开名单时，控制台按当前权限重新读取，轮次和运行都不保存明细行。
+迁移 [0030](../server/src/storage/migrations/0030_turn_record_cell.sql) 为已展示的统计卡片增加可空的明细引用。重新打开名单时，控制台按当前权限重新读取，轮次和运行都不保存明细行。
 
 迁移 [0031](../server/src/storage/migrations/0031_board_text_origin.sql) 将有数据版本的历史文字标为模型来源。无记录的历史文字不推测来源。模型润色沿用原数据版本，原本没有版本的仍为空。文档中连续同来源的段落可共用一个 Markdown 瓦片，网格保留整格和坐标。手动修改同一瓦片时，若仍保有未经改写的原文块，保留来源和旧版本。全部重写后按人工文字处理。文档插入视图拆开原文时，新增片段以 `split_from` 指向本次修订中保留的原项。服务端核对同版原文、分片顺序和行内格式后为新片段分配独立标识并继承来源。该引用只用于保存校验。
 

@@ -159,7 +159,7 @@ describe("crystal_card", () => {
           payload.columns[0],
           {
             ...payload.columns[1],
-            drilldown: { kind: "records", dimensions: ["org"], people: true },
+            drilldown: { kind: "people", dimensions: ["org"] },
           },
         ],
         rows: [...payload.rows, { org: { value: "Org B" }, hc: { value: null, suppressed: true } }],
@@ -181,7 +181,17 @@ describe("crystal_card", () => {
     };
     const address = "https://pa.example/explore?run=run_a";
     const input = { measure: "hc", row: 0 };
+    const target = { ...input, kind: "people" as const };
+    const answer = result(address);
+    lifecycle.onToolResult({ ...answer, _meta: { ...answer._meta, records: [target] } });
+    expect(state().records).toEqual([target]);
+    await host().openRecordsLink!(input);
+    await host().openRecordsLink!(target);
+    expect(links[0]).toBe(links[1]);
+    expect(JSON.parse(new URL(links[0]!).searchParams.get("records")!)).toEqual([target]);
+    links.length = 0;
     lifecycle.onToolResult(result(address));
+    expect(state().records).toBeUndefined();
     expect(host().drilldown).toBeUndefined();
     const open = host().openRecordsLink!;
     await open({ ...input, row: 1 });
@@ -189,7 +199,7 @@ describe("crystal_card", () => {
     await open({ ...input, measure: "org" });
     expect(links).toHaveLength(0);
     await open(input);
-    expect(links).toEqual([`${address}&measure=hc&row=0`]);
+    expect(JSON.parse(new URL(links[0]!).searchParams.get("records")!)).toEqual([target]);
     expect(calls).toHaveLength(0);
     expect(state().actionError).toContain("PA Studio");
     host().feedback!.dismiss!();

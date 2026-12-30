@@ -1,3 +1,4 @@
+import { RecordKindSchema } from "@pa/kernel/protocol";
 import {
   type AnalysisUnit,
   BasedOnSchema,
@@ -245,12 +246,13 @@ const queryFields = querySliceInput.extend({
       z.boolean(),
       z.strictObject({
         records: z.union([z.literal(true), z.array(ident).min(1)]),
+        kind: RecordKindSchema.optional(),
         row: z.literal("overall").optional(),
       }),
     ])
     .optional()
     .describe(
-      '前台呈现：默认 true 展示卡片；中间核对设 false；用户明确要看名单/构成记录时传 {records:true}（多指标传列名数组），查看整体行加 row:"overall"',
+      '前台呈现：默认 true 展示卡片；中间核对设 false；人员名单传 {records:true,kind:"people"}，构成记录用 records，分母须显式指定 denominator。多指标传列名数组，整体加 row:"overall"',
     ),
 });
 export const queryInput = queryFields;
