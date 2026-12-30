@@ -258,7 +258,7 @@ describe("Auth / Consent / Account / API Keys 交互", () => {
     const paste = (text: string) =>
       rtl.fireEvent.paste(code, { clipboardData: { getData: () => text } });
     const message = [
-      "请在 PA 登录页输入以下验证码，请勿转发或告知他人。",
+      "请在 PA Studio 登录页输入以下验证码，请勿转发或告知他人。",
       "",
       "012345",
       "",
@@ -310,7 +310,7 @@ describe("Auth / Consent / Account / API Keys 交互", () => {
         expect(view.queryByText(/可以关闭此页/)).toBeNull();
         expect(code.readOnly).toBe(true);
       } else {
-        expect(await view.findByText("已允许「默认应用」访问 PA")).toBeTruthy();
+        expect(await view.findByText("已允许「默认应用」访问 PA Studio")).toBeTruthy();
         expect(view.queryByLabelText("验证码")).toBeNull();
         rtl.fireEvent.click(view.getByRole("button", { name: "应用没有打开？再试一次" }));
         expect(redirected).toEqual([target, target]);
@@ -598,7 +598,7 @@ describe("Auth / Consent / Account / API Keys 交互", () => {
     const view = rtl.within(container);
 
     await rtl.waitFor(() => {
-      expect(view.getByRole("heading").textContent).toBe("允许「Claude Desktop」访问 PA？");
+      expect(view.getByRole("heading").textContent).toBe("允许「Claude Desktop」访问 PA Studio？");
     });
     await rtl.waitFor(() => {
       expect(view.getByText(/linqing@example\.com/)).toBeTruthy();
@@ -610,7 +610,7 @@ describe("Auth / Consent / Account / API Keys 交互", () => {
     expect(details.getAttribute("aria-expanded")).toBe("true");
     expect(view.getByText("mcp_client_01")).toBeTruthy();
     expect(view.getByText("https://client.example.test/cb")).toBeTruthy();
-    expect(view.getByText("按你的数据权限使用 PA 分析工具")).toBeTruthy();
+    expect(view.getByText("按你的数据权限使用 PA Studio 分析工具")).toBeTruthy();
     expect(view.getByText("在本次会话结束后继续访问")).toBeTruthy();
     expect(view.getByText("确认你的账号身份")).toBeTruthy();
     expect(view.getByText("读取账号资料")).toBeTruthy();
@@ -669,7 +669,7 @@ describe("Auth / Consent / Account / API Keys 交互", () => {
     rtl.fireEvent.click(retry);
     rtl.fireEvent.click(await view.findByRole("button", { name: "允许访问" }));
 
-    expect(await view.findByText("已允许「桌面应用」访问 PA")).toBeTruthy();
+    expect(await view.findByText("已允许「桌面应用」访问 PA Studio")).toBeTruthy();
     expect(view.queryByRole("button", { name: "允许访问" })).toBeNull();
     expect(view.getByRole("button", { name: "应用没有打开？再试一次" })).toBeTruthy();
   });

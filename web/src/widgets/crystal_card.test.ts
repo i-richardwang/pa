@@ -191,7 +191,7 @@ describe("crystal_card", () => {
     await open(input);
     expect(links).toEqual([`${address}&measure=hc&row=0`]);
     expect(calls).toHaveLength(0);
-    expect(state().actionError).toContain("PA 控制台");
+    expect(state().actionError).toContain("PA Studio");
     host().feedback!.dismiss!();
     expect(state().actionError).toBeNull();
     for (const url of [

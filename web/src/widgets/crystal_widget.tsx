@@ -1,5 +1,5 @@
 import "./widget.css";
-import { configureProtocolLocale, isAttribution } from "@pa/kernel/protocol";
+import { configureProtocolLocale, isAttribution, PRODUCT_NAME } from "@pa/kernel/protocol";
 import { applyDocumentTheme, AttributionCard, CrystalBoxCard, LoadingMark } from "@pa/result-view";
 import { StrictMode, useEffect } from "react";
 import { createRoot } from "react-dom/client";
@@ -15,7 +15,7 @@ import { connectHostShell, createHostApp, widgetFrame } from "./host_shell.ts";
 const NOTICE_MS = 4000;
 
 configureProtocolLocale();
-const app = createHostApp("PA 分析结果");
+const app = createHostApp(`${PRODUCT_NAME} 分析结果`);
 const card = createCrystalCard(app, { copyText, download: { document, url: URL } });
 
 function HostedCrystalWidget() {

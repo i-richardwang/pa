@@ -21,6 +21,7 @@ import {
 import { referenceVersion } from "@pa/kernel/protocol";
 import { useMetricVersions } from "#/shared/metric_versions";
 import { cn } from "#/lib/cn";
+import { PRODUCT_NAME } from "#/lib/page_title";
 import { isComposingKey, Button, Textarea, IconButton } from "#/ui/index";
 import {
   MAX_MENTIONS,
@@ -301,7 +302,7 @@ export function AgentComposer({
               ? "对话已锁定，请开启新对话"
               : mentions.length
                 ? "围绕引用内容提问"
-                : "问一个人员分析问题"
+                : `向 ${PRODUCT_NAME} 提问`
           }
           ref={input}
           rows={1}

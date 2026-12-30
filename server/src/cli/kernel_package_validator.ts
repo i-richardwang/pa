@@ -2,6 +2,7 @@
 // the standalone policy and every certified unit statically; against a publication it also verifies
 // the manifest, file digests and physical types and executes every regression assertion.
 
+import { PRODUCT_NAME } from "@pa/kernel/protocol";
 import { realpath } from "node:fs/promises";
 import { relative } from "node:path";
 import { DuckDBInstance } from "@duckdb/node-api";
@@ -791,15 +792,15 @@ export function formatKernelReport(report: KernelPackageReport): string {
   } = report;
   if (issues.length)
     return [
-      `PA 语义包 ${dir} 校验失败，共 ${issues.length} 个问题：`,
+      `${PRODUCT_NAME} 语义包 ${dir} 校验失败，共 ${issues.length} 个问题：`,
       ...issues.map(
         (i) =>
           `  - [${i.code}] ${i.scope}：${i.message}${i.suggestion ? `（建议：${i.suggestion}）` : ""}`,
       ),
     ].join("\n");
   const head = publication
-    ? `PA 语义包 ${dir} 校验通过（发布版本 ${publication.vintage}）`
-    : `PA 语义包 ${dir} 静态校验通过（目录、治理策略与认证单元类型检查）`;
+    ? `${PRODUCT_NAME} 语义包 ${dir} 校验通过（发布版本 ${publication.vintage}）`
+    : `${PRODUCT_NAME} 语义包 ${dir} 静态校验通过（目录、治理策略与认证单元类型检查）`;
   return [
     head,
     `  数据源 ${sources.length} 个：${sources.join("、")}`,

@@ -3,6 +3,7 @@ import { CheckIcon, ChevronRightIcon } from "lucide-react";
 import { type ReactElement, useId, useState } from "react";
 import { cn } from "#/lib/cn";
 import { parseAppErrorPayload } from "#/lib/errors";
+import { PRODUCT_NAME } from "#/lib/page_title";
 import { sessionQueryOptions } from "#/queries";
 import { Button, MetaList } from "#/ui/index";
 import { AuthFrame } from "./AuthFrame";
@@ -88,7 +89,7 @@ function ConsentForm({ parsed }: { parsed: OAuthRequest }): ReactElement {
         // When the line is too long it breaks between who asks and what for.
         <>
           <span className="inline-block text-balance">允许「{clientName}」</span>
-          <span className="inline-block">访问 PA？</span>
+          <span className="inline-block">访问 {PRODUCT_NAME}？</span>
         </>
       }
     >

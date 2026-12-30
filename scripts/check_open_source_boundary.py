@@ -148,11 +148,11 @@ def reviewed_image(name: str, content: bytes) -> bool:
     return REVIEWED_IMAGES.get(name) == hashlib.sha256(content).hexdigest()
 
 
-PUBLIC_PLUGIN = {"mcpServers": {"pa": {"type": "http", "url": "http://127.0.0.1:8788/mcp"}}}
+PUBLIC_PLUGIN = {"mcpServers": {"pa-studio": {"type": "http", "url": "http://127.0.0.1:8788/mcp"}}}
 
 
 def plugin_config(name: str, content: str) -> bool:
-    if name != "plugins/pa/.mcp.json":
+    if name != "plugins/pa-studio/.mcp.json":
         return False
     try:
         return json.loads(content) == PUBLIC_PLUGIN
@@ -203,9 +203,11 @@ def file_violations(relative_path: str, path: Path) -> list[str]:
 
 def self_test() -> None:
     public = json.dumps(PUBLIC_PLUGIN)
-    assert plugin_config("plugins/pa/.mcp.json", public)
+    assert plugin_config("plugins/pa-studio/.mcp.json", public)
     assert not plugin_config("child/.mcp.json", public)
-    assert not plugin_config("plugins/pa/.mcp.json", public.replace("127.0.0.1", "example.com"))
+    assert not plugin_config(
+        "plugins/pa-studio/.mcp.json", public.replace("127.0.0.1", "example.com")
+    )
     assert not reviewed_image("unreviewed.png", b"example")
     for label, example in (
         ("API key", "sk-" + "a" * 32),

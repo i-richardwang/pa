@@ -1,5 +1,6 @@
 import { redirect } from "@tanstack/react-router";
 import type { QueryClient } from "@tanstack/react-query";
+import { pageTitle } from "#/lib/page_title";
 import { agentConfigQueryOptions } from "#/queries";
 
 export const chatRoute = {
@@ -7,6 +8,6 @@ export const chatRoute = {
     const config = await context.queryClient.ensureQueryData(agentConfigQueryOptions);
     if (!config.agent_enabled) throw redirect({ to: "/boards", replace: true });
   },
-  head: () => ({ meta: [{ title: "AI 助手 · PA 人员分析" }] }),
+  head: () => ({ meta: [{ title: pageTitle("AI 助手") }] }),
   component: () => null,
 };

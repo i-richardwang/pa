@@ -323,9 +323,9 @@ describe("布局与会话交接", () => {
 
   test("全屏会话同步浏览器标题", async () => {
     harness.server.sessions = [sessionOf("s1", [asked(1, "人数"), answered(2, [])])];
-    document.title = "AI 助手 · PA 人员分析";
+    document.title = "AI 助手 · PA Studio";
     await harness.mount(<Page full visited={[]} />, true, { chatId: "s1" });
-    expect(document.title).toBe("对话 s1 · PA 人员分析");
+    expect(document.title).toBe("对话 s1 · PA Studio");
   });
 
   test("临时放大期间收到首轮回执，恢复后继续当前会话且没有导航", async () => {
@@ -413,9 +413,9 @@ describe("布局与会话交接", () => {
       return null;
     }
     const shell = await harness.mount(<RouteTitled route="AI 助手" override="看板" />);
-    expect(document.title).toBe("看板 · PA 人员分析");
+    expect(document.title).toBe("看板 · PA Studio");
     await shell.show(<RouteTitled route="看板" override={undefined} />);
-    expect(document.title).toBe("看板 · PA 人员分析");
+    expect(document.title).toBe("看板 · PA Studio");
   });
 });
 
@@ -665,7 +665,7 @@ describe("提问的上下文", () => {
     const { view, press } = await openDrawer(board);
     expect(view.getByRole("heading").textContent).toBe("分析这个看板");
     await press("移除引用：看板「经营总览」");
-    expect(view.getByRole("heading").textContent).toBe("想了解哪方面的人员情况？");
+    expect(view.getByRole("heading").textContent).toBe("今天想分析什么？");
   });
 
   test("多项引用不预设相同口径，移除后回到对应对象的提问", async () => {

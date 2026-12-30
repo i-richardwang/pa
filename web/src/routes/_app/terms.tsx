@@ -1,5 +1,6 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { UnitsPage } from "#/features/units";
+import { pageTitle } from "#/lib/page_title";
 import { visibleTermsQueryOptions } from "#/queries";
 import { continueVisit } from "#/shared/visit_history";
 import { prefetchCatalog, useCatalogNavigation } from "./-catalog";
@@ -15,7 +16,7 @@ export const Route = createFileRoute("/_app/terms")({
     return { term: terms?.find((term) => term.id === deps.term)?.name };
   },
   head: ({ loaderData }) => ({
-    meta: [{ title: [loaderData?.term, "业务术语", "PA 人员分析"].filter(Boolean).join(" · ") }],
+    meta: [{ title: pageTitle(loaderData?.term, "业务术语") }],
   }),
   component: TermsRoute,
 });

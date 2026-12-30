@@ -56,7 +56,7 @@ try {
     offset += image.length;
   }
   await writeFile(resolve(assets, "favicon.ico"), Buffer.concat([header, ...images]));
-  const pluginAssets = resolve(import.meta.dirname, "../../plugins/pa/assets");
+  const pluginAssets = resolve(import.meta.dirname, "../../plugins/pa-studio/assets");
   await mkdir(pluginAssets, { recursive: true });
   await writeFile(resolve(pluginAssets, "logo.svg"), tile(22));
 } finally {

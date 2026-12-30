@@ -272,6 +272,9 @@ describe("ShellChromeProvider 交互", () => {
     expect(onCreateBoard).not.toHaveBeenCalled();
     expect(paletteEvents).toEqual([true, false]);
 
+    rtl.fireEvent.click(view.getAllByRole("link", { name: "PA Studio 首页" })[0]!);
+    expect(navigated).toEqual(["/boards/b1", "/boards"]);
+
     rtl.fireEvent.keyDown(window, { key: "?" });
     expect(view.getByText("快捷键说明")).toBeTruthy();
     await rtl.act(() => Promise.resolve());

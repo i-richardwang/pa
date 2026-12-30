@@ -1,4 +1,5 @@
 export * from "./protocol/locale.ts";
+export * from "./protocol/product.ts";
 export * from "./protocol/schema_primitives.ts";
 export * from "./protocol/types.ts";
 export * from "./protocol/clock.ts";

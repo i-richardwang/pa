@@ -8,6 +8,7 @@ import {
   HIDDEN_LABEL,
   isPercent,
   periodText,
+  PRODUCT_NAME,
   signOf,
   unitLabel,
 } from "@pa/kernel/protocol";
@@ -194,7 +195,7 @@ export function KpiStage({
               ) : (
                 <LockKeyhole aria-hidden="true" className="size-3" />
               )}
-              {external ? "在 PA 中查看" : "查看"}
+              {external ? `在 ${PRODUCT_NAME} 中查看` : "查看"}
               {records}
             </button>
           )}

@@ -5,6 +5,7 @@ import { fetchClientMetadataResource } from "@better-auth/cimd/node";
 import { mcp, requireMcpAuth } from "@better-auth/mcp";
 import { type BetterAuthOptions, betterAuth } from "better-auth";
 import { admin, jwt, type emailOTP } from "better-auth/plugins";
+import { PRODUCT_NAME, PRODUCT_SLUG } from "@pa/kernel/protocol";
 import { z } from "zod";
 import type { Config } from "../config.ts";
 import { summarizeAccessPack } from "../platform/access.ts";
@@ -33,8 +34,8 @@ export const API_KEY_RATE_LIMIT_WINDOW_MS = 60_000;
 export const API_KEY_RATE_LIMIT_MAX = 120;
 export const localAdmin: Principal = {
   userId: "local",
-  email: "local@pa.local",
-  name: "Local admin",
+  email: `local@${PRODUCT_SLUG}.local`,
+  name: "本地管理员",
   role: "admin",
   orgScope: { kind: "all" },
   packIds: [],
@@ -53,13 +54,17 @@ type Options = Omit<BetterAuthOptions, "plugins"> & {
 type LoginPolicy = ReturnType<typeof createLoginPolicy>;
 function authOptions(config: Config, db: SqliteDatabase, login: LoginPolicy): Options {
   return {
+    appName: PRODUCT_NAME,
     baseURL: config.baseUrl,
     secret: config.authSecret,
     database: db,
     telemetry: { enabled: false },
     disabledPaths: ["/token"],
     trustedOrigins: config.allowedOrigins,
-    advanced: { ipAddress: { ipAddressHeaders: ["x-pa-peer-ip"] } },
+    advanced: {
+      cookiePrefix: PRODUCT_SLUG,
+      ipAddress: { ipAddressHeaders: ["x-pa-peer-ip"] },
+    },
     // PA counts all OTP requests before member lookup. Do not count just members again.
     ...(login.plugin && { rateLimit: { customRules: otpRateRules } }),
     emailAndPassword: { enabled: login.mode === "password", disableSignUp: true },

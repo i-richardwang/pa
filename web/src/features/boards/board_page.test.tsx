@@ -868,11 +868,11 @@ describe("看板编辑", () => {
   });
 
   test("浏览器标签页以看板命名，离开后交还原来的标题", async () => {
-    document.title = "看板 · PA 人员分析";
+    document.title = "看板 · PA Studio";
     await openBoard(boardOf(1, [text("a", 0)]));
-    expect(document.title).toBe("经营总览 · PA 人员分析");
+    expect(document.title).toBe("经营总览 · PA Studio");
     rtl.cleanup();
-    expect(document.title).toBe("看板 · PA 人员分析");
+    expect(document.title).toBe("看板 · PA Studio");
   });
 
   test("打不开的看板能返回列表，暂时的故障还能重试", async () => {

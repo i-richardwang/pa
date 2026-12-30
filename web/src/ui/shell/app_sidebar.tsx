@@ -1,10 +1,11 @@
 import type { Role } from "@pa/server/console-protocol";
 import { KeyboardIcon, KeyRoundIcon, LogOutIcon, SettingsIcon, UserIcon } from "lucide-react";
 import type * as React from "react";
+import { PRODUCT_NAME } from "#/lib/page_title";
 import * as Magpie from "#/ui/primitives/magpie/components/ui/index";
 import { itemIcon, type PaletteSources } from "./palette_item";
 import { NavIcon } from "./nav_icon.tsx";
-import { activeNavPath, navigationSection, visibleNavItems } from "./navigation.ts";
+import { activeNavPath, navigationSection, SHELL_PATHS, visibleNavItems } from "./navigation.ts";
 import { ProductIcon } from "./product_icon.tsx";
 import { ThemeSwitcher } from "./view_chrome.tsx";
 
@@ -17,10 +18,37 @@ export type ShellUser = {
 
 export function ProductMark(): React.ReactElement {
   return (
-    <span className="inline-flex items-center gap-2.5 text-heading font-medium">
-      <ProductIcon className="size-7 shrink-0" />
-      人员分析
+    <span className="inline-flex items-center gap-2 text-heading font-medium tracking-[-0.01em]">
+      <ProductIcon className="size-6 shrink-0" />
+      {PRODUCT_NAME}
     </span>
+  );
+}
+
+function SidebarLogo({ onNavigate }: Pick<AppSidebarProps, "onNavigate">): React.ReactElement {
+  const { close } = Magpie.useSidebarPlace();
+  return (
+    <a
+      aria-label={`${PRODUCT_NAME} 首页`}
+      className="inline-flex min-w-0 items-center rounded-md text-ink transition-opacity hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+      href={SHELL_PATHS.boards}
+      onClick={(event) => {
+        if (
+          event.defaultPrevented ||
+          event.button !== 0 ||
+          event.metaKey ||
+          event.ctrlKey ||
+          event.shiftKey ||
+          event.altKey
+        )
+          return;
+        event.preventDefault();
+        onNavigate(SHELL_PATHS.boards);
+        close();
+      }}
+    >
+      <ProductMark />
+    </a>
   );
 }
 
@@ -161,7 +189,7 @@ export function AppSidebar(props: AppSidebarProps): React.ReactElement {
   return (
     <Magpie.Sidebar
       workspaceMin={props.workspaceMin}
-      logo={<ProductMark />}
+      logo={<SidebarLogo onNavigate={props.onNavigate} />}
       search={<Magpie.SidebarSearch label="全局搜索" onClick={props.onOpenSearch} />}
       foot={
         props.watermark && (

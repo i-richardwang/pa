@@ -111,7 +111,7 @@ test("排查标识只进剪贴板；页脚的回执在时顶替权限提示", as
   );
   const { container, rerender } = render(footer());
   expect(container.querySelector("[data-run-basis]")).toBeNull();
-  expect(container.textContent).toContain("实名明细需在 PA Web 控制台查看");
+  expect(container.textContent).toContain("实名明细需在 PA Studio 查看");
   await click(button(container, "运行依据"));
   expect(container.textContent).not.toContain("run-1");
   await click(button(container, "复制排查标识"));

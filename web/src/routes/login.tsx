@@ -6,6 +6,7 @@ import {
 } from "@tanstack/react-router";
 import type { ReactElement } from "react";
 import { LoginPage, sanitizeRedirect } from "#/features/auth";
+import { pageTitle } from "#/lib/page_title";
 import { sessionQueryOptions } from "#/queries";
 import { PageFailure } from "#/ui/index";
 
@@ -39,7 +40,7 @@ export const Route = createFileRoute("/login")({
   },
   errorComponent: LoginFailure,
   head: () => ({
-    meta: [{ title: "登录 · PA 人员分析" }],
+    meta: [{ title: pageTitle("登录") }],
   }),
   component: LoginRoute,
 });

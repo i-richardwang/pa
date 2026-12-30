@@ -1,6 +1,13 @@
+import { PRODUCT_NAME } from "@pa/kernel/protocol";
 import { useEffect } from "react";
 
-const SITE = " · PA 人员分析";
+export { PRODUCT_NAME };
+const SITE = ` · ${PRODUCT_NAME}`;
+
+/** Joins page-level segments with the product name for `<title>` metadata. */
+export function pageTitle(...parts: readonly (string | null | undefined)[]): string {
+  return [...parts.filter((part): part is string => Boolean(part)), PRODUCT_NAME].join(" · ");
+}
 let baseTitle: string | undefined;
 let fallbackTitle: string | undefined;
 const overrides = new Map<symbol, string>();

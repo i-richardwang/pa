@@ -399,7 +399,7 @@ test("open mode serves the kernel tools and Crystal widget over Streamable HTTP 
     assert.ok(unknown.error ?? unknown.result?.isError);
 
     const widget = await rpcResult(
-      await rpc(base, "resources/read", { uri: "ui://pa/crystal.html" }),
+      await rpc(base, "resources/read", { uri: "ui://pa-studio/crystal.html" }),
     );
     assert.deepEqual(
       widget.contents.map((c: { uri: string; mimeType: string; text: string }) => [
@@ -407,11 +407,11 @@ test("open mode serves the kernel tools and Crystal widget over Streamable HTTP 
         c.mimeType,
         c.text,
       ]),
-      [["ui://pa/crystal.html", "text/html;profile=mcp-app", "<title>crystal</title>"]],
+      [["ui://pa-studio/crystal.html", "text/html;profile=mcp-app", "<title>crystal</title>"]],
     );
     await unlink(join(webDir, "widget", "crystal.html"));
     const missing = await rpcEnvelope(
-      await rpc(base, "resources/read", { uri: "ui://pa/crystal.html" }),
+      await rpc(base, "resources/read", { uri: "ui://pa-studio/crystal.html" }),
     );
     assert.match(missing.error.message, /卡片资源尚未构建/);
 
@@ -624,6 +624,7 @@ test("suspending an account ends the turn it left running", () => {
       .getSetCookie()
       .map((c) => c.split(";")[0])
       .join("; ");
+    assert.match(cookie, /(?:^|; )(?:__Secure-)?pa-studio\.session_token=/);
     await json(await post(base, "/api/agent/turns", { message: "在职人数" }, { cookie }));
     await services.users.setBanned(localAdmin, user.id, true);
     release();
@@ -659,6 +660,7 @@ test("session, API key and OAuth authorize every entrance; revocation and bans a
       .getSetCookie()
       .map((c) => c.split(";")[0])
       .join("; ");
+    assert.match(cookie, /(?:^|; )(?:__Secure-)?pa-studio\.session_token=/);
     assert.ok(cookie);
     const current = () => identity.session(new Headers({ cookie }));
     const principal = await current();

@@ -7,6 +7,7 @@ import {
   resultFilters,
   formatGovernanceGate,
   periodText,
+  PRODUCT_NAME,
 } from "@pa/kernel/protocol";
 import { useId, useState } from "react";
 import type { CardHost } from "../card_host.ts";
@@ -159,8 +160,8 @@ export function CardFooter({
         {recordsElsewhere && !receipt && (
           <span data-drill-hint="true" className="text-2xs text-secondary">
             {recordsElsewhere === "link"
-              ? "点击数值，在 PA 控制台查看明细"
-              : "实名明细需在 PA Web 控制台查看"}
+              ? `点击数值，在 ${PRODUCT_NAME} 查看明细`
+              : `实名明细需在 ${PRODUCT_NAME} 查看`}
           </span>
         )}
       </div>

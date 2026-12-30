@@ -1,6 +1,7 @@
 import { createFileRoute, redirect, useNavigate } from "@tanstack/react-router";
 import { useCallback } from "react";
 import { isUnitsTab, UnitsPage, type UnitsTab } from "#/features/units";
+import { pageTitle } from "#/lib/page_title";
 import { continueVisit } from "#/shared/visit_history";
 import { prefetchCatalog, useCatalogNavigation } from "./-catalog";
 
@@ -20,7 +21,7 @@ export const Route = createFileRoute("/_app/units")({
   loaderDeps: ({ search }) => ({ personal: search.tab === "personal" }),
   loader: ({ context, deps }) =>
     prefetchCatalog(context.queryClient, deps.personal ? "personal" : "certified"),
-  head: () => ({ meta: [{ title: "指标字典 · PA 人员分析" }] }),
+  head: () => ({ meta: [{ title: pageTitle("指标字典") }] }),
   component: UnitsRoute,
 });
 
