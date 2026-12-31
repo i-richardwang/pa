@@ -8,7 +8,7 @@ import { ChevronRight, LockKeyhole } from "lucide-react";
 import { Fragment, type ReactNode, useEffect, useRef, useState } from "react";
 import { focusedColor, themedColor } from "../chart_config.ts";
 import { drawingOrder, inFocus, labelWidth, referenceFill } from "../compiler/chart_render.ts";
-import { scrollPane } from "../scene.ts";
+import { type StageHeight, listPane } from "../scene.ts";
 import { observeElementSize } from "../theme/element_size.ts";
 import { drillUnit, type DrillValue } from "../view_edit.ts";
 import { DivergingBar } from "./DivergingBar.tsx";
@@ -67,7 +67,7 @@ export function rankFit(
 export function RankRows({
   chart,
   dark,
-  fill = false,
+  height,
   onPointClick,
   onLabelClick,
   canClickNullLabel = false,
@@ -78,7 +78,7 @@ export function RankRows({
   chart: ChartModel;
   dark: boolean;
   /** The rows share out the height their container sets, or take their own under a limit. */
-  fill?: boolean;
+  height?: StageHeight;
   onPointClick?: (point: ChartRecordPoint) => void;
   onLabelClick?: (value: DrillValue | null) => void;
   canClickNullLabel?: boolean;
@@ -97,7 +97,7 @@ export function RankRows({
   const summary = !several && total?.kind === "sum";
   const fit = rankFit(
     categories.length,
-    fill ? size : { ...size, height: 0 },
+    height === "fill" ? size : { ...size, height: 0 },
     !!total,
     listed.length,
   );
@@ -150,8 +150,8 @@ export function RankRows({
   return (
     <div
       ref={pane}
-      className={`pa-fade-both w-full ${scrollPane(fill)}`}
-      style={fill ? { flexBasis: fit.basis } : undefined}
+      className={`pa-fade-both w-full ${listPane(height)}`}
+      style={height === "fill" ? { flexBasis: fit.basis } : undefined}
     >
       <table className="w-full table-auto border-collapse text-primary text-xs tabular-nums">
         {summary && (

@@ -32,6 +32,7 @@ type WebLayer =
   | "ui/primitives"
   | "ui/kit"
   | "ui/shell"
+  | "ui/results"
   | "ui/barrel"
   | "functions"
   | "queries"
@@ -83,6 +84,7 @@ const ALLOWED_TARGETS: Record<WebLayer, ReadonlySet<GuardedTarget>> = {
     "@pa/kernel/protocol",
     "@pa/server/console-protocol",
   ]),
+  "ui/results": new Set<GuardedTarget>(["ui/kit", "ui/primitives", "@pa/result-view"]),
   "ui/barrel": new Set<GuardedTarget>([
     "ui/shell",
     "ui/kit",
@@ -130,6 +132,7 @@ const ALLOWED_TARGETS: Record<WebLayer, ReadonlySet<GuardedTarget>> = {
     "@pa/server/console-protocol",
   ]),
   routes: new Set<GuardedTarget>([
+    "ui/results",
     "routes",
     "features",
     "shared",
@@ -147,7 +150,13 @@ const ALLOWED_TARGETS: Record<WebLayer, ReadonlySet<GuardedTarget>> = {
     "@pa/server/protocol",
     "@pa/server/runtime",
   ]),
-  widgets: new Set<GuardedTarget>(["widgets", "lib", "@pa/result-view", "@pa/kernel/protocol"]),
+  widgets: new Set<GuardedTarget>([
+    "widgets",
+    "lib",
+    "ui/results",
+    "@pa/result-view",
+    "@pa/kernel/protocol",
+  ]),
   "server-entry": new Set<GuardedTarget>([
     "functions",
     "lib",
@@ -177,25 +186,18 @@ const STRICT_UI_LAYERS = new Set<WebLayer>([...PRODUCT_LAYERS, "ui/kit", "ui/she
 /** Where a result card is drawn outside the console: its controls are the card's own popups. */
 const CARD_SURFACE = "card surface";
 const RESULT_VIEW = "packages/result-view/src/";
-/** The one file of the card package that may draw a native search box, as `SearchField`. */
-const CARD_CONTROL_KIT = `${RESULT_VIEW}components/control_kit.tsx`;
-/**
- * Native inputs the design system replaces. `composed` ones may still be drawn by the shared
- * controls of `ui/kit`, `ui/shell` and the card's control kit; the others only by a primitive.
- */
-const DESIGN_SYSTEM_INPUTS: Record<string, { console: string; card: string; composed?: true }> = {
+/** Native choices and fields belong to UI primitives, including those shared by cards. */
+const DESIGN_SYSTEM_INPUTS: Record<string, { console: string; card: string }> = {
   month: { console: "MonthPicker primitive", card: "the card's clock control" },
   date: { console: "MonthPicker primitive", card: "the card's clock control" },
   radio: { console: 'Radio primitive from "#/ui/index"', card: "CheckRow from control_kit" },
   checkbox: {
     console: 'Checkbox primitive from "#/ui/index"',
     card: "CheckRow from control_kit",
-    composed: true,
   },
   search: {
     console: 'SearchInput from "#/ui/index"',
     card: "SearchField from control_kit",
-    composed: true,
   },
 };
 /** Native elements the design system replaces, with what to use instead. */
@@ -279,6 +281,8 @@ function classifyWebPath(repoRelPath: string): WebLayer | null {
   ) {
     return "ui/barrel";
   }
+  if (repoRelPath === "web/src/ui/results.tsx" || repoRelPath === "web/src/ui/results")
+    return "ui/results";
   if (repoRelPath.startsWith("web/src/lib/") || repoRelPath === "web/src/lib") return "lib";
   if (repoRelPath.startsWith("web/src/ui/primitives/") || repoRelPath === "web/src/ui/primitives") {
     return "ui/primitives";
@@ -554,6 +558,14 @@ function analyzeFile(file: string, code: string): ParsedFile {
 
   const recordSpecifier = (specifier: string, line: number, typeOnly = false): void => {
     specifiers.push({ specifier, line, typeOnly });
+    if (webLayer !== "ui/results" && specifier === "@pa/result-view/controls") {
+      violations.push({
+        file,
+        line,
+        rule: "no-local-result-controls",
+        message: "Only the shared result surface supplies controls to cards.",
+      });
+    }
 
     // Rule 2: Zero direct @base-ui/react imports outside web/src/ui/primitives/
     if (isBaseUiSpecifier(specifier) && webLayer !== "ui/primitives") {
@@ -741,25 +753,6 @@ function analyzeFile(file: string, code: string): ParsedFile {
 
   traverse(ast, {
     ImportDeclaration({ node }: NodePath<t.ImportDeclaration>) {
-      if (
-        strictUi &&
-        file !== "web/src/routes/__root.tsx" &&
-        node.source.value === "@pa/result-view" &&
-        node.specifiers.some(
-          (s) =>
-            s.type === "ImportSpecifier" &&
-            s.imported.type === "Identifier" &&
-            s.imported.name === "CardSearchInput",
-        )
-      ) {
-        violations.push({
-          file,
-          line: node.loc?.start.line ?? 1,
-          rule: "no-local-search-provider",
-          message:
-            "The console root supplies the result-card search field. Use the shared SearchInput.",
-        });
-      }
       recordSpecifier(
         node.source.value,
         node.source.loc?.start.line ?? 1,
@@ -868,7 +861,7 @@ function analyzeFile(file: string, code: string): ParsedFile {
               attr.value?.type === "JSXExpressionContainer" ? attr.value.expression : attr.value,
             );
             const input = type ? DESIGN_SYSTEM_INPUTS[type] : undefined;
-            if (!input || (input.composed && (!productSurface || file === CARD_CONTROL_KIT))) {
+            if (!input) {
               continue;
             }
             violations.push({
@@ -1407,11 +1400,15 @@ function runSelfTest(): void {
     flags("web/src/ui/primitives/magpie/components/ui/index.ts", rawSearch, "no-raw-search"),
     "do not re-export raw search",
   );
-  const customSearch = 'import {CardSearchInput as Local} from "@pa/result-view";';
+  const customControls = 'import {ResultControls as Custom} from "@pa/result-view/controls";';
+  const widget = "web/src/widgets/card.tsx";
   assertSelfTest(
-    flags(screen, customSearch, "no-local-search-provider") &&
-      clean("web/src/routes/__root.tsx", customSearch),
-    "console owns card search",
+    flags(screen, customControls, "no-local-result-controls") &&
+      flags(widget, customControls, "no-local-result-controls") &&
+      clean("web/src/ui/results.tsx", customControls) &&
+      clean(widget, 'import { ResultSurface } from "#/ui/results";') &&
+      flags(widget, 'import { SearchInput } from "#/ui/kit/search_input";', "layer-dag"),
+    "widget and console share one result control set",
   );
   for (const tag of ["<dialog />", '<div role="dialog"/>', '<section role={"alertdialog"}/>']) {
     assertSelfTest(
@@ -1462,7 +1459,8 @@ function runSelfTest(): void {
   for (const surface of [
     "web/src/features/demo/Form.tsx",
     "web/src/widgets/Control.tsx",
-    "packages/result-view/src/components/Control.tsx",
+    "packages/result-view/src/components/control_kit.tsx",
+    "web/src/ui/kit/org_tree.tsx",
   ])
     for (const type of ["checkbox", "search"])
       assertSelfTest(
@@ -1471,12 +1469,6 @@ function runSelfTest(): void {
         ),
         `native <input type="${type}"> rejected on a product surface (${surface})`,
       );
-  for (const primitive of [CARD_CONTROL_KIT, "web/src/ui/kit/org_tree.tsx"])
-    assertSelfTest(
-      analyzeFile(primitive, `export const A = () => <input type="search" />;`).violations
-        .length === 0,
-      `native <input type="search"> allowed inside a shared control (${primitive})`,
-    );
   assertSelfTest(
     analyzeFile(
       "web/src/features/demo/Form.tsx",
@@ -1496,7 +1488,7 @@ function runSelfTest(): void {
     "web/src/ui/kit/Form.tsx",
     "web/src/ui/shell/Form.tsx",
     "web/src/widgets/Form.tsx",
-    CARD_CONTROL_KIT,
+    "packages/result-view/src/components/control_kit.tsx",
   ])
     for (const control of [
       `<input type="radio" />`,

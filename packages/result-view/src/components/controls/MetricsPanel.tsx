@@ -9,7 +9,6 @@ import {
   primaryButton,
   quietButton,
   pickerIcon,
-  pickerOptions,
   SearchField,
   tag,
 } from "../control_kit.tsx";
@@ -76,7 +75,7 @@ export function MetricsPanel({ payload, host, edit, navigation, close }: PanelPr
         ))}
       </ul>
       <SearchField label="搜索可添加指标" value={needle} onChange={setNeedle} className="mt-2" />
-      <div data-searchable className={`${pickerOptions} mt-1 max-h-48`}>
+      <div data-searchable className="space-y-0.5 mt-1">
         {addable.map((metric) => (
           <button
             key={metric.id}

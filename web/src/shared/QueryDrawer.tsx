@@ -1,6 +1,13 @@
-import { type QuerySheetProps, type QueryDrawerProps, usePanelNavigation } from "@pa/result-view";
-import { ChevronLeftIcon, ChevronRightIcon, SlidersHorizontalIcon } from "lucide-react";
-import { Sheet, IconButton } from "#/ui/index";
+import { useState } from "react";
+import {
+  MenuPanel,
+  PanelBackSlot,
+  type QuerySheetProps,
+  type QueryDrawerProps,
+  usePanelNavigation,
+} from "@pa/result-view";
+import { ChevronRightIcon, SlidersHorizontalIcon } from "lucide-react";
+import { Sheet } from "#/ui/index";
 
 /** Editing a current value and picking it through the tool list share the same surface. */
 export function QuerySheet({
@@ -8,9 +15,9 @@ export function QuerySheet({
   onOpenChange,
   title,
   children,
-  back,
   onClosed,
-}: QuerySheetProps & { back?: React.ReactNode; onClosed?: () => void }) {
+}: QuerySheetProps & { onClosed?: () => void }) {
+  const [slot, setSlot] = useState<HTMLSpanElement | null>(null);
   return (
     <Sheet
       edge="bottom"
@@ -18,17 +25,13 @@ export function QuerySheet({
       open={open}
       onOpenChange={onOpenChange}
       title={title}
-      back={back}
+      back={<span className="pa-step-heading" ref={setSlot} />}
     >
-      <div className="pa-query-drawer overflow-y-auto overscroll-contain px-4 pb-4" key={title}>
-        {children}
+      <div className="pa-query-drawer pa-editor-scroll overscroll-contain px-4" key={title}>
+        <PanelBackSlot value={slot}>{children}</PanelBackSlot>
       </div>
     </Sheet>
   );
-}
-
-function focusBack(button: HTMLButtonElement | null) {
-  button?.focus({ preventScroll: true });
 }
 
 /** One drawer for the available tools and their editors. The sheet owns focus and dismissal. */
@@ -44,6 +47,7 @@ export function QueryDrawer({ entries, triggerRef, disabled }: QueryDrawerProps)
   const detail = selectedEntry && "panel" in selectedEntry ? selectedEntry : undefined;
   const close = () => setOpen(false);
   const label = "调整查询";
+  const title = detail?.popupLabel ?? detail?.label ?? label;
   return (
     <>
       <button
@@ -59,28 +63,9 @@ export function QueryDrawer({ entries, triggerRef, disabled }: QueryDrawerProps)
         <SlidersHorizontalIcon />
         <span>调整</span>
       </button>
-      <QuerySheet
-        open={open}
-        onOpenChange={setOpen}
-        onClosed={() => enter(null)}
-        title={detail?.popupLabel ?? detail?.label ?? label}
-        back={
-          detail && (
-            <IconButton
-              ref={focusBack}
-              label="返回调整查询"
-              icon={<ChevronLeftIcon />}
-              onClick={back}
-            />
-          )
-        }
-      >
+      <QuerySheet open={open} onOpenChange={setOpen} onClosed={() => enter(null)} title={title}>
         {detail ? (
-          typeof detail.panel === "function" ? (
-            detail.panel(close, false)
-          ) : (
-            detail.panel
-          )
+          <MenuPanel entry={detail} parent={label} close={close} back={back} />
         ) : (
           <div>
             {entries.map((entry) => (

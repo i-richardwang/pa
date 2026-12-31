@@ -6,7 +6,7 @@ import {
 } from "@pa/kernel/protocol";
 import { Check, ChevronRight } from "lucide-react";
 import { useState } from "react";
-import { menuItem, field, primaryButton, quietButton, Segmented } from "../control_kit.tsx";
+import { menuItem, field, primaryButton, PanelBack, Segmented } from "../control_kit.tsx";
 import { useRowFocus } from "../use_panel_navigation.ts";
 import { FilterEditor } from "../FilterControl.tsx";
 import type { PanelProps } from "./control_props.ts";
@@ -46,6 +46,7 @@ function TimeEditor({
         if (choice.success) pick(choice.data);
       }}
     >
+      <PanelBack label="对比方式" title="指定对照时间" onBack={back} />
       <Segmented
         label="时间类型"
         value={unit}
@@ -79,10 +80,7 @@ function TimeEditor({
           />
         </label>
       )}
-      <div className="flex items-center justify-between gap-2">
-        <button type="button" className={quietButton} onClick={() => back()}>
-          返回
-        </button>
+      <div className="pa-picker-footer flex justify-end">
         <button className={primaryButton} type="submit" disabled={!choice.success}>
           应用对照时间
         </button>
@@ -132,6 +130,7 @@ export function ComparePanel({ payload, host, edit, navigation, close }: PanelPr
       <FilterEditor
         payload={payload}
         host={host}
+        navigation={<PanelBack label="对比方式" title="切片对照" onBack={back} />}
         applyLabel="应用对照"
         onCancel={back}
         onApply={(filter) => compare(filter.column, filter)}

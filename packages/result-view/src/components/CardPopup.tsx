@@ -1,5 +1,7 @@
+import { ArrowLeft } from "lucide-react";
 import type { ComponentType, ReactNode } from "react";
-import { Fragment, useLayoutEffect, useState } from "react";
+import { createPortal } from "react-dom";
+import { createContext, useContext, Fragment, useLayoutEffect, useRef, useState } from "react";
 import {
   autoUpdate,
   flip,
@@ -7,7 +9,6 @@ import {
   FloatingPortal,
   offset,
   shift,
-  size,
   useClick,
   useDismiss,
   useFloating,
@@ -16,16 +17,53 @@ import {
   useMergeRefs,
 } from "@floating-ui/react";
 import { TAB_STOPS } from "../theme/modal_surface.ts";
-import { CardTrigger, type QuerySheetProps } from "./CardToolbar.tsx";
+import { usePageEditor, CardTrigger, type QuerySheetProps } from "./CardToolbar.tsx";
 import { usePopupMotion, usePopupSession } from "../theme/popup_motion.ts";
+import { fitPopup, popupFrame } from "./popup_frame.ts";
 import { useEscapeLayer } from "../theme/dismiss.ts";
 
 /** The margin of a phone page and of an embedded card, whose width a popup there takes up. */
 const GUTTER = 16;
 
+// A sheet lends its header to the active step. Popups render the same step in place.
+export const PanelBackSlot = createContext<HTMLElement | null | undefined>(undefined);
+
+export function PanelBack({
+  label,
+  title,
+  onBack,
+  focus = true,
+}: {
+  label: string;
+  title: string;
+  onBack: () => void;
+  focus?: boolean;
+}) {
+  const slot = useContext(PanelBackSlot);
+  const ref = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    if (focus && slot !== null) ref.current?.focus();
+  }, [focus, slot]);
+  const button = (
+    <button
+      ref={ref}
+      type="button"
+      aria-label={`返回${label}`}
+      aria-description={title}
+      className="pa-panel-back pa-focus mb-1 inline-flex min-h-7 w-fit cursor-pointer items-center gap-1 rounded-md px-1.5 text-secondary text-xs hover:bg-trans-5 pointer-coarse:min-h-9"
+      onClick={onBack}
+    >
+      <ArrowLeft className="size-3.5" />
+      {title}
+    </button>
+  );
+  return slot === undefined ? button : slot && createPortal(button, slot);
+}
+
 export function CardPopup({
   children,
   label,
+  heading = label,
   wide = false,
   open: controlled,
   onOpenChange,
@@ -38,8 +76,9 @@ export function CardPopup({
   title,
   onPoint,
 }: {
-  children: ReactNode;
+  children: ReactNode | ((navigation?: ReactNode) => ReactNode);
   label: string;
+  heading?: string;
   wide?: boolean;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
@@ -54,30 +93,22 @@ export function CardPopup({
   onPoint?: (over: boolean) => void;
 }) {
   const [local, setLocal] = useState(false);
-  if (disabled && local) setLocal(false);
-  // Keep one trigger mounted across breakpoints. Only the active surface owns dismissal.
-  const expanded = controlled ?? local;
+  const requested = controlled ?? local;
+  const changeOpen = onOpenChange ?? setLocal;
+  const expanded = !disabled && requested;
+  // End the session at its owner so re-enabling the trigger cannot revive a stale draft.
+  useLayoutEffect(() => {
+    if (disabled && requested) changeOpen(false);
+  }, [disabled, requested, changeOpen]);
+  usePageEditor(expanded);
   const open = !Sheet && expanded;
   const { refs, context, floatingStyles, elements } = useFloating<HTMLButtonElement>({
     open,
-    onOpenChange: onOpenChange ?? setLocal,
+    onOpenChange: changeOpen,
     strategy: "fixed",
     placement: "bottom-start",
     whileElementsMounted: autoUpdate,
-    middleware: [
-      offset(6),
-      flip({ padding: 8 }),
-      shift({ padding: GUTTER }),
-      size({
-        padding: 8,
-        apply({ availableWidth, availableHeight, elements }) {
-          Object.assign(elements.floating.style, {
-            maxWidth: `${Math.max(0, availableWidth)}px`,
-            maxHeight: `${Math.max(0, availableHeight)}px`,
-          });
-        },
-      }),
-    ],
+    middleware: [offset(6), flip({ padding: 8 }), shift({ padding: GUTTER }), fitPopup],
   });
   const { getReferenceProps, getFloatingProps } = useInteractions([
     useClick(context, { enabled: !disabled }),
@@ -94,8 +125,28 @@ export function CardPopup({
     (first ?? panel).focus({ preventScroll: true });
   }, [open, elements.floating]);
   const reference = useMergeRefs([refs.setReference, triggerRef]);
+  const { root, inFrame } = popupFrame(context, true);
   const motion = usePopupMotion(context);
-  const content = <Fragment key={usePopupSession(expanded)}>{children}</Fragment>;
+  const back = inFrame ? (
+    <PanelBack
+      focus={false}
+      label="分析结果"
+      title={heading}
+      onBack={() => context.onOpenChange(false)}
+    />
+  ) : undefined;
+  const content = (
+    <Fragment key={usePopupSession(expanded)}>
+      {typeof children === "function" ? (
+        children(back)
+      ) : (
+        <>
+          {back}
+          {children}
+        </>
+      )}
+    </Fragment>
+  );
   useEscapeLayer("popup", open, refs.floating, (event) =>
     context.onOpenChange(false, event, "escape-key"),
   );
@@ -123,19 +174,17 @@ export function CardPopup({
         {trigger}
       </CardTrigger>
       {Sheet ? (
-        <Sheet open={expanded} onOpenChange={onOpenChange ?? setLocal} title={label}>
+        <Sheet open={expanded} onOpenChange={changeOpen} title={label}>
           {content}
         </Sheet>
       ) : (
         motion.visible && (
-          <FloatingPortal
-            root={elements.domReference?.closest<HTMLElement>('[role="dialog"]') ?? undefined}
-          >
+          <FloatingPortal root={root}>
             {/* A panel may replace the button that was just pressed; the keyboard stays in the popup. */}
             <FloatingFocusManager
               disabled={!open}
               context={context}
-              modal={false}
+              modal={inFrame}
               initialFocus={-1}
               restoreFocus
             >
@@ -144,11 +193,24 @@ export function CardPopup({
                 data-card-layer="popup"
                 inert={!open}
                 aria-hidden={!open || undefined}
-                style={{ ...floatingStyles, ...motion.style }}
+                style={
+                  inFrame
+                    ? undefined
+                    : {
+                        ...floatingStyles,
+                        ...motion.style,
+                        maxHeight: "var(--pa-popup-height)",
+                        maxWidth: "var(--pa-popup-width)",
+                      }
+                }
                 role="dialog"
                 tabIndex={-1}
                 aria-label={label}
-                className={`pa-popup-surface z-[60] overflow-y-auto p-2.5 outline-none max-[420px]:w-[calc(100vw-2rem)] ${wide ? "w-[30rem]" : "w-64"}`}
+                className={
+                  inFrame
+                    ? "pa-editor-scroll pa-frame-editor"
+                    : `pa-editor-scroll pa-popup-surface z-[60] p-2.5 outline-none max-[420px]:w-[calc(100vw-2rem)] ${wide ? "w-[30rem]" : "w-64"}`
+                }
                 {...getFloatingProps()}
               >
                 {content}

@@ -23,6 +23,7 @@ import {
   type as enter,
   base,
   button,
+  exact,
   click,
   headcountPair,
   labelled,
@@ -315,7 +316,7 @@ test("表格从空选开始，限制第三种量纲，确认后切图并在返�
   expect(stage(container)).toBe("table");
   expect(container.querySelector("thead [aria-pressed]")).toBeNull();
   const picker = await openTablePicker(container);
-  const confirm = button(picker, "绘图");
+  const confirm = exact(picker, "绘图");
   expect(confirm.disabled).toBe(true);
   await click(button(picker, "入职人数"));
   expect(confirm.disabled).toBe(false);
@@ -343,14 +344,14 @@ test("数据不足的选区保留在浮层并提示原因，改选后可绘图�
   const { container } = render(<CrystalBoxCard payload={payload} />);
   const picker = await openTablePicker(container);
   await click(button(picker, "入职人数"));
-  expect(button(picker, "绘图").disabled).toBe(true);
+  expect(exact(picker, "绘图").disabled).toBe(true);
   expect(picker.querySelector('[role="status"]')?.textContent).toBeTruthy();
   expect(button(picker, "入职人数").getAttribute("aria-pressed")).toBe("true");
   await pressEscape();
   const again = await openTablePicker(container);
   expect(button(again, "入职人数").getAttribute("aria-pressed")).toBe("false");
   await click(button(again, "离职人数"));
-  await click(button(again, "绘图"));
+  await click(exact(again, "绘图"));
   expect(stage(container)).toBe("chart");
 });
 
@@ -364,7 +365,7 @@ test("选列绘图预演可展开的分类窗口，一次确认展示全部并�
   const picker = await openTablePicker(container);
   await click(button(picker, "在职人数"));
   expect(picker.querySelector('[role="status"]')?.textContent).toContain("展开全部 16 项");
-  const confirm = button(picker, "绘图");
+  const confirm = exact(picker, "绘图");
   expect(confirm.disabled).toBe(false);
   confirm.focus();
   await click(confirm);
@@ -397,7 +398,7 @@ test("重算关闭绘图草稿和图层编辑，忙碌时两个入口都不能�
   const { container, rerender } = render(card(false));
   const picker = await openTablePicker(container);
   await click(button(picker, "入职人数"));
-  expect(button(picker, "绘图").disabled).toBe(false);
+  expect(exact(picker, "绘图").disabled).toBe(false);
   rerender(card(true));
   expect(popupOpen("选择指标绘图")).toBe(false);
   await click(button(await openMenu(container, "显示方式"), "选择指标绘图"));
@@ -405,7 +406,7 @@ test("重算关闭绘图草稿和图层编辑，忙碌时两个入口都不能�
   await pressEscape();
   rerender(card(false));
   expect(stage(container)).toBe("table");
-  expect(button(await openTablePicker(container), "绘图").disabled).toBe(true);
+  expect(exact(await openTablePicker(container), "绘图").disabled).toBe(true);
   await pressEscape();
   await presentation(container, "图表");
   await openPlotEditor(container);
@@ -1725,7 +1726,7 @@ test("预设折线进差值恢复、表格绘图不复活旧折线、表格保�
   await presentation(container, "表格");
   const picker = await openTablePicker(container);
   await click(button(picker, "离职率"));
-  await click(button(picker, "绘图"));
+  await click(exact(picker, "绘图"));
   const editor = await openPlotEditor(container);
   await click(button(editor, "全部指标"));
   await click(labelled(editor, "将「离职率」设为柱状"));

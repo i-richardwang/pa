@@ -5,13 +5,13 @@ import {
   type PresentationMode,
 } from "@pa/kernel/protocol";
 import { BarChart3, ChevronDown, Copy, Diff, SlidersHorizontal } from "lucide-react";
-import { type ReactNode, useContext, useState } from "react";
+import { type ReactNode, useState } from "react";
 import type {
   ReadingSession,
   StageAction,
   StagePresentation,
 } from "../compiler/stage_presentation.ts";
-import { CardToolbarKit } from "./CardToolbar.tsx";
+import type { AnalysisPage } from "./CardToolbar.tsx";
 import { CardMenu, type MenuEntry } from "./CardMenu.tsx";
 import { CardPopup } from "./CardPopup.tsx";
 import {
@@ -21,7 +21,6 @@ import {
   ListNote,
   quietButton,
   SearchField,
-  pickerOptions,
 } from "./control_kit.tsx";
 import { IconButton } from "./IconButton.tsx";
 import { CHART_FORM_ICON, CHART_FORM_LABEL } from "./PlotEditor.tsx";
@@ -34,9 +33,11 @@ export interface Stage {
   switchMode: (mode: PresentationMode) => void;
 }
 
+type ResultAction = { label: string; onSelect: () => void };
+
 export interface ResultActions {
-  copyTable?: () => void;
-  exportCsv?: () => void;
+  copyTable?: ResultAction;
+  exportCsv?: ResultAction;
   display?: Stage;
 }
 
@@ -117,7 +118,7 @@ export function SeriesPicker({
         onChange={setKeyword}
         className="mb-2"
       />
-      <div data-searchable className={`${pickerOptions} max-h-56`}>
+      <div data-searchable className="space-y-0.5">
         {visible.map((item) => {
           const checked = selectedSeries.includes(item.key);
           return (
@@ -146,13 +147,18 @@ export function SeriesPicker({
 }
 
 /** The workspace separates mode changes from options specific to the visible result. */
-export function WorkspaceModes({ display }: { display?: Stage }) {
-  const kit = useContext(CardToolbarKit);
-  if (!display || !kit || display.presentation.modes.length < 2) return null;
+export function WorkspaceModes({
+  display,
+  Segmented,
+}: {
+  display?: Stage;
+  Segmented: AnalysisPage["Segmented"];
+}) {
+  if (!display || display.presentation.modes.length < 2) return null;
   const { presentation, switchMode } = display;
   const visual = viewVisual(presentation);
   return (
-    <kit.Segmented
+    <Segmented
       aria-label="结果视图"
       value={presentation.mode}
       options={presentation.modes.map((value) => {
@@ -191,19 +197,18 @@ export function presentationEntries(
 /** The same presentation menu serves a result, its full screen and its board tile. */
 export function StageSwitches({
   actions,
-  compact = false,
+  placement = "inline",
   triggerRef,
   plot,
 }: {
   plot?: { panel: ReactNode; disabled: boolean };
   actions: ResultActions;
-  compact?: boolean;
+  placement?: "inline" | "reading" | "page";
   triggerRef?: React.Ref<HTMLButtonElement>;
 }) {
-  const kit = useContext(CardToolbarKit);
-  const onCopy = compact ? actions.copyTable : undefined;
-  const copyButton = onCopy && (
-    <IconButton label="复制表格" onClick={onCopy}>
+  const copy = placement === "reading" ? actions.copyTable : undefined;
+  const copyButton = copy && (
+    <IconButton label={copy.label} onClick={copy.onSelect}>
       <Copy />
     </IconButton>
   );
@@ -211,7 +216,7 @@ export function StageSwitches({
   const { presentation, dispatch } = actions.display;
   const { mode, activeForm, availableForms, deltaToggle } = presentation;
   const visual = viewVisual(presentation);
-  if (kit && !compact) {
+  if (placement === "page") {
     const forms = mode === "chart" ? formMenuEntries(availableForms, activeForm, dispatch) : [];
     const current = forms.find((entry) => entry.checked);
     return (
@@ -261,7 +266,7 @@ export function StageSwitches({
   }
   const entries = presentationEntries(actions.display, plot);
   if (!entries.length) return copyButton ?? null;
-  if (onCopy) entries.push({ key: "copy", label: "复制表格", icon: <Copy />, onSelect: onCopy });
+  if (copy) entries.push({ key: "copy", icon: <Copy />, ...copy });
   const { icon: Current, label } = viewOption(mode, visual);
   const title = mode === "chart" && activeForm ? CHART_FORM_LABEL[activeForm] : label;
 
@@ -272,10 +277,11 @@ export function StageSwitches({
       title={`显示方式 · ${title}`}
       align="end"
       className={iconTrigger}
+      toolbar={placement === "inline" ? "显示" : undefined}
       trigger={
         <>
           <Current data-mode={mode} data-form={visual.form} />
-          {!compact && <span className="sr-only">{title}</span>}
+          <span className="sr-only">{title}</span>
         </>
       }
       entries={entries}

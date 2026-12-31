@@ -8,7 +8,7 @@ import {
   parseConsoleRunUrl,
   consoleAttributionUrl,
   isAttributionId,
-  type CrystalAgentHandoff,
+  canonical,
   type CrystalBoxPayload,
   isAttribution,
   PRODUCT_NAME,
@@ -16,7 +16,13 @@ import {
   recordTarget,
   type RankingConflict,
 } from "@pa/kernel/protocol";
-import { type CardHost, type CardVisit, cardVisit, type DrillHistoryEntry } from "@pa/result-view";
+import {
+  type AttributionFocus,
+  type CardHost,
+  type CardVisit,
+  cardVisit,
+  type DrillHistoryEntry,
+} from "@pa/result-view";
 import { createRequestCoordinator, isAbortError } from "#/lib/request_coordinator";
 import {
   type BrowserDownload,
@@ -31,7 +37,6 @@ import {
   deliverDimensionValues,
   deliverMetricRecipe,
   extractErrorMessage,
-  handOffToAgent,
   rankingConflict,
   refusesCard,
   saveCsv,
@@ -50,6 +55,11 @@ export const SILENT_STATUS = "已完成一步中间查询，结果供回答使�
 export const WAITING_STATUS = "等待分析结果…";
 export const EXPORTING_NOTICE = "正在导出 CSV…";
 
+type ContextSync =
+  | { status: "pending" }
+  | { status: "unsupported" | "unconfirmed"; reference: string }
+  | null;
+
 type CrystalWidgetState = HostShellState & {
   payload: CardPayload | null;
   records?: RecordCell[];
@@ -67,6 +77,7 @@ type CrystalWidgetState = HostShellState & {
   actionError: string | null;
   refusal: string | null;
   actionNotice: string | null;
+  contextSync: ContextSync;
 };
 
 const CARD_RESET = {
@@ -82,7 +93,29 @@ const CARD_RESET = {
 
 type CrystalCardApp = CrystalActionHost &
   Pick<App, "callServerTool" | "requestDisplayMode"> &
-  Partial<Pick<App, "openLink">>;
+  Partial<Pick<App, "openLink" | "updateModelContext">>;
+
+// query.from takes the main run even while the reader is looking at its breakdown.
+type ResultReference = { run_id: string; attribution?: AttributionFocus };
+
+function referenceOf(payload: CardPayload): ResultReference {
+  if (!isAttribution(payload)) return { run_id: payload.run_id };
+  return {
+    run_id: payload.base_run_id,
+    attribution: {
+      run_id: payload.run_id,
+      measure: payload.measure.key,
+      dimension: payload.dimensions[0]?.key,
+    },
+  };
+}
+
+function referenceText({ run_id, attribution }: ResultReference): string {
+  const main = `${PRODUCT_NAME} 当前分析结果（run_id: ${run_id}）`;
+  if (!attribution) return main;
+  const { run_id: id, measure, dimension } = attribution;
+  return `${main}，归因拆解（${id}，指标 ${measure}${dimension ? `，维度 ${dimension}` : ""}）`;
+}
 
 function serverToken({ capabilities, widgetToken }: CrystalWidgetState) {
   return capabilities?.serverTools ? widgetToken : null;
@@ -102,28 +135,92 @@ export function createCrystalCard(
     visit: null,
     delivery: 0,
     status: WAITING_STATUS,
+    contextSync: null,
     error: null,
     ...CARD_RESET,
   });
   const reruns = createRequestCoordinator();
   const exports = createRequestCoordinator();
-  const handoffs = createRequestCoordinator();
-  let handingOff: ReturnType<typeof handoffs.begin> = null;
+  const updates = createRequestCoordinator();
+  let delivered: ResultReference | null = null;
+  let displayed: ResultReference | null = null;
+  let onAttributionChange: CardHost["onAttributionChange"];
   /** Its current handle lives as long as the card on screen, and carries the card's own reads. */
   const cards = createRequestCoordinator();
   let onScreen = cards.begin();
 
+  // Only user changes to this view supply new context. A reference never carries
+  // rows, names, filters or widget credentials, and never speaks for the user.
+  async function publish(reference: ResultReference) {
+    if (canonical(displayed) === canonical(reference)) return;
+    const update = updates.begin();
+    if (!update) return;
+    displayed = reference;
+    const formats = store.get().capabilities?.updateModelContext;
+    const params = formats?.structuredContent
+      ? { structuredContent: reference }
+      : formats?.text
+        ? { content: [{ type: "text" as const, text: referenceText(reference) }] }
+        : undefined;
+    if (!params || !app.updateModelContext) {
+      store.set({
+        contextSync:
+          canonical(reference) === canonical(delivered)
+            ? null
+            : { status: "unsupported", reference: referenceText(reference) },
+      });
+      return;
+    }
+    store.set({ contextSync: { status: "pending" } });
+    try {
+      await app.updateModelContext(params, { signal: update.signal });
+      if (updates.isCurrent(update)) store.set({ contextSync: null });
+    } catch {
+      // A lost reply tells us nothing about what the host applied, even on return to the original.
+      if (updates.isCurrent(update))
+        store.set({ contextSync: { status: "unconfirmed", reference: referenceText(reference) } });
+    }
+  }
+
   /** Puts a card, or none, on screen: whatever was asked for the previous one ends with it. */
-  function show(next: Partial<CrystalWidgetState> & Pick<CrystalWidgetState, "payload">): void {
-    for (const requests of [reruns, exports, handoffs]) requests.invalidate();
-    onScreen = cards.begin();
+  function show(
+    next: Partial<CrystalWidgetState> & Pick<CrystalWidgetState, "payload">,
+    source: "conversation" | "edit" = "conversation",
+  ): void {
+    for (const requests of [reruns, exports]) requests.invalidate();
+    const screen = cards.begin();
+    onScreen = screen;
+    const base = next.payload && referenceOf(next.payload);
+    onAttributionChange =
+      base && screen
+        ? (focus) => {
+            if (!cards.isCurrent(screen)) return;
+            if (focus) {
+              const { run_id, measure, dimension } = focus;
+              void publish({ run_id: base.run_id, attribution: { run_id, measure, dimension } });
+            } else {
+              void publish(base);
+            }
+          }
+        : undefined;
+    if (source === "conversation") {
+      updates.invalidate();
+      delivered = base;
+      displayed = base;
+    }
     const visit =
       next.visit !== undefined
         ? next.visit
         : next.payload && !isAttribution(next.payload)
           ? cardVisit(next.payload)
           : null;
-    store.set({ ...CARD_RESET, ...next, visit });
+    store.set({
+      ...CARD_RESET,
+      ...next,
+      visit,
+      ...(source === "conversation" && { contextSync: null }),
+    });
+    if (source === "edit" && base) void publish(base);
   }
   function fail(message: string): void {
     show({ payload: null, error: message, status: message });
@@ -159,7 +256,9 @@ export function createCrystalCard(
     throw new Error(delivered.error);
   }
 
-  type Replacement = Parameters<typeof show>[0] | { ranking: RankingConflict };
+  type Replacement =
+    | { payload: CrystalBoxPayload; context: CardHostContext | null; widgetToken: string | null }
+    | { ranking: RankingConflict };
 
   /** Keep the on-screen card and its token until a replacement is ready. */
   async function replace(
@@ -177,11 +276,9 @@ export function createCrystalCard(
       if ("ranking" in next) {
         store.set({ busy: false });
         choose?.(next.ranking);
-      } else if (next.payload && !isAttribution(next.payload)) {
-        const visit = cardVisit(next.payload, nextDrillPath ? nextDrillPath(next.payload) : []);
-        show({ ...next, visit });
       } else {
-        show({ ...next, visit: null });
+        const visit = cardVisit(next.payload, nextDrillPath?.(next.payload) ?? []);
+        show({ ...next, visit }, "edit");
       }
     } catch (error) {
       if (isAbortError(error, handle.signal) || !reruns.isCurrent(handle)) return;
@@ -247,30 +344,9 @@ export function createCrystalCard(
     }
   }
 
-  /** A handoff posts into the conversation, so one under way answers for every further click. */
-  async function askAgent(handoff: CrystalAgentHandoff): Promise<void> {
-    if (handingOff && handoffs.isCurrent(handingOff)) return;
-    const handle = handoffs.begin();
-    if (!handle) return;
-    handingOff = handle;
-    store.set({ actionError: null, actionNotice: null });
-    try {
-      const outcome = await handOffToAgent(app, handoff, copyText);
-      if (!handoffs.isCurrent(handle)) return;
-      store.set({
-        actionNotice: outcome === "sent" ? "已发送到对话" : "已复制，粘贴到对话中即可继续",
-      });
-    } catch (error) {
-      if (!handoffs.isCurrent(handle)) return;
-      store.set({ actionError: extractErrorMessage(error, "无法交给 AI 助手调整。") });
-    } finally {
-      if (handingOff === handle) handingOff = null;
-    }
-  }
-
   const lifecycle = {
     onTeardown: () => {
-      for (const requests of [reruns, exports, handoffs, cards]) requests.close();
+      for (const requests of [reruns, exports, updates, cards]) requests.close();
       onScreen = null;
     },
     // The card on screen stays readable while the conversation computes the one to replace it.
@@ -387,7 +463,7 @@ export function createCrystalCard(
       orgDirectory: context?.org_directory,
       availableMetrics: context?.available_metrics,
       copyText,
-      handoff: (handoff) => void askAgent(handoff),
+      onAttributionChange,
       fullscreen: {
         active: state.displayMode === "fullscreen",
         toggle: state.canFullscreen ? () => void toggleFullscreen(app, store) : undefined,

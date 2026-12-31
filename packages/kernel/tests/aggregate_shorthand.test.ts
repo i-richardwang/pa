@@ -12,7 +12,7 @@ import { extractPolicy } from "../src/engine/policy.ts";
 import { censorScopes, projectRunFacts } from "../src/engine/run_facts.ts";
 import { checkDefinition, typeCheckAnalysis } from "../src/engine/type_checker.ts";
 import { composeView } from "../src/engine/view.ts";
-import { agentHandoff, agentHandoffPrompt, columnDefinition } from "../src/protocol/card.ts";
+import { agentHandoff, columnDefinition } from "../src/protocol/card.ts";
 import { AggregateShorthandSchema, HybridUnitSchema } from "../src/protocol/hybrid_shape.ts";
 import { columnTitles, DefinitionSchema } from "../src/protocol/reading.ts";
 import { KernelError } from "../src/protocol/types.ts";
@@ -193,9 +193,13 @@ describe("local metric references & versionLabel", () => {
     });
     assert.equal(handoff.metrics[0]?.local, undefined);
     assert.equal(handoff.metrics[1]?.local, true);
-    const prompt = agentHandoffPrompt(handoff);
-    assert.match(prompt, /official_headcount v1/);
-    assert.match(prompt, /local_high_perf 临时版/);
+    assert.deepEqual(
+      handoff.metrics.map((m) => [m.unit_id, versionLabel(m)]),
+      [
+        ["official_headcount", "v1"],
+        ["local_high_perf", "临时版"],
+      ],
+    );
   });
 });
 

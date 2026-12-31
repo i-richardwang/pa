@@ -7,7 +7,7 @@
   --pa-picker-font: var(--text-body);
   --pa-picker-caption: var(--text-caption);
   --pa-picker-corner: var(--radius-xl);
-  --pa-picker-results: min(43dvh, 22rem);
+  --pa-editor-height: min(68dvh, 34rem);
   --pa-picker-action: 36px;
   --pa-picker-padding: 10px;
   --pa-picker-action-padding: 12px;
@@ -19,6 +19,8 @@
   flex-shrink: 0;
 }
 .pa-query-drawer {
+  --pa-editor-inset: 1rem;
+  padding-bottom: var(--pa-editor-inset);
   display: flex;
   flex-direction: column;
   color: var(--color-ink);
@@ -34,4 +36,16 @@
       background: var(--color-hairline);
     }
   }
+}
+
+.pa-step-heading:empty { display: none; }
+.pa-step-heading:not(:empty) + .cromma-overlay-title { @apply sr-only; }
+.pa-step-heading .pa-panel-back {
+  min-height: 40px;
+  margin: 0;
+  gap: 8px;
+  font-size: var(--text-body);
+  font-weight: 500;
+  color: var(--color-ink);
+  svg { width: 18px; height: 18px; }
 }

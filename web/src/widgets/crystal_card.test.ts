@@ -91,6 +91,7 @@ const delivery = (run_id: string, widget_token?: string, extra: object = {}) => 
 
 function widget(app: Partial<Parameters<typeof createCrystalCard>[0]> = {}) {
   const calls: Call[] = [];
+  const copied: string[] = [];
   const getHostCapabilities = app.getHostCapabilities ?? (() => ({ serverTools: {} }));
   const card = createCrystalCard(
     {
@@ -114,7 +115,10 @@ function widget(app: Partial<Parameters<typeof createCrystalCard>[0]> = {}) {
       ...app,
     },
     {
-      copyText: async () => true,
+      copyText: async (text) => {
+        copied.push(text);
+        return true;
+      },
       download: { document: {} as Document, url: URL },
     },
   );
@@ -122,6 +126,7 @@ function widget(app: Partial<Parameters<typeof createCrystalCard>[0]> = {}) {
   return {
     ...card,
     calls,
+    copied,
     host: () => card.host(card.store.get()),
     state: card.store.get,
     runId: () => card.store.get().payload?.run_id,
@@ -220,7 +225,7 @@ describe("crystal_card", () => {
     expect(unsupported.host().openRecordsLink).toBeUndefined();
   });
 
-  test("卡片有凭证但宿主未声明工具转发时，照常阅读和交接，不提供任何服务端操作", () => {
+  test("卡片有凭证但宿主未声明工具转发时，照常阅读，不提供任何服务端操作", () => {
     for (const capabilities of [undefined, {}, { openLinks: {} }]) {
       const { lifecycle, host, calls, state } = widget({
         getHostCapabilities: () => capabilities,
@@ -229,7 +234,7 @@ describe("crystal_card", () => {
       expect(state().payload).toMatchObject({ run_id: "run_a", rows: payload.rows });
       for (const capability of TOKEN_CAPABILITIES) expect(capability in host()).toBe(false);
       expect(host().copyText).toBeDefined();
-      expect(host().handoff).toBeDefined();
+      expect(state().contextSync).toBeNull();
       lifecycle.onToolResult({
         content: [],
         _meta: { payload: attribution, widget_token: "tok_a" },
@@ -259,11 +264,11 @@ describe("crystal_card", () => {
     expect(await rejected).toContain("指标定义无法显示");
   });
   test("没有卡片凭证时不提供任何须服务端授权的能力，其余能力保留", () => {
-    const { lifecycle, host } = widget();
+    const { lifecycle, host, state } = widget();
     lifecycle.onToolResult(delivery("run_a"));
     for (const capability of TOKEN_CAPABILITIES) expect(capability in host()).toBe(false);
     expect(host().copyText).toBeDefined();
-    expect(host().handoff).toBeDefined();
+    expect(state().contextSync).toBeNull();
 
     lifecycle.onToolResult(delivery("run_b", "tok_b"));
     for (const capability of TOKEN_CAPABILITIES)
@@ -330,15 +335,15 @@ describe("crystal_card", () => {
     expect(runId()).toBe("run_a");
   });
 
-  test("凭证过期后收起服务端操作，保留卡片、原因和交回对话的入口", async () => {
-    const { lifecycle, host, calls, runId } = widget();
+  test("凭证过期后收起服务端操作，保留卡片和原因", async () => {
+    const { lifecycle, host, calls, runId, state } = widget();
     lifecycle.onToolResult(delivery("run_a", "tok_a"));
     host().edit!({ limit: 1 });
     const text = JSON.stringify({ code: "FORBIDDEN", message: "这张卡片已过期" });
     await calls[0]!.answer({ isError: true, content: [{ type: "text", text }] });
     expect(runId()).toBe("run_a");
     for (const capability of TOKEN_CAPABILITIES) expect(capability in host()).toBe(false);
-    expect(host().handoff).toBeDefined();
+    expect(state().contextSync).toBeNull();
     expect(host().feedback).toMatchObject({ error: "这张卡片已过期", dismiss: undefined });
 
     lifecycle.onToolResult(delivery("run_b", "tok_b"));
@@ -428,45 +433,227 @@ describe("crystal_card", () => {
     expect(calls).toHaveLength(4);
   });
 
-  test("交给 AI 助手：发送途中的重复点击不再发送，换卡后可重新发送且旧结果不落到新卡片", async () => {
-    const sends: ((result: { isError?: boolean }) => void)[] = [];
-    const { lifecycle, host, state } = widget({
-      getHostCapabilities: () => ({ message: {} }),
-      sendMessage: () => new Promise((resolve) => void sends.push(resolve)),
+  test("只同步生效的新结果与当前归因，初次交付、失败和旧卡通知保持静默", async () => {
+    const updates: unknown[] = [];
+    const { lifecycle, host, calls, copied, state } = widget({
+      getHostCapabilities: () => ({
+        serverTools: {},
+        updateModelContext: { structuredContent: {}, text: {} },
+      }),
+      updateModelContext: async (params) => {
+        updates.push(params);
+        return {};
+      },
     });
-    const handoff = {
-      run_id: "run_a",
-      title: payload.title,
-      trust_badge: payload.trust_badge,
-      metrics: [
-        {
-          unit_id: recipe.id,
-          title: recipe.title,
-          version: recipe.version,
-          measure: "hc",
-          params: {},
-        },
-      ],
-      clock: payload.clock,
-      group_by: ["org"],
-    };
-    const sent = "已发送到对话";
     lifecycle.onToolResult(delivery("run_a", "tok_a"));
-    host().handoff!(handoff);
-    host().handoff!(handoff);
-    expect(sends).toHaveLength(1);
-    sends[0]!({});
-    await settle();
-    expect(state().actionNotice).toBe(sent);
+    const stale = host().onAttributionChange!;
+    stale(null);
+    host().edit!({ limit: 1 });
+    await calls[0]!.answer({ isError: true, content: [] });
+    expect(updates).toEqual([]);
+    host().edit!({ limit: 2 });
+    await calls[1]!.answer(delivery("run_b", "tok_b"));
+    const main = { run_id: "run_b" };
+    const focus = { run_id: "attr_2", measure: "rate", dimension: "org" };
+    const select = host().onAttributionChange!;
+    expect(host().onAttributionChange).toBe(select);
+    stale(focus);
+    select(null);
+    select(focus);
+    select({ ...focus });
+    select(null);
+    lifecycle.onToolResult(delivery("run_c", "tok_c"));
+    select(focus);
+    expect(updates).toEqual([
+      { structuredContent: main },
+      { structuredContent: { ...main, attribution: focus } },
+      { structuredContent: main },
+    ]);
+    expect(copied).toEqual([]);
+    expect(state().contextSync).toBeNull();
+  });
 
-    host().handoff!(handoff);
-    expect(sends).toHaveLength(2);
-    lifecycle.onToolResult(delivery("run_b", "tok_b"));
-    sends[1]!({});
+  test("同一对话多卡并存，其他卡片的交付和重绘不改变刚编辑的引用", async () => {
+    const updates: unknown[] = [];
+    const create = () =>
+      widget({
+        getHostCapabilities: () => ({
+          serverTools: {},
+          updateModelContext: { structuredContent: {} },
+        }),
+        updateModelContext: async (params) => {
+          updates.push(params);
+          return {};
+        },
+      });
+    const previous = create();
+    const current = create();
+    previous.lifecycle.onToolResult(delivery("run_a", "tok_a"));
+    current.lifecycle.onToolResult(delivery("run_b", "tok_b"));
+    current.host().edit!({ limit: 3 });
+    await current.calls[0]!.answer(delivery("run_c", "tok_c"));
+    previous.host().onAttributionChange!(null);
+    previous.lifecycle.onToolResult(delivery("run_d", "tok_d"));
+    expect(updates).toEqual([{ structuredContent: { run_id: "run_c" } }]);
+  });
+
+  test("独立归因卡只在切换后同步，纯文本宿主仅收到运行、指标和维度引用", () => {
+    const updates: unknown[] = [];
+    const { lifecycle, host } = widget({
+      getHostCapabilities: () => ({ updateModelContext: { text: {} } }),
+      updateModelContext: async (params) => {
+        updates.push(params);
+        return {};
+      },
+    });
+    lifecycle.onToolResult({ content: [], _meta: { payload: attribution, widget_token: "tok_a" } });
+    const select = host().onAttributionChange!;
+    select({ run_id: "attr_1", measure: "hc" });
+    expect(updates).toEqual([]);
+    select({ run_id: "attr_2", measure: "rate", dimension: "org" });
+    expect(updates).toEqual([
+      {
+        content: [
+          {
+            type: "text",
+            text: "PA Studio 当前分析结果（run_id: run_a），归因拆解（attr_2，指标 rate，维度 org）",
+          },
+        ],
+      },
+    ]);
+  });
+
+  test("不支持上下文同步时，偏离对话结果才提供复制，离开归因后旧入口失效", async () => {
+    const { lifecycle, host, copied, calls, state } = widget();
+    lifecycle.onToolResult(delivery("run_a", "tok_a"));
+    expect(state().contextSync).toBeNull();
+    const select = host().onAttributionChange!;
+    select({ run_id: "attr_1", measure: "hc" });
+    expect(copied).toEqual([]);
+    expect(state().contextSync).toEqual({
+      status: "unsupported",
+      reference: "PA Studio 当前分析结果（run_id: run_a），归因拆解（attr_1，指标 hc）",
+    });
+    select(null);
+    expect(state().contextSync).toBeNull();
+    expect(host().feedback?.notice).toBeNull();
+    host().edit!({ limit: 1 });
+    await calls[0]!.answer(delivery("run_b", "tok_b"));
+    expect(state().contextSync?.status).toBe("unsupported");
+    lifecycle.onToolResult(delivery("run_c", "tok_c"));
+    expect(state().contextSync).toBeNull();
+    expect(copied).toEqual([]);
+  });
+
+  test("归因已同步，返回主卡失败时提供主卡引用，下一次成功后撤回提示与旧入口", async () => {
+    let refuse = false;
+    const { lifecycle, host, copied, state } = widget({
+      getHostCapabilities: () => ({ updateModelContext: { structuredContent: {} } }),
+      updateModelContext: async () => {
+        if (refuse) throw new Error("unavailable");
+        return {};
+      },
+    });
+    lifecycle.onToolResult(delivery("run_a", "tok_private"));
+    const select = host().onAttributionChange!;
+    const focus = { run_id: "attr_1", measure: "hc", dimension: "org" };
+    select(focus);
     await settle();
-    expect(state().actionNotice).toBeNull();
-    host().handoff!(handoff);
-    expect(sends).toHaveLength(3);
+    refuse = true;
+    select(null);
+    await settle();
+    expect(state().contextSync).toEqual({
+      status: "unconfirmed",
+      reference: "PA Studio 当前分析结果（run_id: run_a）",
+    });
+    // The host could have applied the previous update before losing its reply.
+    select(focus);
+    await settle();
+    expect(state().contextSync).toMatchObject({
+      status: "unconfirmed",
+      reference: expect.stringContaining("attr_1"),
+    });
+    expect(host().feedback?.notice).toBeNull();
+    refuse = false;
+    select({ ...focus, run_id: "attr_2" });
+    await settle();
+    expect(host().feedback?.notice).toBeNull();
+    expect(state().contextSync).toBeNull();
+    expect(copied).toEqual([]);
+  });
+
+  test("连续切换时已发出的更新被中止，返回原卡也失败时允许手动引用，迟到的成功不改确认状态", async () => {
+    const pending: { resolve: () => void; reject: () => void }[] = [];
+    const { lifecycle, host, state } = widget({
+      getHostCapabilities: () => ({ updateModelContext: { structuredContent: {} } }),
+      updateModelContext: () =>
+        new Promise((resolve, reject) => {
+          pending.push({ resolve: () => resolve({}), reject });
+        }),
+    });
+    lifecycle.onToolResult(delivery("run_a"));
+    const select = host().onAttributionChange!;
+    const focus = { run_id: "attr_1", measure: "hc" };
+    select(focus);
+    select(null);
+    pending[1]!.reject();
+    await settle();
+    expect(state().contextSync?.status).toBe("unconfirmed");
+    // Further refusals cannot make the interrupted update's outcome known.
+    select(focus);
+    pending[2]!.reject();
+    await settle();
+    select(null);
+    pending[3]!.reject();
+    await settle();
+    expect(state().contextSync?.status).toBe("unconfirmed");
+    lifecycle.onToolResult(delivery("run_b"));
+    pending[0]!.resolve();
+    await settle();
+    expect(state().contextSync).toBeNull();
+    expect(host().feedback?.notice).toBeNull();
+    const next = host().onAttributionChange!;
+    next({ ...focus, run_id: "attr_2" });
+    pending[4]!.reject();
+    await settle();
+    expect(state().contextSync?.status).toBe("unconfirmed");
+    next(null);
+    pending[5]!.reject();
+    await settle();
+    expect(state().contextSync?.status).toBe("unconfirmed");
+  });
+
+  test("宿主拒绝同步只为仍在展示的结果提供复制，新交付与销毁取消旧更新", async () => {
+    const pending: { signal: AbortSignal; reject: () => void }[] = [];
+    const { lifecycle, host, copied, state } = widget({
+      getHostCapabilities: () => ({ updateModelContext: { structuredContent: {} } }),
+      updateModelContext: (_, options) =>
+        new Promise((_, reject) => {
+          pending.push({ signal: options!.signal!, reject });
+        }),
+    });
+    lifecycle.onToolResult(delivery("run_a"));
+    const select = host().onAttributionChange!;
+    select({ run_id: "attr_1", measure: "hc" });
+    select({ run_id: "attr_2", measure: "rate" });
+    expect(pending[0]!.signal.aborted).toBe(true);
+    pending[0]!.reject();
+    await settle();
+    expect(state().contextSync?.status).toBe("pending");
+    pending[1]!.reject();
+    await settle();
+    expect(state().contextSync?.status).toBe("unconfirmed");
+    select(null);
+    expect(state().contextSync?.status).toBe("pending");
+    lifecycle.onToolResult(delivery("run_b"));
+    expect(pending[2]!.signal.aborted).toBe(true);
+    host().onAttributionChange!({ run_id: "attr_3", measure: "hc" });
+    lifecycle.onTeardown();
+    expect(pending[3]!.signal.aborted).toBe(true);
+    pending[3]!.reject();
+    await settle();
+    expect(state().contextSync?.status).toBe("pending");
+    expect(copied).toEqual([]);
   });
 
   test("取消分析：已有卡片时留住它并给出可见提示，没有卡片时以状态说明", async () => {

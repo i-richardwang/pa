@@ -121,10 +121,8 @@ export function widgetFrame({
     };
   const maxHeight = dims && ("height" in dims ? dims.height : dims.maxHeight);
   return {
-    // 宿主限定了高度时，卡片在自己的框内滚动；仅限定宽度时卡片按内容自然撑高。
     className: maxHeight === undefined ? "widget-inline" : "widget-inline widget-limited",
     style: {
-      ...(maxHeight !== undefined && { "--widget-limit": `${maxHeight}px` }),
       ...insetPadding(safeAreaInsets, 0),
       maxWidth: dims && ("width" in dims ? dims.width : dims.maxWidth),
       maxHeight,

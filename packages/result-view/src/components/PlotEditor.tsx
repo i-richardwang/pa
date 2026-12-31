@@ -198,7 +198,7 @@ function MeasureChoices({
   onSelect: (key: string) => void;
   extra?: (column: OutputColumn) => ReactNode;
 }) {
-  const list = "pa-fade-y max-h-60 space-y-0.5 overflow-y-auto";
+  const list = "space-y-0.5";
   if (single) {
     const current = selected[0] ?? options[0]?.key;
     return (

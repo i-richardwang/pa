@@ -21,7 +21,15 @@ import {
   ORTHOGONAL_DIMENSIONS_NOTE,
 } from "@pa/kernel/protocol";
 import { ChevronDown, Filter, LockKeyhole, X } from "lucide-react";
-import { type ReactNode, useEffectEvent, useId, useLayoutEffect, useRef, useState } from "react";
+import {
+  type ReactNode,
+  type RefObject,
+  useEffectEvent,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import type { AttributionRequest, CardHost } from "../card_host.ts";
 import { CardMenu } from "./CardMenu.tsx";
 import { chipButton, quietButton, tag } from "./control_kit.tsx";
@@ -69,7 +77,9 @@ function ContributionRows({
   shown,
   open,
   filter,
+  editing,
 }: {
+  editing?: boolean;
   filter?: Explore["filter"];
   title: string;
   table: AttributionTable;
@@ -134,10 +144,11 @@ function ContributionRows({
                     {only && (
                       <button
                         type="button"
-                        className="shrink-0 cursor-pointer rounded-sm p-1 text-tertiary hover:bg-trans-5 hover:text-primary pa-focus"
+                        className="shrink-0 cursor-pointer rounded-sm p-1 text-tertiary aria-disabled:pointer-events-none aria-disabled:opacity-50 hover:bg-trans-5 hover:text-primary pa-focus"
                         title="只看这个群体"
                         aria-label={`只看这个群体，${label}`}
-                        onClick={only}
+                        aria-disabled={editing || undefined}
+                        onClick={editing ? undefined : only}
                       >
                         <Filter className="size-3.5" />
                       </button>
@@ -231,7 +242,9 @@ function Breakdown({
   payload,
   dimension: d,
   filter,
+  editing,
 }: {
+  editing?: boolean;
   payload: AttributionPayload;
   dimension: ExplainedDimension;
   filter?: Explore["filter"];
@@ -262,7 +275,14 @@ function Breakdown({
             的组占比扩大，或低于中点的组占比缩小，都会把整体拉高。仅一侧有体量时，贡献全部计入构成贡献。
           </p>
         )}
-        <ContributionRows title={d.title} table={table} shown={shown} open={open} filter={filter} />
+        <ContributionRows
+          title={d.title}
+          table={table}
+          shown={shown}
+          open={open}
+          filter={filter}
+          editing={editing}
+        />
       </div>
       {d.slices.length > DEFAULT_ATTRIBUTION_SLICES && (
         <div className="flex flex-wrap items-center gap-2 text-secondary">
@@ -308,7 +328,9 @@ function pickDimension(
 type PanelProps = {
   frameTitle?: string;
   initialDimension?: string;
+  onAttributionChange?: CardHost["onAttributionChange"];
   heading?: (data: AttributionPayload, dimension?: string) => ReactNode;
+  editing?: boolean;
   explore?: (dimension: string) => Explore;
 } & (
   | { attribution: AttributionPayload; explain?: CardHost["explain"] }
@@ -376,6 +398,19 @@ export function AttributionPanel(props: PanelProps) {
     return () => controller.abort();
   }, [request]);
 
+  // Report only a committed view, including local dimension changes that need no request.
+  const { onAttributionChange } = props;
+  const run = display?.data.run_id;
+  const measureKey = display?.data.measure.key;
+  const dimension =
+    display?.data.dimensions.find((d) => d.key === display.dimension) ??
+    display?.data.dimensions[0];
+  const dimensionKey = dimension?.key;
+  useLayoutEffect(() => {
+    if (run && measureKey)
+      onAttributionChange?.({ run_id: run, measure: measureKey, dimension: dimensionKey });
+  }, [run, measureKey, dimensionKey, onAttributionChange]);
+
   if (!display) {
     if (transition?.status === "failed")
       return (
@@ -391,7 +426,6 @@ export function AttributionPanel(props: PanelProps) {
   const loading = transition?.status === "loading";
   const scanning = loading && !transition.request.dimensions?.length;
   const { measure, measures, current_label, reference_label, available_dimensions } = data;
-  const dimension = data.dimensions.find((d) => d.key === display.dimension) ?? data.dimensions[0];
   const options = explain ? available_dimensions : data.dimensions;
   const { total, change } = attributionHeadline(data);
   const metricName = measureTitle(measure);
@@ -490,9 +524,10 @@ export function AttributionPanel(props: PanelProps) {
         {actions?.group && (
           <button
             type="button"
-            className={`ml-auto ${quietButton}`}
+            className={`ml-auto aria-disabled:pointer-events-none aria-disabled:opacity-50 ${quietButton}`}
             disabled={loading}
-            onClick={loading ? undefined : actions.group}
+            aria-disabled={props.editing || undefined}
+            onClick={loading || props.editing ? undefined : actions.group}
           >
             {dimension?.status === "unconserved" ? "在主卡按此维度查看" : "按此维度查看主卡"}
           </button>
@@ -543,6 +578,7 @@ export function AttributionPanel(props: PanelProps) {
             key={`${measure.key}/${dimension.key}`}
             payload={data}
             dimension={dimension}
+            editing={props.editing}
             filter={loading ? undefined : actions?.filter}
           />
         )}
@@ -558,15 +594,27 @@ export function AttributionPanel(props: PanelProps) {
 export function AttributionSection({
   id,
   embedded,
+  returning,
   onClose,
   children,
 }: {
   id: string;
   embedded: boolean;
+  returning: RefObject<boolean>;
   onClose: () => void;
   children: ReactNode;
 }) {
   const panel = useRef<HTMLElement>(null);
+  const back = useRef<HTMLButtonElement>(null);
+  // Carry focus back only if it still belongs to the departing panel, including
+  // when a successful edit replaces the visit without an explicit Back action.
+  useLayoutEffect(() => {
+    const node = panel.current;
+    back.current?.focus({ preventScroll: true });
+    return () => {
+      returning.current = !!node?.contains(document.activeElement);
+    };
+  }, [returning]);
   useLayoutEffect(() => {
     const node = panel.current;
     if (embedded || !node?.scrollIntoView) return;
@@ -585,7 +633,7 @@ export function AttributionSection({
       className="min-w-0 shrink-0 scroll-mt-4 space-y-2 text-xs"
     >
       {embedded ? (
-        <button type="button" className={quietButton} onClick={onClose}>
+        <button ref={back} type="button" className={quietButton} onClick={onClose}>
           返回主卡
         </button>
       ) : (

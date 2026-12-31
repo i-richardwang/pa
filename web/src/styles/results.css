@@ -1,0 +1,57 @@
+@import "@pa/result-view/tokens.css";
+@import "../ui/kit/search_input.css";
+
+/* 结果卡和画布共用 Cromma 的字阶、轮廓与表面，分别打包时也沿用同一份映射。 */
+:root[data-style="cromma"] {
+  --primary: var(--color-ink);
+  --secondary: var(--color-ink-2);
+  --tertiary: var(--color-ink-3);
+  --inverse: var(--color-brand-ink);
+  --gray-weaker: var(--color-line-soft);
+  --gray-stronger: var(--color-ink-soft);
+  --input-placeholder: var(--color-ink-3);
+  --app-background: var(--color-canvas);
+  --surface-primary: var(--color-page);
+  --surface-secondary: var(--color-pane);
+  --surface-tertiary: var(--color-hover);
+  --surface-control: var(--color-field);
+  --surface-control-hover: var(--color-hover);
+  --surface-elevated: var(--color-raised);
+  --surface-inverse: var(--color-brand);
+  --bg-popover: var(--color-raised);
+  --bg-modal: var(--color-raised);
+  --dimmer-color: var(--color-scrim);
+  --trans-10: var(--color-hairline);
+  --trans-15: var(--color-hairline-strong);
+  --interactive-base: var(--color-brand);
+  --interactive-strong: var(--color-ink);
+  --interactive-weak: var(--color-ink-2);
+  --trans-interactive: var(--color-muted);
+  --on-interactive: var(--color-brand-ink);
+  --shadow-control: var(--cromma-key-shadow);
+  --shadow-focus-glow: var(--cromma-focus-shade);
+  --shadow-popover-glow: 0 0 0 1px var(--color-line-soft), var(--cromma-popup-shadow);
+}
+
+/* Tailwind 默认不扫描 web 目录外的源码，此处显式纳入结果视图包。 */
+@source "../../../packages/result-view/src";
+
+@theme inline reference {
+  --font-sans: var(--font-sans);
+  --font-weight-medium: var(--font-weight-medium);
+  --font-weight-semibold: var(--font-weight-semibold);
+  --radius-xs: var(--radius-xs);
+  --radius-sm: var(--radius-sm);
+  --radius-md: var(--radius-md);
+  --radius-lg: var(--radius-lg);
+  --radius-xl: var(--radius-xl);
+  --radius-2xl: var(--radius-2xl);
+  --radius-3xl: var(--radius-3xl);
+}
+
+@layer base {
+  html { font-family: var(--font-sans); }
+  /* PA 的无框按钮与图表依赖 Tailwind 的基础重置。 */
+  button:where(:not([class*="cromma-"])) { padding: 0; font: inherit; }
+  svg:where(:not([class*="cromma-"] *)) { display: block; vertical-align: middle; }
+}

@@ -16,7 +16,7 @@ import { ArrowUpRight, LockKeyhole } from "lucide-react";
 import type { CSSProperties } from "react";
 import { comparisonLookup, comparisonNames } from "../compiler/comparison.ts";
 import { type CrystalDrillCell, recordLabel } from "../card_host.ts";
-import { scrollPane } from "../scene.ts";
+import { type StageHeight, listPane } from "../scene.ts";
 import { type MeasureEntry, MeasureName } from "./MeasureDefinition.tsx";
 import { ValueCell, SUPPRESSED_TITLE } from "./ValueCell.tsx";
 import { SIGN_TONE } from "./sign_tone.ts";
@@ -46,14 +46,16 @@ export function KpiStage({
   payload,
   compact,
   summary = false,
-  fill,
+  height,
+  fullscreen,
   onDrill,
   external = false,
   hasRecords,
 }: Omit<MeasureEntry, "column"> & {
   compact: boolean;
   summary?: boolean;
-  fill: boolean;
+  height: StageHeight;
+  fullscreen: boolean;
   onDrill?: (cell: CrystalDrillCell) => void;
   external?: boolean;
   hasRecords?: boolean;
@@ -96,7 +98,7 @@ export function KpiStage({
   // full screen has nothing beside them, so a lone one takes the middle.
   const grid = `grid ${
     sole
-      ? fill && !compact
+      ? fullscreen
         ? "content-center text-center"
         : "content-start"
       : compact
@@ -206,7 +208,7 @@ export function KpiStage({
     });
   if (headed)
     return (
-      <div data-stage="kpi" className={`pa-fade-both space-y-5 py-1 ${scrollPane(fill)}`}>
+      <div data-stage="kpi" className={`pa-fade-both space-y-5 py-1 ${listPane(height)}`}>
         {payload.rows.map((row, rowIndex) => (
           // biome-ignore lint/suspicious/noArrayIndexKey: 行的次序就是它在这次结果里的身份，分组名可能重复
           <section key={rowIndex} data-group={groupOf(row)}>
@@ -217,7 +219,7 @@ export function KpiStage({
       </div>
     );
   return (
-    <div data-stage="kpi" className={`pa-fade-both ${grid} py-1 ${scrollPane(fill)}`}>
+    <div data-stage="kpi" className={`pa-fade-both ${grid} py-1 ${listPane(height)}`}>
       {payload.rows.flatMap(figures)}
     </div>
   );

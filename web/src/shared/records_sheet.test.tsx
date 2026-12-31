@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, expect, mock, test } from "bun:test";
-import * as rtl from "@testing-library/react";
+import * as rtl from "../../tests/result_dom";
 import type { CrystalBoxPayload } from "@pa/kernel/protocol";
 import type { DrilldownPage } from "@pa/server/console-protocol";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";

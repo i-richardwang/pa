@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, expect, test } from "bun:test";
-import * as rtl from "@testing-library/react";
+import * as rtl from "../../../tests/result_dom";
 import type { OrgSelection } from "@pa/kernel/protocol";
 import { ORG_HISTORY_ATTRIBUTION_NOTE } from "@pa/result-view";
 import * as React from "react";

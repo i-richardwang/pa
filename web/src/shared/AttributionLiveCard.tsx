@@ -11,7 +11,7 @@ export function AttributionLiveCard({
   payload: AttributionPayload;
 } & Pick<
   ComponentProps<typeof AttributionCard>,
-  "embedded" | "onExplore" | "onOpenBase" | "initialDimension" | "stale"
+  "surface" | "onExplore" | "onOpenBase" | "initialDimension" | "stale"
 >) {
   return (
     <AttributionCard

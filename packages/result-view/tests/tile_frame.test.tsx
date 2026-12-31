@@ -112,7 +112,7 @@ test("调整查询集中显示当前设置与可增补条件，在同一个浮�
   const back = labelled(editor, "返回调整查询");
   expect(document.activeElement).toBe(back);
   await click(button(editor, "指定对照时间"));
-  await click(button(editor, "返回"));
+  await click(labelled(editor, "返回对比方式"));
   expect(document.activeElement).toBe(button(editor, "指定对照时间"));
   await click(labelled(editor, "返回调整查询"));
   expect(document.activeElement).toBe(button(popup("调整查询"), "对比"));

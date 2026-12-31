@@ -13,7 +13,7 @@ import {
   type Viewport,
 } from "../compiler/chart_render.ts";
 import { readoutModel, type ReadoutModel } from "../compiler/readout.ts";
-import { FLOW_CHART_HEIGHT, TILE_CHART_HEIGHT } from "../scene.ts";
+import { chartColumn, FLOW_CHART_HEIGHT, TILE_CHART_HEIGHT, type StageHeight } from "../scene.ts";
 import { useEscapeLayer, useOutsidePress } from "../theme/dismiss.ts";
 import { observeElementSize } from "../theme/element_size.ts";
 import { useDarkTheme } from "../theme/use_dark_theme.ts";
@@ -33,6 +33,13 @@ echarts.use([
 ]);
 
 const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
+
+// 隐藏主结果期间没有可绘制区域。保留上次尺寸，恢复时读数从原位置缩放。
+function observeChart(element: Element, draw: (viewport: Viewport) => void) {
+  return observeElementSize(element, (size) => {
+    if (size.width > 0 && size.height > 0) draw(size);
+  });
+}
 
 // 配合 pinPatch 的 triggerOn: "none"：固定读数时由 showTip 固定轴指针位置
 export function applyPin(
@@ -310,8 +317,7 @@ function ReadoutLayer({
 
 type ViewChartCanvasProps = {
   chart: ChartModel;
-  /** The chart takes the height its container sets, or its own in one that only sets a limit. */
-  fill?: boolean;
+  height?: StageHeight;
   onPointClick?: (point: ChartRecordPoint) => void;
   /** Answers a category label that names a drillable hierarchy unit (or null on an optional tier). */
   onLabelClick?: (value: DrillValue | null) => void;
@@ -348,26 +354,17 @@ function CategoryCanvas(props: ViewChartCanvasProps & { dark: boolean }) {
   const [width, setWidth] = useState(0);
   const [focused, setFocused] = useState<number | null>(null);
   useIsomorphicLayoutEffect(() => {
-    if (frame.current) return observeElementSize(frame.current, (size) => setWidth(size.width));
+    if (frame.current) return observeChart(frame.current, (size) => setWidth(size.width));
   }, []);
   const fits = namesFit(chart, width);
+  const flex = chartColumn(props.height);
   if (!canFoldToRank) {
     const scrollWidth =
       width > 0 && !fits ? Math.max(width, chart.categories.length * 64 + 80) : undefined;
     return (
-      <div
-        ref={frame}
-        className={
-          props.fill
-            ? `flex min-h-0 w-full flex-1 flex-col ${scrollWidth ? "overflow-x-auto" : ""}`
-            : `w-full ${scrollWidth ? "overflow-x-auto" : ""}`
-        }
-      >
+      <div ref={frame} className={`${flex} w-full ${scrollWidth ? "overflow-x-auto" : ""}`}>
         {scrollWidth ? (
-          <div
-            className={props.fill ? "flex min-h-0 flex-1 flex-col" : undefined}
-            style={{ minWidth: scrollWidth }}
-          >
+          <div className={flex} style={{ minWidth: scrollWidth }}>
             <EChartSurface {...props} />
           </div>
         ) : (
@@ -377,7 +374,7 @@ function CategoryCanvas(props: ViewChartCanvasProps & { dark: boolean }) {
     );
   }
   return (
-    <div ref={frame} className={props.fill ? "flex min-h-0 w-full flex-1 flex-col" : "w-full"}>
+    <div ref={frame} className={`${flex} w-full`}>
       {fits ? (
         <EChartSurface {...props} />
       ) : (
@@ -403,7 +400,7 @@ function EChartSurface({
   canClickNullLabel = false,
   labelClickTitle,
   dark,
-  fill = false,
+  height,
   measureEntry,
 }: ViewChartCanvasProps & { dark: boolean }) {
   const block = useRef<HTMLDivElement>(null);
@@ -566,7 +563,7 @@ function EChartSurface({
   useEffect(() => {
     const el = container.current;
     if (!el) return;
-    return observeElementSize(el, (next) => {
+    return observeChart(el, (next) => {
       instance.current?.resize();
       setViewport({ width: next.width, height: next.height });
     });
@@ -576,7 +573,7 @@ function EChartSurface({
     const el = block.current;
     if (!el) return;
     let previous: Viewport | null = null;
-    return observeElementSize(el, (next) => {
+    return observeChart(el, (next) => {
       // 固定的读数随图表缩放，仍停在它所读的那一列旁。
       if (previous) pointer.current = movedPointer(pointer.current, previous, next);
       previous = next;
@@ -635,18 +632,18 @@ function EChartSurface({
     />
   );
   return (
-    <div
-      ref={block}
-      className={fill ? "relative flex min-h-0 w-full flex-1 flex-col" : "relative w-full"}
-    >
+    <div ref={block} className={`relative w-full ${chartColumn(height)}`}>
       {!chart.temporal && legend}
       <div
         data-slot="chart-canvas"
         data-tracks={timeline?.split ? 2 : 1}
-        className={fill ? "relative min-h-28 w-full flex-1" : "relative w-full"}
+        className={height ? "relative min-h-28 w-full flex-1" : "relative w-full"}
         style={
-          fill
-            ? { flexBasis: TILE_CHART_HEIGHT, ...(timeline?.split && { minHeight: 210 }) }
+          height
+            ? {
+                flexBasis: height === "bounded" ? 0 : TILE_CHART_HEIGHT,
+                ...(timeline?.split && { minHeight: 210 }),
+              }
             : { height: FLOW_CHART_HEIGHT }
         }
       >

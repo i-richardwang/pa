@@ -1,14 +1,7 @@
-import { ArrowLeft, Check, ChevronDown, Search, X } from "lucide-react";
-import {
-  type ComponentType,
-  createContext,
-  type ReactNode,
-  useContext,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-} from "react";
+import { Check, ChevronDown, X } from "lucide-react";
+import { createContext, type ReactNode, useContext } from "react";
 import { CardEditorSheet } from "./CardToolbar.tsx";
+import { useResultControls } from "./ResultControls.ts";
 import { CardPopup } from "./CardPopup.tsx";
 
 /** What the card is set to, one condition at a time: quiet text that answers a pointer. */
@@ -18,32 +11,7 @@ export const chipButton = `${chip} cursor-pointer not-aria-disabled:enabled:hove
 /** Marks a condition the reader can change; one that is only stated goes without. */
 export const conditionFrame = "focus-within:bg-trans-5 hover:bg-trans-5";
 
-export function PanelBack({
-  label,
-  title,
-  onBack,
-}: {
-  label: string;
-  title: string;
-  onBack: () => void;
-}) {
-  const ref = useRef<HTMLButtonElement>(null);
-  useLayoutEffect(() => {
-    ref.current?.focus({ preventScroll: true });
-  }, []);
-  return (
-    <button
-      ref={ref}
-      type="button"
-      aria-label={`返回${label}`}
-      className="pa-focus mb-1 inline-flex min-h-7 w-fit cursor-pointer items-center gap-1 rounded-md px-1.5 text-secondary text-xs hover:bg-trans-5 pointer-coarse:min-h-9"
-      onClick={onBack}
-    >
-      <ArrowLeft className="size-3.5" />
-      {title}
-    </button>
-  );
-}
+export { PanelBack } from "./CardPopup.tsx";
 
 export const QueryActionRef = createContext<React.RefObject<HTMLButtonElement | null> | undefined>(
   undefined,
@@ -79,7 +47,6 @@ export function ClearCondition({
 /** A short word about the text it stands beside. */
 export const tag =
   "inline-flex h-[18px] max-w-full shrink-0 items-center rounded-sm bg-trans-5 px-1.5 text-2xs text-secondary";
-export const pickerOptions = "pa-picker-options pa-fade-y space-y-0.5 overflow-y-auto";
 export const pickerIcon =
   "pa-picker-icon grid size-5 shrink-0 cursor-pointer place-items-center rounded-sm hover:text-primary pa-focus";
 export const menuItem =
@@ -91,58 +58,6 @@ export const quietButton =
   "pa-picker-action cursor-pointer rounded-full px-2 py-1 text-xs text-secondary enabled:hover:bg-trans-5 enabled:hover:text-primary disabled:cursor-default disabled:opacity-50 pa-focus";
 /** An icon that opens a popup or a menu. */
 export const iconTrigger = "pa-icon-key pa-focus";
-
-type SearchProps = {
-  "aria-label": string;
-  value: string;
-  onValueChange: (value: string) => void;
-  placeholder: string;
-  className: string;
-};
-
-/** The standalone widget has no dependency on the console's component library. */
-function WidgetSearch({
-  "aria-label": label,
-  value,
-  onValueChange,
-  placeholder,
-  className,
-}: SearchProps) {
-  return (
-    <div
-      className={`flex h-6 w-full min-w-0 items-center gap-1.5 rounded-sm border border-trans-20 px-2 text-xs text-secondary pa-focus-within pointer-coarse:h-9 ${className}`}
-    >
-      <Search aria-hidden="true" className="size-3.5 shrink-0" />
-      <input
-        type="search"
-        aria-label={label}
-        enterKeyHint="search"
-        placeholder={placeholder}
-        value={value}
-        className="min-w-0 flex-1 bg-transparent text-primary outline-none placeholder:text-tertiary [&::-webkit-search-cancel-button]:appearance-none"
-        onChange={(event) => onValueChange(event.target.value)}
-        onKeyDown={(event) => {
-          if (event.key !== "Escape" || !value || event.nativeEvent.isComposing) return;
-          event.preventDefault();
-          onValueChange("");
-        }}
-      />
-      <button
-        type="button"
-        aria-label="清空搜索"
-        className="grid size-4 shrink-0 cursor-pointer place-items-center rounded-full hover:bg-trans-10 pa-focus disabled:invisible"
-        disabled={!value}
-        tabIndex={-1}
-        onMouseDown={(e) => e.preventDefault()}
-        onClick={() => onValueChange("")}
-      >
-        <X className="size-3.5" />
-      </button>
-    </div>
-  );
-}
-
-export const CardSearchInput = createContext<ComponentType<SearchProps>>(WidgetSearch);
 
 /** A single search field for the card's popups and its table. */
 export function SearchField({
@@ -158,9 +73,9 @@ export function SearchField({
   onChange: (value: string) => void;
   className?: string;
 }) {
-  const Input = useContext(CardSearchInput);
+  const { SearchInput } = useResultControls();
   return (
-    <Input
+    <SearchInput
       aria-label={label}
       placeholder={placeholder}
       value={value}
@@ -203,14 +118,8 @@ export function ControlPopup({
   wide?: boolean;
   /** Without the frame of a condition: what it opens sets none yet, or stands in a frame already. */
   plain?: boolean;
-  children: ReactNode;
+  children: ReactNode | ((navigation?: ReactNode) => ReactNode);
 }) {
-  // A chip disabled with its popup open closes it for good, not just until it is enabled again.
-  const close = useRef(onOpenChange);
-  close.current = onOpenChange;
-  useEffect(() => {
-    if (open && disabled) close.current(false);
-  }, [open, disabled]);
   const Sheet = useContext(CardEditorSheet);
   const className = `${chipButton} min-w-0 text-left ${plain ? "" : conditionFrame}`;
   const title = plain && !value ? label : undefined;
@@ -243,12 +152,13 @@ export function ControlPopup({
   return (
     <CardPopup
       sheet={Sheet}
-      open={open && !disabled}
+      open={open}
       onOpenChange={onOpenChange}
       disabled={disabled}
       wide={wide}
       className={className}
       label={popupLabel}
+      heading={label}
       title={title}
       trigger={trigger}
     >

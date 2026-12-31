@@ -1506,10 +1506,11 @@ async function verifyAttribution(page, mockLlm) {
   await button(readyCard(stage), "返回原范围").waitFor({ state: "detached" });
   await controlPill(stage, /^分组\s*职级$/).waitFor();
   await panel.waitFor({ state: "detached" });
+  await button(readyCard(stage), "归因拆解").focus();
   const viewport = page.viewportSize();
   await page.setViewportSize({ width: 390, height: 812 });
   const adjust = button(page, "调整查询");
-  await adjust.waitFor();
+  await adjust.and(page.locator(":focus")).waitFor();
   await adjust.click();
   const sheet = page.getByRole("dialog", { name: "调整查询" });
   await button(sheet, "分组").click();
@@ -1522,6 +1523,13 @@ async function verifyAttribution(page, mockLlm) {
   assert.deepEqual(await search.boundingBox(), bounds);
   await search.fill("性别");
   await button(group, "性别").waitFor();
+  // Crossing the toolbar breakpoint while typing must keep this editor and its draft.
+  await page.setViewportSize(viewport);
+  await page.waitForFunction(() => document.querySelector("[data-workspace]")?.clientWidth >= 580);
+  await search.and(page.locator(":focus")).waitFor();
+  assert.equal(await search.inputValue(), "性别");
+  await page.setViewportSize({ width: 390, height: 812 });
+  await page.waitForFunction(() => document.querySelector("[data-workspace]")?.clientWidth < 580);
   await search.press("Escape");
   assert.equal(await search.inputValue(), "");
   await button(group, "交叉分组").click();
@@ -1529,6 +1537,23 @@ async function verifyAttribution(page, mockLlm) {
   assert.deepEqual(await search.boundingBox(), bounds);
   await button(group, "返回调整查询").click();
   await button(sheet, "分组").and(page.locator(":focus")).waitFor();
+  await button(sheet, "对比").click();
+  const compareEditor = page.getByRole("dialog", { name: "选择对比方式" });
+  await button(compareEditor, "指定对照时间…").click();
+  await button(compareEditor, "返回对比方式").and(page.locator(":focus")).waitFor();
+  assert.equal(await compareEditor.getByRole("button", { name: /^返回/ }).count(), 1);
+  await button(compareEditor, "返回对比方式").click();
+  await button(compareEditor, "指定对照时间…").and(page.locator(":focus")).waitFor();
+  await button(compareEditor, "返回调整查询").click();
+  await button(sheet, "对比").and(page.locator(":focus")).waitFor();
+  await button(sheet, "筛选").click();
+  const filterEditor = page.getByRole("dialog", { name: "添加筛选" });
+  await button(filterEditor, "工作地点").click();
+  await button(filterEditor, "返回筛选字段").and(page.locator(":focus")).waitFor();
+  assert.equal(await filterEditor.getByRole("button", { name: /^返回/ }).count(), 1);
+  await button(filterEditor, "返回筛选字段").click();
+  await button(filterEditor, "工作地点").and(page.locator(":focus")).waitFor();
+  await button(filterEditor, "返回调整查询").click();
   await button(sheet, "归因拆解").click();
   await chooseHeadcount();
   await slices.first().waitFor();
@@ -3315,10 +3340,10 @@ async function verifyExploreQueryControls(page, mockLlm) {
   await button(revisit, "指定对照时间…").click();
   assert.equal(await revisit.getByLabel("对照时点").inputValue(), "2024-11");
   await revisit.getByLabel("对照时点").fill("2023-01");
-  await button(revisit, "返回").click();
+  await button(revisit, "返回对比方式").click();
   await button(revisit, "指定对照时间…").click();
   assert.equal(await revisit.getByLabel("对照时点").inputValue(), "2024-11");
-  await button(revisit, "返回").click();
+  await button(revisit, "返回对比方式").click();
   await button(revisit, "同比").click();
   await controlPill(stage, /^对比\s*同比$/).waitFor();
   await selectDisplay(page, readyCard(stage), "图表");
@@ -5322,6 +5347,326 @@ async function mcpClient(baseURL, apiKey) {
   return mcpCall;
 }
 
+// Measure actual glyphs, since a matching font declaration can fall back to a different face.
+function clockAppearance(scope) {
+  return controlPill(scope, /^观察时点/).evaluate(async (control) => {
+    await document.fonts.ready;
+    const style = getComputedStyle(control);
+    const canvas = document.createElement("canvas").getContext("2d");
+    canvas.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+    return {
+      digits: canvas.measureText("2026-12-31  1,234.56%").width,
+      height: style.height,
+      radius: style.borderRadius,
+      shape: style.getPropertyValue("corner-shape"),
+      motion: style.transitionDuration,
+    };
+  });
+}
+
+async function assertIconToolbar(widget) {
+  const toolbar = widget.getByRole("toolbar", { name: "卡片操作" });
+  const keys = await toolbar.getByRole("button").evaluateAll((buttons) =>
+    buttons.map((el) => {
+      // Ignore the accessible caption naming the current chart type.
+      const clone = el.cloneNode(true);
+      for (const label of clone.querySelectorAll(".sr-only")) label.remove();
+      return {
+        name: el.getAttribute("aria-label"),
+        icon: !!el.querySelector("svg"),
+        text: clone.textContent.trim(),
+        nativeTitle: el.title,
+        tab: el.tabIndex,
+      };
+    }),
+  );
+  assert.ok(keys.every((key) => key.name && key.icon && !key.text && !key.nativeTitle));
+  assert.equal(keys.filter((key) => key.tab === 0).length, 1);
+}
+
+async function verifyFailedAttributionEdit(page, widget, trigger) {
+  const beforeEdit = await page.evaluate(() => {
+    window.__holdEdit = true;
+    window.__rejectEdit = null;
+    return window.__widgetContexts;
+  });
+  await trigger.click();
+  await trigger.and(widget.locator('[aria-disabled="true"]:focus')).waitFor();
+  await page.waitForFunction(() => !!window.__rejectEdit);
+  await page.evaluate(() => window.__rejectEdit());
+  const alert = widget.getByRole("alert");
+  await alert.waitFor();
+  await trigger.and(widget.locator(":focus:not([aria-disabled])")).waitFor();
+  assert.ok(
+    await alert.evaluate((el) => {
+      const box = el.getBoundingClientRect();
+      return box.top >= 0 && box.bottom <= innerHeight;
+    }),
+    "The failure stays visible even from the last row of a long breakdown",
+  );
+  assert.deepEqual(await page.evaluate(() => window.__widgetContexts), beforeEdit);
+  await button(widget, "关闭提示").click();
+}
+
+async function assertEditorLayout(editor) {
+  await editor.locator(".pa-picker-footer").waitFor();
+  const layout = await editor.evaluate((el) => {
+    const area = el.getBoundingClientRect();
+    const footer = el.querySelector(".pa-picker-footer").getBoundingClientRect();
+    const scrolls = (node) =>
+      /auto|scroll/.test(getComputedStyle(node).overflowY) &&
+      node.scrollHeight > node.clientHeight + 1;
+    return {
+      name: el.getAttribute("aria-label"),
+      bounded:
+        area.width <= 512 && area.height <= 416 && area.top >= -1 && area.bottom <= innerHeight + 1,
+      actionsVisible: footer.top >= area.top && footer.bottom <= area.bottom + 1,
+      nestedScrolls: [...el.querySelectorAll("*")].filter(scrolls).length,
+      scrolls: scrolls(el),
+    };
+  });
+  assert.ok(layout.bounded && layout.actionsVisible, JSON.stringify(layout));
+  assert.equal(layout.nestedScrolls, 0, layout.name);
+  return layout;
+}
+
+async function verifyWidgetLayout(page, widget, queryCard) {
+  const frame = page.locator('iframe[title="crystal"]');
+  // Inline hosts resize the conversation to follow the document's natural height.
+  await frame.evaluate((el) => {
+    el.style.width = "360px";
+  });
+  await queryCard({ group_by: [], presentation: { default_view: "kpi" } });
+  await widget.locator('[data-stage="kpi"]').waitFor();
+  const height = await widget.locator("body").evaluate(async (el) => {
+    await document.fonts.ready;
+    return el.offsetHeight;
+  });
+  await frame.evaluate((el, h) => {
+    el.style.height = `${h}px`;
+  }, height);
+  const toolbar = widget.getByRole("toolbar", { name: "卡片操作" });
+  await assertIconToolbar(widget);
+  await button(toolbar, "调整查询").press("ArrowRight");
+  const more = button(toolbar, "更多操作");
+  await more.and(widget.locator(":focus")).waitFor();
+  await more.press("Enter");
+  const menu = widget.getByRole("menu", { name: "更多操作" });
+  await waitForOverlay(menu);
+  await more.and(widget.locator("[data-popup-open]")).waitFor();
+  assert.notEqual(
+    await more.evaluate((el) => getComputedStyle(el).backgroundColor),
+    "rgba(0, 0, 0, 0)",
+  );
+  assert.equal(await menu.evaluate(() => document.body.offsetHeight), height);
+  assert.ok(await menu.evaluate((el) => el.getBoundingClientRect().bottom <= innerHeight));
+  await page.keyboard.press("Escape");
+  await menu.waitFor({ state: "hidden" });
+
+  await frame.evaluate((el) => {
+    el.style.width = "280px";
+  });
+  await more.and(widget.locator(":focus")).press("ArrowRight");
+  await button(toolbar, "全屏").and(widget.locator(":focus")).press("Enter");
+  // An acknowledgement of the mode change can precede the host's actual resize.
+  await frame.evaluate((el) => {
+    el.style.width = "960px";
+  });
+  await button(toolbar, "退出全屏").press("Enter");
+  await button(toolbar, "全屏").and(widget.locator(":focus")).waitFor();
+  await frame.evaluate((el) => {
+    el.style.width = "280px";
+  });
+  await button(toolbar, "全屏").and(widget.locator(":focus")).waitFor();
+  assert.ok(await toolbar.evaluate((el) => el.getBoundingClientRect().right <= innerWidth));
+
+  const limit = (width, maxHeight, displayMode = "inline") =>
+    frame.evaluate(
+      (el, { dims, displayMode }) => {
+        el.style.width = `${dims.width}px`;
+        el.style.height = `${dims.maxHeight}px`;
+        el.contentWindow.postMessage(
+          {
+            jsonrpc: "2.0",
+            method: "ui/notifications/host-context-changed",
+            params: { containerDimensions: dims, displayMode },
+          },
+          location.origin,
+        );
+      },
+      { dims: { width, maxHeight }, displayMode },
+    );
+  await limit(360, 220);
+  const settings = button(toolbar, "调整查询");
+  await settings.click();
+  const picker = widget.getByRole("dialog", { name: "调整查询" });
+  const clock = button(picker, "观察时点");
+  await clock.click();
+  const editor = widget.getByRole("dialog", { name: "选择观察时点" });
+  const back = button(editor, "返回调整查询");
+  await back.and(widget.locator(":focus")).waitFor();
+  assert.ok(
+    await editor.evaluate((el) => {
+      const scrolls = [el, ...el.querySelectorAll("*")].filter(
+        (node) =>
+          /auto|scroll/.test(getComputedStyle(node).overflowY) &&
+          node.scrollHeight > node.clientHeight + 1,
+      );
+      return el.clientHeight >= innerHeight - 2 && scrolls.length <= 1;
+    }),
+    "A constrained editor should get the frame with at most one scroll area",
+  );
+  await back.click();
+  await clock.and(widget.locator(":focus")).waitFor();
+  await button(picker, "筛选").click();
+  const filter = widget.getByRole("dialog", { name: "添加筛选" });
+  await button(filter, "工作地点").click();
+  await button(filter, "上海").waitFor();
+  assert.ok((await assertEditorLayout(filter)).scrolls);
+  const shanghai = button(filter, "上海");
+  await shanghai.click();
+  const beforeResize = await page.evaluate(() => [
+    window.__widgetContexts,
+    window.__widgetToolCalls,
+  ]);
+  for (const [width, height, mode] of [
+    [960, 740, "fullscreen"],
+    [720, 320, "fullscreen"],
+    [360, 220, "inline"],
+  ]) {
+    await limit(width, height, mode);
+    await widget
+      .locator(mode === "inline" ? ".widget-inline" : "[data-editor-frame]:not(.widget-inline)")
+      .waitFor();
+    await shanghai.and(widget.locator('[aria-pressed="true"]:focus')).waitFor();
+    await assertEditorLayout(filter);
+  }
+  assert.deepEqual(
+    await page.evaluate(() => [window.__widgetContexts, window.__widgetToolCalls]),
+    beforeResize,
+  );
+  await button(filter, "应用筛选").click();
+  await widget.locator('[data-filter-chip="work_location"]').waitFor();
+  await settings.and(widget.locator(":focus")).waitFor();
+  await limit(720, 320, "fullscreen");
+  await widget.locator("[data-editor-frame]:not(.widget-inline)").waitFor();
+  await settings.click();
+  for (const [name, title] of [
+    ["分组", "选择分组维度"],
+    ["指标", "增减指标"],
+  ]) {
+    await button(picker, name).click();
+    const detail = widget.getByRole("dialog", { name: title });
+    if (name === "分组") await button(detail, "交叉分组").click();
+    await assertEditorLayout(detail);
+    await button(detail, "返回调整查询").click();
+    await button(picker, name).and(widget.locator(":focus")).waitFor();
+  }
+  await page.keyboard.press("Escape");
+  await settings.and(widget.locator(":focus")).waitFor();
+  await limit(800, 420);
+  const kpi = widget.locator('.widget-limited [data-stage="kpi"]');
+  assert.notEqual(await kpi.evaluate((el) => getComputedStyle(el).textAlign), "center");
+  await queryCard({
+    group_by: [],
+    clock: "last_6_months",
+    presentation: { default_view: "chart" },
+  });
+  const plot = widget.locator('[data-slot="chart-canvas"]');
+  await plot.locator("svg").waitFor();
+  assert.ok(
+    await plot.evaluate((el) => {
+      const readings = el.parentElement.querySelector('[data-slot="chart-readings"]');
+      return el.clientHeight >= 112 && readings?.getBoundingClientRect().bottom <= innerHeight;
+    }),
+    "The plot and period controls must fit inside the capped preview",
+  );
+
+  const base = await queryCard({
+    group_by: ["department_name", "job_level_band"],
+    compare_to: "mom",
+    presentation: { default_view: "table" },
+  });
+  const table = widget.getByRole("region", { name: "结果表格" });
+  await table.locator("tbody tr").first().waitFor();
+  const position = await table.evaluate((el) => {
+    const face = getComputedStyle(el.closest("article")).backgroundColor;
+    for (const cell of [el.querySelector("th"), el.querySelector("td")])
+      if (getComputedStyle(cell).backgroundColor !== face)
+        throw new Error("Table surface differs from its card");
+    for (let p = el.parentElement; p; p = p.parentElement) {
+      if (/auto|scroll/.test(getComputedStyle(p).overflowY) && p.scrollHeight > p.clientHeight + 1)
+        throw new Error(`Nested scroll inside ${p.tagName}`);
+    }
+    el.scrollTop = 120;
+    return el.scrollTop;
+  });
+  assert.ok(position > 0);
+  await assertIconToolbar(widget);
+  const explain = button(widget, "归因拆解");
+  await explain.click();
+  await widget.locator("[data-breakdown]").waitFor();
+  assert.equal(await button(widget, "收起归因").count(), 0);
+  await button(widget, "返回主卡").and(widget.locator(":focus")).press("Enter");
+  await page.waitForFunction((id) => {
+    const ref = window.__widgetContexts.at(-1)?.structuredContent;
+    return ref?.run_id === id && !ref.attribution;
+  }, base.payload.run_id);
+  await explain.and(widget.locator(":focus")).waitFor();
+  await assertIconToolbar(widget);
+  await page.keyboard.press("ArrowLeft");
+  await settings.and(widget.locator(":focus")).waitFor();
+  assert.equal(await table.evaluate((el) => el.scrollTop), position);
+  await limit(360, 420);
+  await settings.and(widget.locator(":focus")).press("ArrowRight");
+  await explain.and(widget.locator(":focus")).press("Enter");
+  await widget.locator("[data-breakdown]").waitFor();
+  const goBack = button(widget, "返回主卡");
+  await goBack.and(widget.locator(":focus")).waitFor();
+  await page.waitForFunction(() => !!window.__widgetContexts.at(-1)?.structuredContent.attribution);
+  await limit(360, 220);
+  await verifyFailedAttributionEdit(
+    page,
+    widget,
+    widget.getByRole("button", { name: /只看这个群体/ }).last(),
+  );
+  await limit(360, 420);
+  await page.evaluate(() => {
+    window.__rejectNextContext = true;
+  });
+  await goBack.press("Enter");
+  await explain.and(widget.locator(":focus")).waitFor();
+  await assertIconToolbar(widget);
+  const sync = widget.getByRole("status").filter({ hasText: "未能确认对话同步" });
+  await sync.waitFor();
+  const copyReference = button(widget, "复制当前结果引用");
+  await copyReference.waitFor();
+  await limit(360, 230);
+  assert.ok(await sync.evaluate((el) => el.getBoundingClientRect().bottom <= innerHeight));
+
+  // If the header and pinned rows no longer fit, the entire table must be reachable.
+  const waitForScrollOwner = (wholeCard) =>
+    page.waitForFunction((whole) => {
+      const doc = document.querySelector('iframe[title="crystal"]').contentDocument;
+      const pane = doc.querySelector('[data-stage="table"]');
+      const card = pane.closest("article");
+      const scrolls = (el) => el.clientHeight > 0 && el.scrollHeight > el.clientHeight + 1;
+      return scrolls(card) === whole && scrolls(pane) !== whole && pane.clientHeight > 0;
+    }, wholeCard);
+  await limit(360, 230);
+  await waitForScrollOwner(true);
+  await limit(800, 420);
+  await waitForScrollOwner(false);
+  // A lost acknowledgement outlives transient action receipts, even when the table scrolls.
+  await widget.locator("body").evaluate(() => new Promise((resolve) => setTimeout(resolve, 4100)));
+  await sync.waitFor();
+  await copyReference.click();
+  await widget
+    .getByText(/已复制当前结果引用|复制失败，请检查剪贴板权限/)
+    .waitFor({ state: "attached" });
+  await sync.waitFor();
+}
+
 async function verifyMcpAndWidget(page, baseURL, mcpCall) {
   const anonymous = await fetch(`${baseURL}/mcp`, {
     method: "POST",
@@ -5624,6 +5969,8 @@ async function verifyMcpAndWidget(page, baseURL, mcpCall) {
   await page.evaluate(
     ({ meta, exportedMeta }) => {
       window.__widgetToolCalls = [];
+      window.__widgetContexts = [];
+      window.__widgetMessages = [];
       window.__widgetHandshake = [];
       const frame = document.createElement("iframe");
       frame.title = "crystal";
@@ -5640,7 +5987,11 @@ async function verifyMcpAndWidget(page, baseURL, mcpCall) {
             result: {
               protocolVersion: e.data.params.protocolVersion,
               hostInfo: { name: "Acceptance", version: "1" },
-              hostCapabilities: { openLinks: {}, serverTools: {} },
+              hostCapabilities: {
+                openLinks: {},
+                serverTools: {},
+                updateModelContext: { structuredContent: {} },
+              },
               hostContext: {
                 theme: "light",
                 displayMode: "inline",
@@ -5648,6 +5999,17 @@ async function verifyMcpAndWidget(page, baseURL, mcpCall) {
               },
             },
           });
+        } else if (e.data.method === "ui/update-model-context") {
+          if (window.__rejectNextContext) {
+            window.__rejectNextContext = false;
+            send({ id: e.data.id, error: { code: -32603, message: "Context unavailable" } });
+            return;
+          }
+          window.__widgetContexts.push(e.data.params);
+          send({ id: e.data.id, result: {} });
+        } else if (e.data.method === "ui/message") {
+          window.__widgetMessages.push(e.data.params);
+          send({ id: e.data.id, result: {} });
         } else if (e.data.method === "ui/open-link") {
           window.__recordLink = e.data.params.url;
           send({ id: e.data.id, result: {} });
@@ -5658,6 +6020,16 @@ async function verifyMcpAndWidget(page, baseURL, mcpCall) {
         } else if (e.data.method === "tools/call") {
           window.__widgetToolCalls.push(e.data.params);
           const { name, arguments: args } = e.data.params;
+          if (name === "rerun_card" && window.__holdEdit) {
+            window.__rejectEdit = () => {
+              window.__holdEdit = false;
+              send({
+                id: e.data.id,
+                result: { content: [{ type: "text", text: "重算失败" }], isError: true },
+              });
+            };
+            return;
+          }
           send({
             id: e.data.id,
             result:
@@ -5708,11 +6080,18 @@ async function verifyMcpAndWidget(page, baseURL, mcpCall) {
   assert.deepEqual([...recordLink.searchParams.keys()].sort(), ["records", "run"]);
   assert.equal(JSON.parse(recordLink.searchParams.get("records"))[0].kind, "people");
   assert.equal(await page.evaluate(() => window.__widgetToolCalls.length), 0);
+  const contexts = () => page.evaluate(() => window.__widgetContexts);
+  assert.deepEqual(
+    await contexts(),
+    [],
+    "Reading a delivered result must leave the conversation alone",
+  );
   const records = await page.context().newPage();
   await records.goto(recordLink.href);
   const details = records.getByRole("region", { name: "人员名单", exact: true });
   await details.locator("thead").getByText("员工姓名").waitFor();
   await details.locator("tbody tr").first().waitFor();
+  assert.deepEqual(await clockAppearance(widget), await clockAppearance(records));
   await records.close();
   for (const action of ["添加到看板", "存为视图", "存为个人指标", "发布为官方指标"])
     assert.equal(
@@ -5787,6 +6166,11 @@ async function verifyMcpAndWidget(page, baseURL, mcpCall) {
   await button(await pick(/^分组/, "选择分组维度"), "整体（不分组）").click();
   await controlPill(widget, /^分组\s*整体$/).waitFor();
   assert.equal(reruns.length, 3);
+  await page.waitForFunction(() => window.__widgetContexts.length >= 3);
+  assert.deepEqual(
+    await contexts(),
+    reruns.map(({ meta }) => ({ structuredContent: { run_id: meta.payload.run_id } })),
+  );
   for (const [i, edit] of [
     { filters: [] },
     { group_by: ["organization_name"] },
@@ -6052,9 +6436,49 @@ async function verifyMcpAndWidget(page, baseURL, mcpCall) {
   assert.deepEqual((await lastCall()).arguments.dimensions, ["job_level_band"]);
   const callCount = () => page.evaluate(() => window.__widgetToolCalls.length);
   const switchedOnce = await callCount();
+  await page.waitForFunction(
+    () =>
+      window.__widgetContexts.at(-1)?.structuredContent.attribution?.dimension === "job_level_band",
+  );
+  const beforeZoom = await contexts();
+  const attributionId = beforeZoom.at(-1).structuredContent.attribution.run_id;
+  assert.match(attributionId, /^attr_/);
+  assert.deepEqual(beforeZoom.at(-1), {
+    structuredContent: {
+      run_id: explained.payload.run_id,
+      attribution: {
+        run_id: attributionId,
+        measure: "active_headcount",
+        dimension: "job_level_band",
+      },
+    },
+  });
+  await page.locator('iframe[title="crystal"]').evaluate((frame) => {
+    frame.style.width = "1024px";
+    frame.style.height = "800px";
+  });
+  await button(widget, "全屏").click();
+  await button(widget, "退出全屏").waitFor();
+  await assertIconToolbar(widget);
+  await rosterAction.waitFor({ state: "hidden" });
+  await widget.locator('[data-dimension="job_level_band"]').waitFor();
+  await button(widget, "退出全屏").click();
+  await button(widget, "全屏").waitFor();
+  await rosterAction.waitFor({ state: "hidden" });
+  await widget.locator('[data-dimension="job_level_band"]').waitFor();
+  assert.deepEqual(await contexts(), beforeZoom);
+  assert.equal(await callCount(), switchedOnce, "Full screen must preserve the active breakdown");
   await switchDim("事业部（一级组织）", "organization_name");
   assert.equal(await callCount(), switchedOnce + 1);
   assert.deepEqual((await lastCall()).arguments, inline.arguments);
+  await page.waitForFunction(
+    () =>
+      window.__widgetContexts.at(-1)?.structuredContent.attribution?.dimension ===
+      "organization_name",
+  );
+  await verifyFailedAttributionEdit(page, widget, button(widget, "按此维度查看主卡"));
+  await widget.locator('[data-dimension="organization_name"]').waitFor();
+
   const { result: attribution } = await mcpCall("tools/call", {
     name: "explain",
     arguments: { run_id: explained.payload.run_id, measure: "active_headcount" },
@@ -6065,9 +6489,23 @@ async function verifyMcpAndWidget(page, baseURL, mcpCall) {
   await widget
     .getByRole("heading", { name: attribution._meta.payload.title, exact: true })
     .waitFor();
+  await assertIconToolbar(widget);
   const scanned = await callCount();
+  const heading = widget.getByRole("heading", {
+    name: attribution._meta.payload.title,
+    exact: true,
+  });
+  const headingTop = () => heading.evaluate((el) => el.getBoundingClientRect().top);
+  const originalTop = await headingTop();
+  await page.evaluate(() => {
+    window.__rejectNextContext = true;
+  });
   await switchDim("职级", "job_level_band");
+  await widget.getByRole("status").filter({ hasText: "未能确认对话同步" }).waitFor();
+  await button(widget, "复制当前结果引用").waitFor();
+  assert.equal(await headingTop(), originalTop);
   await switchDim("事业部（一级组织）", "organization_name");
+  await button(widget, "复制当前结果引用").waitFor({ state: "hidden" });
   assert.equal(await callCount(), scanned);
   await switchMeasure(widget, widget, /离职率/);
   await widget.locator('[data-breakdown="weighted_change"]').waitFor();
@@ -6151,6 +6589,8 @@ async function verifyMcpAndWidget(page, baseURL, mcpCall) {
   await widget.locator("thead").getByText("上海在职人数").waitFor();
   assert.equal(await widget.getByRole("alert").count(), 0);
   await assertNoNativeControls(widget, "MCP composed local-metric widget");
+  await verifyWidgetLayout(page, widget, queryCard);
+  assert.deepEqual(await page.evaluate(() => window.__widgetMessages), []);
 }
 
 /** Copies the source demo publication into an isolated versioned directory so E2E can atomically publish v2. */

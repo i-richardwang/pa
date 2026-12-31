@@ -3,7 +3,6 @@ import { useRef, useState } from "react";
 import { cardGrouping } from "@pa/kernel/protocol";
 import { columnTitle } from "../../view_edit.ts";
 import {
-  pickerOptions,
   SearchField,
   ListNote,
   menuItem,
@@ -101,63 +100,62 @@ export function GroupPicker({
           </button>
         )}
       </div>
-      <div className="pa-group-results" data-searchable={options.length > 8 || undefined}>
-        {options.length > 0 && (
-          <div
-            className={`${pickerOptions} pa-group-options mt-1 max-h-56 border-trans-10 border-t pt-1`}
+      {options.length > 0 && (
+        <div
+          data-searchable={options.length > 8 || undefined}
+          className="space-y-0.5 pa-group-options mt-1 border-trans-10 border-t pt-1"
+        >
+          {!matches.length && <ListNote>没有匹配的字段</ListNote>}
+          {matches.map(({ key, title }) => {
+            const position = selected.indexOf(key);
+            const active = position >= 0;
+            return (
+              <button
+                key={key}
+                type="button"
+                className={menuItem}
+                aria-pressed={active}
+                aria-description={active && numbered ? `第 ${position + 1} 个维度` : undefined}
+                disabled={!!draft && !active && draft.length >= MAX_GROUP_DIMENSIONS}
+                onClick={() => {
+                  if (!draft) return commit([key]);
+                  setDraft(active ? draft.filter((item) => item !== key) : [...draft, key]);
+                }}
+              >
+                <span className="truncate">{title}</span>
+                {active &&
+                  (numbered ? (
+                    <span
+                      aria-hidden="true"
+                      className="grid size-4 shrink-0 place-items-center rounded-sm bg-trans-5 text-2xs text-primary tabular-nums"
+                    >
+                      {position + 1}
+                    </span>
+                  ) : (
+                    <Check className="size-3.5 shrink-0 text-blue-base" />
+                  ))}
+              </button>
+            );
+          })}
+        </div>
+      )}
+      {draft && (
+        <PopupFooter note={`已选 ${draft.length} / ${MAX_GROUP_DIMENSIONS}`}>
+          <button
+            type="button"
+            className={quietButton}
+            onClick={() => {
+              setDraft(null);
+              modeButton.current?.focus();
+            }}
           >
-            {!matches.length && <ListNote>没有匹配的字段</ListNote>}
-            {matches.map(({ key, title }) => {
-              const position = selected.indexOf(key);
-              const active = position >= 0;
-              return (
-                <button
-                  key={key}
-                  type="button"
-                  className={menuItem}
-                  aria-pressed={active}
-                  aria-description={active && numbered ? `第 ${position + 1} 个维度` : undefined}
-                  disabled={!!draft && !active && draft.length >= MAX_GROUP_DIMENSIONS}
-                  onClick={() => {
-                    if (!draft) return commit([key]);
-                    setDraft(active ? draft.filter((item) => item !== key) : [...draft, key]);
-                  }}
-                >
-                  <span className="truncate">{title}</span>
-                  {active &&
-                    (numbered ? (
-                      <span
-                        aria-hidden="true"
-                        className="grid size-4 shrink-0 place-items-center rounded-sm bg-trans-5 text-2xs text-primary tabular-nums"
-                      >
-                        {position + 1}
-                      </span>
-                    ) : (
-                      <Check className="size-3.5 shrink-0 text-blue-base" />
-                    ))}
-                </button>
-              );
-            })}
-          </div>
-        )}
-        {draft && (
-          <PopupFooter note={`已选 ${draft.length} / ${MAX_GROUP_DIMENSIONS}`}>
-            <button
-              type="button"
-              className={quietButton}
-              onClick={() => {
-                setDraft(null);
-                modeButton.current?.focus();
-              }}
-            >
-              取消
-            </button>
-            <button type="button" className={primaryButton} onClick={() => commit(draft)}>
-              应用
-            </button>
-          </PopupFooter>
-        )}
-      </div>
+            取消
+          </button>
+          <button type="button" className={primaryButton} onClick={() => commit(draft)}>
+            应用
+          </button>
+        </PopupFooter>
+      )}
     </>
   );
 }

@@ -1,7 +1,7 @@
 import { recordAnswerBlock, type RecordCell } from "@pa/kernel/protocol";
 import {
   type CardHost,
-  CardToolbarKit,
+  type AnalysisPage,
   type CardVisit,
   cardVisit,
   CrystalBoxCard,
@@ -19,27 +19,19 @@ import {
   personalMetricsQueryOptions,
   useRerunCardMutation,
 } from "#/queries";
-import {
-  Button,
-  Receipt,
-  Segmented,
-  QueryToolbar,
-  QueryToolbarButton,
-  isolateWorkspace,
-} from "#/ui/index";
+import { Button, Receipt, Segmented, isolateWorkspace } from "#/ui/index";
 import { definitionHost } from "#/shared/definition_host";
 import { useCardExportCsv } from "./use_card_export_csv";
 import { QueryDrawer, QuerySheet } from "./QueryDrawer";
 import { useRecordAccess } from "./RecordAnswer";
 
-const cardToolbar = {
-  Toolbar: QueryToolbar,
-  ToolbarButton: QueryToolbarButton,
+const analysisPage = {
+  kind: "page",
   Sheet: Receipt,
   QueryDrawer,
   EditorSheet: QuerySheet,
   Segmented,
-};
+} satisfies AnalysisPage;
 
 const NOTICE_MS = 4000;
 
@@ -192,15 +184,14 @@ export function LiveCard({
           </Button>
         </div>
       )}
-      <CardToolbarKit value={{ ...cardToolbar, displaySlot, zoomSlot }}>
-        <CrystalBoxCard
-          supplement={access.supplement}
-          drillPath={drillPath}
-          host={host}
-          payload={payload}
-          visitKey={visit}
-        />
-      </CardToolbarKit>
+      <CrystalBoxCard
+        surface={{ ...analysisPage, displaySlot, zoomSlot }}
+        supplement={access.supplement}
+        drillPath={drillPath}
+        host={host}
+        payload={payload}
+        visitKey={visit}
+      />
       {access.sheet}
     </>
   );

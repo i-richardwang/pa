@@ -16,17 +16,6 @@
     font-size: var(--text-caption);
   }
 }
-.pa-popup-surface [data-divider] {
-  margin-block-start: 6px;
-  position: relative;
-  &::before {
-    content: "";
-    position: absolute;
-    inset: -4px 8px auto;
-    height: 1px;
-    background: var(--color-hairline);
-  }
-}
 .pa-workspace-action {
   display: inline-flex;
   align-items: center;

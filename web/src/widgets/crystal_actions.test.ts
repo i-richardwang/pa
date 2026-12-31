@@ -1,10 +1,5 @@
 import { describe, expect, jest, test } from "bun:test";
-import {
-  agentHandoffPrompt,
-  type CrystalAgentHandoff,
-  type CrystalBoxPayload,
-  type CsvExportResult,
-} from "@pa/kernel/protocol";
+import type { CrystalBoxPayload, CsvExportResult } from "@pa/kernel/protocol";
 import {
   type BrowserDownload,
   type CrystalActionHost,
@@ -15,7 +10,6 @@ import {
   deliverCsv,
   deliverDimensionValues,
   extractErrorMessage,
-  handOffToAgent,
   saveCsv,
   widgetContextFrom,
   widgetTokenFrom,
@@ -54,23 +48,6 @@ const payload: CrystalBoxPayload = {
     view_filters: [],
     gates: [],
   },
-};
-
-const handoff: CrystalAgentHandoff = {
-  run_id: "run-2",
-  title: "派生在职人数",
-  trust_badge: "derived",
-  metrics: [
-    {
-      unit_id: "headcount_derived",
-      title: "派生在职人数",
-      version: "1",
-      measure: "hc",
-      params: { hire_year: 2025 },
-    },
-  ],
-  clock: { kind: "point", at: "2026-11" },
-  group_by: ["org"],
 };
 
 const csv: CsvExportResult = {
@@ -238,50 +215,6 @@ describe("crystal_actions", () => {
     expect(extractErrorMessage(new Error(" 超时 "), "默认")).toBe("超时");
     expect(extractErrorMessage("  ", "默认")).toBe("默认");
     expect(extractErrorMessage(null, "默认")).toBe("默认");
-  });
-
-  test("让 AI 调整：宿主支持消息时直接发送，否则复制紧凑上下文", async () => {
-    const prompt = agentHandoffPrompt(handoff);
-    expect(prompt).toContain("run_id：run-2");
-    expect(prompt).toContain("「派生在职人数」（基于官方派生）");
-    expect(prompt).toContain('观察时钟：{"kind":"point","at":"2026-11"}');
-    expect(prompt).toContain('headcount_derived v1，列 hc，参数 {"hire_year":2025}');
-    expect(prompt).toContain('group_by：["org"]');
-
-    const sent: unknown[] = [];
-    const copied: string[] = [];
-    const clipboard = async (text: string) => copied.push(text) > 0;
-    const messaging: CrystalActionHost = {
-      getHostCapabilities: () => ({ message: {} }),
-      sendMessage: async (params) => {
-        sent.push(params);
-        return {};
-      },
-    };
-    expect(await handOffToAgent(messaging, handoff, clipboard)).toBe("sent");
-    expect(sent).toEqual([{ role: "user", content: [{ type: "text", text: prompt }] }]);
-    expect(copied).toEqual([]);
-
-    const rejecting: CrystalActionHost = {
-      ...messaging,
-      sendMessage: async () => ({ isError: true }),
-    };
-    expect(await handOffToAgent(rejecting, handoff, clipboard)).toBe("copied");
-    const unreachable: CrystalActionHost = {
-      ...messaging,
-      sendMessage: async () => {
-        throw new Error("Request timed out");
-      },
-    };
-    expect(await handOffToAgent(unreachable, handoff, clipboard)).toBe("copied");
-    const silent: CrystalActionHost = {
-      getHostCapabilities: () => ({}),
-      sendMessage: messaging.sendMessage,
-    };
-    expect(await handOffToAgent(silent, handoff, clipboard)).toBe("copied");
-    expect(copied).toEqual([prompt, prompt, prompt]);
-    expect(sent.length).toBe(1);
-    await expect(handOffToAgent(silent, handoff, async () => false)).rejects.toThrow("也不能复制");
   });
 
   test("导出 CSV 优先走宿主下载桥，否则以带 BOM 的 Blob 触发浏览器下载", async () => {

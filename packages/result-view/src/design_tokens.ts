@@ -82,6 +82,6 @@ export const CHART_CHROME = {
   blurred: { light: "#d6d6d6", dark: "#4c4c4c" },
 } as const satisfies Record<string, TokenPair>;
 
-// 须与 tokens.css 的 --font-sans 保持一致。
+// Canvas 无法直接读取 CSS 变量，沿用 Cromma 的 --font-sans。
 export const FONT_FAMILY =
-  "'Google Sans Flex Variable', 'Inter Variable', Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif";
+  "'Google Sans Flex Variable', ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif";

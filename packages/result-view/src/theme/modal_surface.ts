@@ -47,9 +47,15 @@ export function useModalSurface(
     return () => {
       document.removeEventListener("keydown", onKeyDown);
       page.overflow = overflow;
+      const leaving = document.activeElement;
       release?.();
-      if (opener instanceof HTMLElement && opener.isConnected)
-        opener.focus({ preventScroll: true });
+      // React restores the pre-commit selection after layout cleanup. Hand focus
+      // back once that is done, unless another surface has already claimed it.
+      queueMicrotask(() => {
+        if (document.activeElement !== leaving && document.activeElement !== document.body) return;
+        if (opener instanceof HTMLElement && opener.isConnected)
+          opener.focus({ preventScroll: true });
+      });
     };
   }, [active, root, isolate]);
 }

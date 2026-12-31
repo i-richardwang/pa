@@ -1,18 +1,15 @@
 import type {
   McpUiDownloadFileRequest,
   McpUiHostCapabilities,
-  McpUiMessageRequest,
   McpUiToolResultNotification,
 } from "@modelcontextprotocol/ext-apps";
 import {
-  agentHandoffPrompt,
   type AttributionPayload,
   AttributionPayloadSchema,
   type BaselineComparison,
   BaselineComparisonSchema,
   type CardHostContext,
   CardHostContextSchema,
-  type CrystalAgentHandoff,
   type CrystalBoxPayload,
   CrystalBoxPayloadSchema,
   type CsvExportResult,
@@ -33,7 +30,6 @@ export type Delivered<T> = { ok: true; value: T } | { ok: false; error: string }
 
 export type CrystalActionHost = {
   getHostCapabilities: () => McpUiHostCapabilities | undefined;
-  sendMessage?: (params: McpUiMessageRequest["params"]) => Promise<{ isError?: boolean }>;
   downloadFile?: (params: McpUiDownloadFileRequest["params"]) => Promise<{ isError?: boolean }>;
 };
 
@@ -159,29 +155,6 @@ export function cardArguments(
 export function extractErrorMessage(error: unknown, fallback: string): string {
   const text = error instanceof Error ? error.message : typeof error === "string" ? error : "";
   return forReaders(text) ? text.trim() : fallback;
-}
-
-async function sendPrompt(host: CrystalActionHost, text: string): Promise<boolean> {
-  if (!host.getHostCapabilities()?.message || !host.sendMessage) return false;
-  try {
-    const sent = await host.sendMessage({ role: "user", content: [{ type: "text", text }] });
-    return !sent.isError;
-  } catch {
-    return false;
-  }
-}
-
-/** Sends the handoff into the host conversation, or copies it when the host does not take it. */
-export async function handOffToAgent(
-  host: CrystalActionHost,
-  handoff: CrystalAgentHandoff,
-  copy: (text: string) => Promise<boolean>,
-): Promise<"sent" | "copied"> {
-  const text = agentHandoffPrompt(handoff);
-  if (await sendPrompt(host, text)) return "sent";
-  if (!(await copy(text)))
-    throw new Error("这里不能发送消息，也不能复制。请直接在对话里说明想怎么调整。");
-  return "copied";
 }
 
 /** How long the browser gets to start reading a blob before its address is revoked. */

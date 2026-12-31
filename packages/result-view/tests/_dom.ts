@@ -1,7 +1,7 @@
-import { cleanup, render } from "@testing-library/react";
 import type { ReactElement } from "react";
+import { cleanup, render } from "../../../web/tests/result_dom.ts";
 
-export { act, cleanup, fireEvent, render } from "@testing-library/react";
+export { act, cleanup, fireEvent, render } from "../../../web/tests/result_dom.ts";
 
 // happy-dom 不计算布局，给图表挂载容器提供可测量的视口。
 Object.defineProperties(HTMLDivElement.prototype, {

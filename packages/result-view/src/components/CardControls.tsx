@@ -21,7 +21,7 @@ import {
 import { type ComponentType, type ReactNode, useContext, useState } from "react";
 import type { CardHost } from "../card_host.ts";
 import { allDrillBacks, type DrillBack, type DrillHistoryEntry, sortable } from "../view_edit.ts";
-import type { MenuEntry } from "./CardMenu.tsx";
+import type { MenuEntry, ToolPlacement } from "./CardToolbar.tsx";
 import { usePanelNavigation } from "./use_panel_navigation.ts";
 import { CardPopup } from "./CardPopup.tsx";
 import { compareSummary } from "./ComparisonView.tsx";
@@ -227,7 +227,7 @@ function ConditionChip({ condition, ...editable }: Editable & { condition: Condi
       onOpenChange={setOpen}
       disabled={editable.host.busy}
     >
-      <Panel {...editable} close={() => setOpen(false)} />
+      {(navigation) => <Panel {...editable} navigation={navigation} close={() => setOpen(false)} />}
     </ControlPopup>
   );
 }
@@ -240,14 +240,18 @@ const dockLabels: Record<string, string> = {
   sort: "排名",
 };
 
-function DockCondition({ condition, ...editable }: Editable & { condition: Condition }) {
+function DockCondition({
+  condition,
+  focusTarget,
+  ...editable
+}: Editable & { condition: Condition; focusTarget: boolean }) {
   const [open, setOpen] = useState(false);
   const { key, icon, Panel, popupLabel, wide } = condition;
   const actionRef = useContext(QueryActionRef);
   return (
     <CardPopup
       toolbar={dockLabels[key]}
-      triggerRef={key === "filter" ? actionRef : undefined}
+      triggerRef={focusTarget ? actionRef : undefined}
       trigger={icon}
       title={popupLabel}
       label={popupLabel}
@@ -276,6 +280,7 @@ function QuerySettings({ conditions, ...editable }: Editable & { conditions: Con
   return (
     <CardPopup
       triggerRef={actionRef}
+      toolbar="调整"
       className={iconTrigger}
       title="调整查询"
       trigger={<SlidersHorizontal />}
@@ -285,50 +290,53 @@ function QuerySettings({ conditions, ...editable }: Editable & { conditions: Con
       onOpenChange={changeOpen}
       disabled={editable.host.busy}
     >
-      {condition ? (
-        <condition.Panel
-          {...editable}
-          close={() => changeOpen(false)}
-          navigation={<PanelBack label="调整查询" title={condition.label} onBack={back} />}
-        />
-      ) : (
-        <div className="flex flex-col gap-0.5">
-          <div className="px-2 pb-1 text-xs font-medium text-primary">调整查询</div>
-          {conditions.map((item) => {
-            const { key, label, offer = label, icon, value } = item;
-            return (
-              <button
-                key={key}
-                ref={rowRef(key)}
-                type="button"
-                aria-label={offer}
-                className={`${menuItem} min-h-8 pointer-coarse:min-h-10`}
-                onClick={() => enter(item)}
-              >
-                <span className="inline-flex shrink-0 items-center gap-2 [&_svg]:size-3.5 [&_svg]:text-secondary">
-                  {icon}
-                  {offer}
-                </span>
-                <span
-                  className="ml-auto min-w-0 truncate text-secondary tabular-nums"
-                  title={value}
+      {(navigation) =>
+        condition ? (
+          <condition.Panel
+            {...editable}
+            close={() => changeOpen(false)}
+            navigation={<PanelBack label="调整查询" title={condition.label} onBack={back} />}
+          />
+        ) : (
+          <div className="flex flex-col gap-0.5">
+            {navigation ?? (
+              <div className="px-2 pb-1 text-xs font-medium text-primary">调整查询</div>
+            )}
+            {conditions.map((item) => {
+              const { key, label, offer = label, icon, value } = item;
+              return (
+                <button
+                  key={key}
+                  ref={rowRef(key)}
+                  type="button"
+                  aria-label={offer}
+                  className={`${menuItem} min-h-8 pointer-coarse:min-h-10`}
+                  onClick={() => enter(item)}
                 >
-                  {value}
-                </span>
-                <ChevronRight className="size-3.5 shrink-0 text-tertiary" />
-              </button>
-            );
-          })}
-        </div>
-      )}
+                  <span className="inline-flex shrink-0 items-center gap-2 [&_svg]:size-3.5 [&_svg]:text-secondary">
+                    {icon}
+                    {offer}
+                  </span>
+                  <span
+                    className="ml-auto min-w-0 truncate text-secondary tabular-nums"
+                    title={value}
+                  >
+                    {value}
+                  </span>
+                  <ChevronRight className="size-3.5 shrink-0 text-tertiary" />
+                </button>
+              );
+            })}
+          </div>
+        )
+      }
     </CardPopup>
   );
 }
 
 /** Active query values are editable in place. The drawing picker changes only the presentation. */
 export function queryControls({
-  workspace,
-  compact,
+  tools,
   hasTableSort,
   payload,
   host,
@@ -336,16 +344,17 @@ export function queryControls({
   onDrillBack,
   children,
 }: ControlProps & {
-  workspace: boolean;
-  compact: boolean;
+  tools: ToolPlacement;
   drillHistory?: readonly DrillHistoryEntry[];
   onDrillBack?: (back: DrillBack) => void;
   children?: ReactNode;
 }) {
   const { edit } = host;
+  const compact = tools === "drawer";
   const backs = allDrillBacks(payload, host, drillHistory);
   const conditions = conditionsOf({ payload, host });
   const editable = conditions.filter((c) => !c.readOnly);
+  const focusKey = editable.some((c) => c.key === "filter") ? "filter" : "clock";
   const active = conditions.filter(
     (c) => c.value && !(compact && c.key === "group" && !groupSummary({ payload, host })),
   );
@@ -367,7 +376,7 @@ export function queryControls({
     );
   const controls = edit ? { host, edit, payload, hasTableSort } : null;
   const overflow: MenuEntry[] =
-    workspace && controls
+    tools !== "inline" && controls
       ? editable
           .filter((c) => compact || !dockLabels[c.key])
           .map(({ key, label, value, icon, popupLabel, wide, Panel }) => ({
@@ -385,10 +394,19 @@ export function queryControls({
       : [];
   return {
     overflow,
-    settings: compact ? null : workspace && controls ? (
+    settings: compact ? null : tools !== "inline" && controls ? (
       Object.keys(dockLabels).map((key) => {
         const condition = editable.find((c) => c.key === key);
-        return condition && <DockCondition key={key} condition={condition} {...controls} />;
+        return (
+          condition && (
+            <DockCondition
+              key={key}
+              condition={condition}
+              focusTarget={key === focusKey}
+              {...controls}
+            />
+          )
+        );
       })
     ) : edit && editable.length > 0 ? (
       <QuerySettings

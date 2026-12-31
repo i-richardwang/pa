@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "bun:test";
-import { agentHandoffPrompt, applyViewFilterPatch, sameViewFilter } from "@pa/kernel/protocol";
+import { applyViewFilterPatch, sameViewFilter } from "@pa/kernel/protocol";
 import { KernelBoardService } from "../src/kernel/boards.ts";
 import { createKernelToolSurface, type KernelTool } from "../src/kernel/tools.ts";
 import type { Principal } from "../src/platform/principal.ts";
@@ -687,26 +687,4 @@ test("schema validation unwraps nested union errors, rejects empty org_scope, an
       add: [{ column: "ts", op: "eq", value: "2026-10-15 00:00:00" }],
     });
     assert.equal(tsOk.ok, true);
-
-    // 5. agentHandoffPrompt surfaces fixed_group_by and required_group_by.
-    const fixedPrompt = agentHandoffPrompt({
-      run_id: "r1",
-      title: "固定分组卡",
-      trust_badge: "certified",
-      group_by: ["org_name"],
-      fixed_group_by: true,
-      clock: { kind: "latest" },
-      metrics: [{ measure: "hc", title: "人数", unit_id: "hc", version: "1", params: {} }],
-    });
-    assert.match(fixedPrompt, /fixed_group_by/);
-    const reqPrompt = agentHandoffPrompt({
-      run_id: "r2",
-      title: "必要分组卡",
-      trust_badge: "certified",
-      group_by: ["org_name", "job_level"],
-      required_group_by: ["org_name"],
-      clock: { kind: "latest" },
-      metrics: [{ measure: "hc", title: "人数", unit_id: "hc", version: "1", params: {} }],
-    });
-    assert.match(reqPrompt, /required_group_by.*\["org_name"\]/);
   }));

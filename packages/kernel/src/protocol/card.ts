@@ -7,10 +7,8 @@ import {
   QuantityKindSchema as quantityKind,
   ValueUnitSchema,
   type ValueUnit,
-  TRUST_BADGE_LABEL,
 } from "./schema_primitives.ts";
-import { PRODUCT_NAME } from "./product.ts";
-import { versionLabel, ViewSpecSchema, type ViewSpec } from "./view_spec.ts";
+import { ViewSpecSchema, type ViewSpec } from "./view_spec.ts";
 import { z } from "zod";
 import { MetricChangeSchema, type DefinitionDiff, type MetricChange } from "./diff.ts";
 import {
@@ -397,57 +395,6 @@ export function agentHandoff(payload: CrystalBoxPayload): CrystalAgentHandoff {
       ),
     })),
   };
-}
-
-/** Follow-up prompt carrying only the card's structural handle, never result rows. */
-export function agentHandoffPrompt(handoff: CrystalAgentHandoff): string {
-  const {
-    title,
-    trust_badge,
-    run_id,
-    metrics,
-    group_by,
-    fixed_group_by,
-    required_group_by,
-    clock,
-    compare_to,
-    org_scope,
-    department_labels,
-    description,
-    filters,
-    sort,
-    limit,
-  } = handoff;
-  return [
-    `请基于这张 ${PRODUCT_NAME} 分析卡片继续调整分析结构：`,
-    `- 卡片：「${title}」（${TRUST_BADGE_LABEL[trust_badge]}）`,
-    `- run_id：${run_id}`,
-    ...(handoff.degenerate_terms ?? []).map(({ title, reason }) => `- 「${title}」${reason}`),
-    ...metrics.map((metric) => {
-      const { measure, params } = metric;
-      const bound = Object.keys(params).length ? `，参数 ${JSON.stringify(params)}` : "";
-      return `- 指标：「${metric.title}」（${metric.unit_id} ${versionLabel(metric)}，列 ${measure}${bound}）`;
-    }),
-    `- 分组 group_by：${JSON.stringify(group_by)}`,
-    ...(fixed_group_by
-      ? ["- 分组限制：当前指标使用固定分组（fixed_group_by），不可更改或取消分组"]
-      : required_group_by?.length
-        ? [
-            `- 必要分组 required_group_by：${JSON.stringify(required_group_by)}（重设 group_by 时须保留）`,
-          ]
-        : []),
-    `- 观察时钟：${JSON.stringify(clock)}`,
-    ...(compare_to ? [`- 业务对照 compare_to ${JSON.stringify(compare_to)}`] : []),
-    ...(org_scope ? [`- 组织范围 org_scope：${JSON.stringify(org_scope)}`] : []),
-    ...(department_labels && Object.keys(department_labels).length
-      ? [`- 部门名称：${JSON.stringify(department_labels)}`]
-      : []),
-    ...(filters ? [`- 筛选 filters：${JSON.stringify(filters)}`] : []),
-    ...(sort ? [`- 排序 sort：${JSON.stringify(sort)}`] : []),
-    ...(limit !== undefined ? [`- 取前 ${limit} 项（limit）`] : []),
-    ...(description ? [`- 视图说明：${JSON.stringify(description)}`] : []),
-    "切片、分组、趋势或对比请用 query，从上述 run_id 继续。若需改变指标计算结构，请先用 catalog 的 inspect 传入 run_id 与 measure 取得该列指标的配方，再在 query 的 metrics 中以 inline（完整步骤）或 aggregate（单源简写）提交；需要命名留存时，先用 define_metric 定义指标，再用 query 运行。若我尚未说明具体调整，请先向我确认。",
-  ].join("\n");
 }
 
 export interface CsvExportResult {

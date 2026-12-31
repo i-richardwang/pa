@@ -55,7 +55,7 @@ export function useRankingChoice({
             {names.length > 0 && `原排序依据「${names.join("、")}」已移除或更换。`}
             {options.length > 0 && `请选择新的排序，取前 ${limit} 项。`}
           </p>
-          <div className="pa-fade-y max-h-52 overflow-y-auto">
+          <div>
             {options.map(({ key, title }) => (
               <div key={key} className="flex items-center gap-1 px-1 text-primary text-xs">
                 <span className="min-w-0 flex-1 break-words">{title}</span>

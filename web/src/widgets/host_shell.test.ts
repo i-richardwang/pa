@@ -4,7 +4,6 @@ import type {
   McpUiHostCapabilities,
   McpUiHostContext,
 } from "@modelcontextprotocol/ext-apps/app-with-deps";
-import type { CSSProperties } from "react";
 import {
   applyHostContext,
   CONNECT_FAILURE,
@@ -77,15 +76,15 @@ describe("host_shell", () => {
     expect(frame({ width: 320, maxHeight: 480 })).toEqual({
       className: "widget-inline widget-limited",
       style: {
-        "--widget-limit": "480px",
         paddingTop: 10,
         paddingRight: 0,
         paddingBottom: 20,
         paddingLeft: 4,
         maxWidth: 320,
         maxHeight: 480,
-      } as CSSProperties,
+      },
     });
+    expect(frame({ width: 800, height: 420 }).style.maxHeight).toBe(420);
     expect(frame({ maxWidth: 640 })).toMatchObject({
       className: "widget-inline",
       style: { maxWidth: 640 },

@@ -19,7 +19,6 @@ import {
   primaryButton,
   quietButton,
   pickerIcon,
-  pickerOptions,
   SearchField,
 } from "../control_kit.tsx";
 import type { ControlProps, PanelProps } from "./control_props.ts";
@@ -232,7 +231,7 @@ export function OrgPanel({ payload, host, edit, navigation, close }: PanelProps)
           </div>
         </section>
       )}
-      <div data-searchable className={`${pickerOptions} mt-1 max-h-72`}>
+      <div data-searchable className="space-y-0.5 mt-1">
         {hasUnifiedOrgNodes ? (
           <>
             {treeList}

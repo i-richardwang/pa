@@ -5,10 +5,12 @@ import {
   applyDocumentTheme,
   AttributionCard,
   CrystalBoxCard,
+  CopyButton,
   LoadingMark,
 } from "@pa/result-view";
 import { StrictMode, useEffect } from "react";
 import { createRoot } from "react-dom/client";
+import { ResultSurface } from "#/ui/results";
 import { copyText } from "#/lib/clipboard";
 import {
   createCrystalCard,
@@ -59,8 +61,9 @@ function HostedCrystalWidget() {
       </div>
     );
   const host = card.host(state);
+  const sync = state.contextSync;
   return (
-    <div {...frame}>
+    <div {...frame} data-editor-frame>
       {isAttribution(state.payload) ? (
         <AttributionCard
           onExplore={host.onExplore}
@@ -70,6 +73,7 @@ function HostedCrystalWidget() {
         />
       ) : (
         <CrystalBoxCard
+          surface={{ kind: "inline", bounded: frame.style.maxHeight !== undefined }}
           supplement={
             state.records && (
               <RecordLinks
@@ -86,6 +90,27 @@ function HostedCrystalWidget() {
           visitKey={state.visit ?? state.payload}
         />
       )}
+      {sync && (
+        <div
+          className={
+            sync.status === "pending"
+              ? "sr-only"
+              : "pa-result-sheet sticky bottom-0 mt-1 flex shrink-0 flex-wrap items-center justify-center gap-x-2 px-2 py-1 text-secondary text-xs"
+          }
+          data-context-sync={sync.status}
+        >
+          {sync.status === "pending" ? (
+            <span role="status">正在同步到对话…</span>
+          ) : (
+            <>
+              <span role="status">
+                {sync.status === "unsupported" ? "当前对话不支持同步" : "未能确认对话同步"}
+              </span>
+              <CopyButton name="当前结果引用" text={() => sync.reference} copyText={copyText} />
+            </>
+          )}
+        </div>
+      )}
     </div>
   );
 }
@@ -95,6 +120,8 @@ const rootElement = document.getElementById("root");
 if (!rootElement) throw new Error("Widget root element #root not found");
 createRoot(rootElement).render(
   <StrictMode>
-    <HostedCrystalWidget />
+    <ResultSurface>
+      <HostedCrystalWidget />
+    </ResultSurface>
   </StrictMode>,
 );
