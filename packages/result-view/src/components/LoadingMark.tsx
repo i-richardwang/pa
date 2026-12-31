@@ -1,20 +1,6 @@
-import { Loader } from "lucide-react";
-import { type ComponentType, createContext, useContext } from "react";
+import { useResultControls } from "./ResultControls.ts";
 
 export type LoadingMarkSize = "default" | "small";
-type SpinnerProps = { size: "sm" | "lg" };
-
-/** The console lends its own spinner. A standalone card needs no console styles or providers. */
-export const CardSpinner = createContext<ComponentType<SpinnerProps>>(function WidgetSpinner({
-  size,
-}) {
-  return (
-    <Loader
-      aria-hidden="true"
-      className={size === "sm" ? "size-3 animate-spin" : "size-5 animate-spin"}
-    />
-  );
-});
 
 type LoadingMarkProps = {
   size?: LoadingMarkSize;
@@ -27,7 +13,7 @@ export function LoadingMark({
   decorative = false,
   className,
 }: LoadingMarkProps) {
-  const Spinner = useContext(CardSpinner);
+  const { Spinner } = useResultControls();
   return (
     <span
       {...(decorative ? { "aria-hidden": true } : { role: "status", "aria-label": label })}
@@ -47,7 +33,7 @@ export function ProgressNote({
   children: string;
   decorative?: boolean;
 }) {
-  const Spinner = useContext(CardSpinner);
+  const { Spinner } = useResultControls();
   return (
     <span
       aria-hidden={decorative || undefined}

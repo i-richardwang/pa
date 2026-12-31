@@ -147,7 +147,7 @@ test("the agent boundary check flags every privileged import and accepts the all
     'import type { Principal } from "../platform/principal.ts";',
     'import type { SqliteDatabase } from "../storage/sqlite.ts";',
     'import type { Config } from "../config.ts";',
-    'import { agentHandoffPrompt, type CrystalBoxPayload } from "@pa/kernel/protocol";',
+    'import { agentHandoff, type CrystalBoxPayload } from "@pa/kernel/protocol";',
     'import type { AgentEvent } from "../protocol/agent.ts";',
     'import { z } from "zod";',
     'import { randomUUID } from "node:crypto";',

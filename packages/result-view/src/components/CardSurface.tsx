@@ -60,18 +60,29 @@ export function useCardStage(
   payload: CrystalBoxPayload,
   { copyText, exportCsv }: ReadingCardHost,
   roomy: boolean,
+  hasRecords: boolean,
 ) {
   const stage = useStage(payload);
   const { shown, capabilities } = stage.presentation;
   const table = useTableView(payload, roomy && shown === "table");
   const exportable = useMemo(() => hasExportableReadings(table.projection), [table.projection]);
+  // A table search filters the copied rows. CSV always exports the whole run.
+  const filtered = table.search?.active;
+  const copyLabel = filtered
+    ? `复制${hasRecords ? "汇总表" : ""}匹配行${table.overall ? "与整体" : ""}`
+    : hasRecords
+      ? "复制汇总表"
+      : "复制表格";
+  const exportLabel = `导出${filtered ? "完整" : ""}${hasRecords ? "汇总" : ""} CSV`;
   return {
     stage,
     table,
     actions: {
       copyTable:
-        exportable && copyText && shown === "table" ? () => void table.copy(copyText) : undefined,
-      exportCsv: exportable ? exportCsv : undefined,
+        exportable && copyText && shown === "table" && table.rows.length > 0
+          ? { label: copyLabel, onSelect: () => void table.copy(copyText) }
+          : undefined,
+      exportCsv: exportable && exportCsv ? { label: exportLabel, onSelect: exportCsv } : undefined,
       display: capabilities.has_readable_figure ? stage : undefined,
     },
   };

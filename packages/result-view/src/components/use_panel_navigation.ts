@@ -1,3 +1,4 @@
+import { usePageEditor } from "./CardToolbar.tsx";
 import { useRef, useState } from "react";
 
 /** A returning row may have been unmounted while an editor was open. */
@@ -25,6 +26,7 @@ export function usePanelNavigation<T extends { key: string; disabled?: boolean }
   disabled = false,
 ) {
   const [open, setOpen] = useState(false);
+  usePageEditor(open);
   const [selected, enter] = useState<T | null>(null);
   const [returnKey, setReturnKey] = useState<string | null>(null);
   const { rowRef, restore } = useRowFocus();

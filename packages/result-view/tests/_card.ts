@@ -388,7 +388,7 @@ export const type = (target: Element, value: string) =>
     fireEvent.change(target, { target: { value } });
   });
 export const pressEscape = () =>
-  act(() => {
+  act(async () => {
     fireEvent.keyDown(document.body, { key: "Escape" });
   });
 

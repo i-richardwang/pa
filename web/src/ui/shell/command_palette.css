@@ -1,0 +1,22 @@
+/* The command dialog itself frames the input, including the glass and close key. */
+.cromma-command-head {
+  min-height: 52px;
+  border-block-end: 1px solid var(--color-hairline);
+  &:focus-within { border-color: var(--color-hairline-strong); }
+
+  & > .cromma-input {
+    flex: 1;
+    min-width: 0;
+    height: 36px;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    color: var(--color-ink);
+    background: transparent;
+    &:focus-within { box-shadow: none; }
+  }
+  @media (pointer: coarse) {
+    & .cromma-input-control { font-size: 16px; }
+  }
+  &:has(input:focus) .cromma-command-glass { color: var(--color-ink); }
+}

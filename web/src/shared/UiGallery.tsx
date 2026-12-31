@@ -91,7 +91,7 @@ export default function UiGallery() {
                 <QueryToolbarButton label="选择分组维度" caption="分组" icon={<LayersIcon />} />
               }
             >
-              <div key={popoverSession} className="w-56">
+              <div key={popoverSession} className="pa-editor-scroll max-h-96 w-56">
                 {picker(() => setOpen(false))}
               </div>
             </Popover>
@@ -108,7 +108,12 @@ export default function UiGallery() {
                 popupLabel: "选择分组维度",
                 summary: label,
                 icon: <LayersIcon />,
-                panel: (close) => picker(close),
+                panel: (close, back) => (
+                  <>
+                    {back}
+                    {picker(close)}
+                  </>
+                ),
               },
             ]}
           />

@@ -23,7 +23,7 @@ import {
 import { drillUnit, type DrillValue, type OrgDrill, resolveDrillTarget } from "../view_edit.ts";
 import { SearchField } from "./control_kit.tsx";
 import { ViewChartCanvas } from "./EChart.tsx";
-import type { CardScene } from "../scene.ts";
+import { chartColumn, type CardScene, type StageHeight } from "../scene.ts";
 import { KpiStage } from "./KpiStage.tsx";
 import { MatrixStage } from "./MatrixStage.tsx";
 import { MeasureInfo, MeasureName, titledMeasure } from "./MeasureDefinition.tsx";
@@ -48,6 +48,20 @@ const FULLSCREEN_FLOOR: Record<StagePresentation["shown"], string> = {
   matrix: "min-h-64",
   table: "min-h-64",
 };
+
+function stageLayout(
+  scene: CardScene,
+  shown: StagePresentation["shown"],
+): { height: StageHeight; size: string } {
+  if (scene.fullscreen) return { height: "fill", size: `flex-1 ${FULLSCREEN_FLOOR[shown]}` };
+  if (scene.kind === "reading") return { height: "fill", size: "flex-1 min-h-0" };
+  if (!scene.bounded) return { height: undefined, size: "" };
+  // Only a canvas needs a drawing area. Bar charts can also fold into intrinsic-height rows.
+  if (shown === "chart")
+    return { height: "bounded", size: "has-[[data-slot=chart-canvas]]:basis-96" };
+  if (shown === "kpi") return { height: "bounded", size: "" };
+  return { height: "bounded", size: "flex-auto min-h-0 has-[[data-scroll-card]]:shrink-0" };
+}
 
 /** The stage of one card: what it shows, and the reader's orthogonal state behind it. */
 export function useStage(payload: CrystalBoxPayload): Stage {
@@ -159,7 +173,7 @@ export function ChartStage({
   scene: CardScene;
   summary: boolean;
   hasRecords?: boolean;
-  actions?: Pick<ResultActions, "display" | "copyTable">;
+  actions: ResultActions;
   canRemoveFilters?: boolean;
   picker?: React.ReactNode;
   /** Where a tile's frame shows the switches; `undefined` leaves them on the stage itself. */
@@ -170,9 +184,10 @@ export function ChartStage({
   onDrillGroup?: (drill: OrgDrill, value: DrillValue | null) => void;
 }) {
   const embedded = scene.kind === "reading" && !scene.fullscreen;
-  const fill = embedded || scene.fullscreen;
   const { presentation, state, dispatch } = stage;
   const { mode, shown, compiled, matrix, capabilities } = presentation;
+  const { height, size } = stageLayout(scene, shown);
+  const fill = !!height;
 
   const busy = !!host.busy;
   const onDrill =
@@ -182,8 +197,7 @@ export function ChartStage({
     : undefined;
   const drawing = mode === "chart";
   const readable = capabilities.has_readable_figure;
-  const floor = embedded ? "min-h-0" : FULLSCREEN_FLOOR[shown];
-  const frame = `transition-opacity ${busy ? "pa-refreshing" : ""} ${fill ? `flex flex-1 flex-col ${floor}` : ""}`;
+  const frame = `transition-opacity ${busy ? "pa-refreshing" : ""} ${fill ? `flex flex-col ${size}` : ""}`;
 
   if (shown === "empty")
     return (
@@ -214,8 +228,8 @@ export function ChartStage({
       className="max-w-[236px]"
     />
   );
-  const lent = embedded && actions && (actions.display || actions.copyTable) && (
-    <StageSwitches actions={actions} compact />
+  const lent = embedded && (actions.display || actions.copyTable) && (
+    <StageSwitches actions={actions} placement="reading" />
   );
   // Keep series selection reachable even when the selected series cannot be drawn.
   const strayPicker = shown !== "chart" && seriesPicker;
@@ -265,6 +279,11 @@ export function ChartStage({
         >
           {picker}
           {search}
+          {search && table.rows.length === 0 && (
+            <span role="status" className="text-secondary text-xs">
+              没有匹配行
+            </span>
+          )}
           {strayPicker}
         </div>
       )}
@@ -298,7 +317,8 @@ export function ChartStage({
           payload={payload}
           summary={summary}
           compact={embedded}
-          fill={fill}
+          fullscreen={scene.fullscreen}
+          height={height}
           onDrill={onDrill}
           hasRecords={hasRecords}
           external={!host.drilldown && !!host.openRecordsLink}
@@ -307,11 +327,11 @@ export function ChartStage({
         <div
           data-stage="chart"
           data-chart-form={compiled.chart.form}
-          className={fill ? "flex min-h-0 flex-1 flex-col" : undefined}
+          className={chartColumn(height)}
         >
           <ViewChartCanvas
             chart={compiled.chart}
-            fill={fill}
+            height={height}
             seriesPicker={seriesPicker}
             measureEntry={(key, entry) => (
               <MeasureName
@@ -365,6 +385,7 @@ export function ChartStage({
           payload={payload}
           fill={fill}
           tile={embedded}
+          canExport={!!actions.exportCsv}
           preview={embedded && scene.frame === "compact"}
           view={table}
           host={host}

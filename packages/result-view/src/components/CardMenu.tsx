@@ -5,7 +5,6 @@ import {
   FloatingPortal,
   offset,
   shift,
-  size,
   useClick,
   useDismiss,
   useFloating,
@@ -17,12 +16,47 @@ import {
 import { Check, ChevronRight } from "lucide-react";
 import { type ReactNode, useRef, useState } from "react";
 import { usePanelNavigation } from "./use_panel_navigation.ts";
-import { PanelBack } from "./control_kit.tsx";
+import { PanelBack } from "./CardPopup.tsx";
 import { CardTrigger, type MenuEntry } from "./CardToolbar.tsx";
 import { usePopupMotion } from "../theme/popup_motion.ts";
+import { fitPopup, popupFrame } from "./popup_frame.ts";
 import { useEscapeLayer } from "../theme/dismiss.ts";
 
 export type { MenuEntry } from "./CardToolbar.tsx";
+
+export function menuGroups(...groups: MenuEntry[][]): MenuEntry[] {
+  const entries: MenuEntry[] = [];
+  for (const [first, ...rest] of groups) {
+    if (first) entries.push(entries.length ? { ...first, divider: true } : first, ...rest);
+  }
+  return entries;
+}
+
+/** Only the active step renders its way back, whether the host is a menu or a sheet. */
+export function MenuPanel({
+  entry,
+  parent,
+  back,
+  close,
+}: {
+  entry: Extract<MenuEntry, { panel: unknown }>;
+  parent: string;
+  back: () => void;
+  close: () => void;
+}) {
+  const navigation = (
+    <PanelBack label={parent} title={entry.popupLabel ?? entry.label} onBack={back} />
+  );
+  return typeof entry.panel === "function" ? (
+    entry.panel(close, navigation)
+  ) : (
+    <>
+      {navigation}
+      {entry.panel}
+    </>
+  );
+}
+
 /** A button that opens a list of actions, or of alternatives of which one is in effect. */
 export function CardMenu({
   label,
@@ -58,23 +92,13 @@ export function CardMenu({
   const items = useRef<(HTMLButtonElement | null)[]>([]);
   // On back, let list navigation restore the originating row instead of the checked mode.
   const initial = entries.findIndex((entry) => (returnTo ? entry.key === returnTo : entry.checked));
-  const { refs, context, floatingStyles, elements } = useFloating<HTMLButtonElement>({
+  const { refs, context, floatingStyles } = useFloating<HTMLButtonElement>({
     open,
     onOpenChange: setOpen,
     strategy: "fixed",
     placement: `bottom-${align}`,
     whileElementsMounted: autoUpdate,
-    middleware: [
-      offset(4),
-      flip({ padding: 8 }),
-      shift({ padding: 8 }),
-      size({
-        padding: 8,
-        apply({ availableHeight, elements }) {
-          elements.floating.style.maxHeight = `${Math.max(0, availableHeight)}px`;
-        },
-      }),
-    ],
+    middleware: [offset(4), flip({ padding: 8 }), shift({ padding: 8 }), fitPopup],
   });
   const reference = useMergeRefs([refs.setReference, triggerRef]);
   const { getReferenceProps, getFloatingProps, getItemProps } = useInteractions([
@@ -93,9 +117,7 @@ export function CardMenu({
   const motion = usePopupMotion(context);
   if (!motion.visible && panel) enter(null);
   const detail = panel && "panel" in panel ? panel : null;
-  const back = detail && (
-    <PanelBack label={label} title={detail.popupLabel ?? label} onBack={goBack} />
-  );
+  const { root, inFrame } = popupFrame(context, !!detail);
   useEscapeLayer("popup", open, refs.floating, (event) =>
     context.onOpenChange(false, event, "escape-key"),
   );
@@ -114,29 +136,33 @@ export function CardMenu({
         {trigger}
       </CardTrigger>
       {motion.visible && (
-        <FloatingPortal
-          root={elements.domReference?.closest<HTMLElement>('[role="dialog"]') ?? undefined}
-        >
-          <FloatingFocusManager disabled={!open} context={context} modal={false} restoreFocus>
+        <FloatingPortal root={root}>
+          <FloatingFocusManager disabled={!open} context={context} modal={inFrame} restoreFocus>
             <div
               ref={refs.setFloating}
               tabIndex={-1}
               data-card-layer="popup"
               inert={!open}
               aria-hidden={!open || undefined}
-              style={{ ...floatingStyles, ...motion.style }}
-              className={`pa-popup-surface z-[60] overflow-y-auto outline-none ${detail ? `${detail.wide ? "w-[30rem]" : "w-64"} max-w-[calc(100vw-2rem)] p-2.5` : "flex min-w-44 max-w-72 flex-col p-1"}`}
+              style={
+                inFrame
+                  ? undefined
+                  : { ...floatingStyles, ...motion.style, maxHeight: "var(--pa-popup-height)" }
+              }
+              className={
+                inFrame
+                  ? "pa-editor-scroll pa-frame-editor"
+                  : `pa-popup-surface z-[60] overflow-y-auto outline-none ${detail ? `${detail.wide ? "w-[30rem]" : "w-64"} pa-editor-scroll max-w-[calc(100vw-2rem)] p-2.5` : "flex min-w-44 max-w-72 flex-col p-1"}`
+              }
               {...getFloatingProps({ "aria-label": detail?.popupLabel ?? detail?.label ?? label })}
             >
               {detail ? (
-                typeof detail.panel === "function" ? (
-                  detail.panel(() => setOpen(false), back)
-                ) : (
-                  <>
-                    {back}
-                    {detail.panel}
-                  </>
-                )
+                <MenuPanel
+                  entry={detail}
+                  parent={label}
+                  back={goBack}
+                  close={() => setOpen(false)}
+                />
               ) : (
                 entries.map((entry, index) => (
                   <button

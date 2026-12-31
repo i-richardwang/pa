@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import {
   agentHandoff,
-  agentHandoffPrompt,
   comparisonGaps,
   formatMeasureValue,
   observationExclusions,
@@ -278,10 +277,6 @@ demoTest("排名范围与跨列说明随结果交给模型，保存的文字在�
     .run as Record<string, unknown>;
   const model = formatQueryForAgent(card);
   const handoff = agentHandoff(card);
-  const prompt = agentHandoffPrompt(handoff);
-  assert.match(prompt, /leaver_count/);
-  assert.match(prompt, /取前 1 项/);
-  assert.ok(prompt.includes(description));
   for (const result of [inspected, model, handoff]) {
     assert.deepEqual(result.group_by, ["organization_name"]);
     assert.deepEqual(result.sort, [{ column: "leaver_count", direction: "desc" }]);
@@ -480,7 +475,7 @@ demoTest(
       assert.match(result.comparison!.current_label, /财务/);
       assert.match(result.comparison!.reference_label, /运营/);
       assert.match(formatQueryForAgent(result).columns[1]!.title, /组织范围：财务/);
-      assert.match(agentHandoffPrompt(agentHandoff(result)), /财务/);
+      assert.deepEqual(agentHandoff(result).department_labels, { finance: "财务" });
     }
     const split = await service.attributions.explain(admin, {
       run_id: card.run_id,

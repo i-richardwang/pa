@@ -4,7 +4,6 @@ import type {
   CardHierarchy,
   CardMetricOption,
   ClockSpec,
-  CrystalAgentHandoff,
   CrystalBoxPayload,
   CrystalDimensionOption,
   DimensionValues,
@@ -148,6 +147,7 @@ export interface ViewEditPatch {
 
 export type CrystalDrillCell = RecordPosition;
 
+export type AttributionFocus = { run_id: string; measure: string; dimension?: string };
 export type AttributionRequest = { measure?: string; dimensions?: string[] };
 
 /** What the surface a card is shown on lends it. A capability the surface lacks is left out. */
@@ -194,7 +194,8 @@ export interface CardHost {
   compareBaseline?: (signal: AbortSignal) => Promise<BaselineComparison>;
   /** Breaks down one measure of the card, or the change it shows, by the available dimensions. */
   explain?: (input: AttributionRequest, signal: AbortSignal) => Promise<AttributionPayload>;
-  handoff?: (context: CrystalAgentHandoff) => void;
+  /** Reports the breakdown currently visible, or null on returning to its main result. */
+  onAttributionChange?: (value: AttributionFocus | null) => void;
   /**
    * Full screen owned by the surface, which then sizes the card; without `toggle` there is none.
    * Left out, the card expands itself over the page it is on.

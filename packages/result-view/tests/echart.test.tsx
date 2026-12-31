@@ -286,17 +286,23 @@ test("高度随容器：无界容器取流式高度并按界面给定的上限�
     expect(flow).toMatch(
       new RegExp(`data-slot="chart-canvas"[^>]*height:\\s*${FLOW_CHART_HEIGHT}px`),
     );
-    const filled = renderHtml(<ViewChartCanvas chart={chart} fill />);
+    const filled = renderHtml(<ViewChartCanvas chart={chart} height="fill" />);
     const canvas = filled.match(/<div[^>]*data-slot="chart-canvas"[^>]*>/)?.[0] ?? "";
     expect(canvas).toContain("min-h-28");
     expect(canvas).toContain("flex-1");
     expect(canvas).toContain(`flex-basis: ${TILE_CHART_HEIGHT}px`);
     expect(canvas).not.toMatch(/[^-]height:/);
+    const bounded = renderHtml(<ViewChartCanvas chart={chart} height="bounded" />);
+    expect(bounded).toMatch(/data-slot="chart-canvas"[^>]*flex-basis:\s*0(?:px)?(?:;|")/);
   }
   const rank = renderHtml(<ViewChartCanvas chart={RANK_BAR} />);
   expect(rank).toContain("max-h-(--pa-pane-limit)");
   expect(rank).not.toContain("max-height:");
-  const filledRank = renderHtml(<ViewChartCanvas chart={RANK_BAR} fill />);
+  const boundedRank = renderHtml(<ViewChartCanvas chart={RANK_BAR} height="bounded" />);
+  expect(boundedRank).toContain("shrink-0");
+  expect(boundedRank).not.toContain("overflow-auto");
+  expect(boundedRank).not.toContain("max-h-");
+  const filledRank = renderHtml(<ViewChartCanvas chart={RANK_BAR} height="fill" />);
   expect(filledRank).toContain("min-h-0 flex-1 overflow-auto");
   expect(filledRank).not.toContain("max-h-");
 });
@@ -614,7 +620,10 @@ test("固定的读数随图表缩放，仍停在它所读的位置旁；尺寸�
   });
 });
 
-test("首次绘制只提交一次整图；聚焦与失焦各补一次补丁，不重建", async () => {
+test("隐藏区域不提交空尺寸图，首次可见时只绘制一次，聚焦与失焦各补一次补丁", async () => {
+  const measured = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(
+    new DOMRect(),
+  );
   const drawn: { full: boolean }[] = [];
   const probe = echarts.init(null, null, { renderer: "svg", ssr: true, width: 10, height: 10 });
   const surface = Object.getPrototypeOf(probe) as { setOption: (...args: unknown[]) => void };
@@ -625,6 +634,10 @@ test("首次绘制只提交一次整图；聚焦与失焦各补一次补丁，�
     return original.apply(this, args);
   };
   try {
+    const hidden = render(<ViewChartCanvas chart={TREND_LINE} />);
+    expect(drawn).toEqual([]);
+    hidden.unmount();
+    measured.mockReturnValue(new DOMRect(0, 0, 640, 320));
     const { getByRole } = render(<ViewChartCanvas chart={MULTI_BAR} />);
     await act(async () => {
       await new Promise<void>((done) => setTimeout(done, 20));
@@ -636,6 +649,7 @@ test("首次绘制只提交一次整图；聚焦与失焦各补一次补丁，�
     expect(drawn).toEqual([{ full: true }, { full: false }, { full: false }]);
   } finally {
     surface.setOption = original;
+    measured.mockRestore();
     cleanup();
   }
 });

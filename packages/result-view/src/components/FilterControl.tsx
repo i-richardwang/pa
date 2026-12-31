@@ -9,7 +9,7 @@ import {
   scalarLabel,
   type ViewFilter,
 } from "@pa/kernel/protocol";
-import { ArrowLeft, Check, ChevronRight } from "lucide-react";
+import { Check, ChevronDown, ChevronRight } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import type { CardHost } from "../card_host.ts";
 import {
@@ -35,10 +35,10 @@ import {
   field,
   ListNote,
   menuItem,
+  PanelBack,
   PopupFooter,
   primaryButton,
   quietButton,
-  pickerOptions,
   SearchField,
   Segmented,
 } from "./control_kit.tsx";
@@ -165,7 +165,8 @@ export function FilterEditor({
     );
     return (
       <div className="flex flex-col gap-1">
-        {navigation ?? (
+        {navigation}
+        {(!navigation || initial || onCompareAll) && (
           <p className="px-2 pb-1 font-book text-2xs text-secondary">
             {onCompareAll && payload.view_spec.filters?.length
               ? "选择对照要替换的列，保留其他列的筛选"
@@ -173,10 +174,7 @@ export function FilterEditor({
           </p>
         )}
         {options.length > 8 && <SearchField label="搜索列" value={search} onChange={setSearch} />}
-        <div
-          data-searchable={options.length > 8 || undefined}
-          className={`${pickerOptions} max-h-64`}
-        >
+        <div data-searchable={options.length > 8 || undefined} className="space-y-0.5">
           {shown.map((option) => (
             <button
               key={option.key}
@@ -184,7 +182,7 @@ export function FilterEditor({
               type="button"
               className={menuItem}
               onClick={() => {
-                restore("back");
+                if (initial) restore("back");
                 setDimension(option);
                 setSearch("");
                 if (!onCompareAll) return;
@@ -232,28 +230,45 @@ export function FilterEditor({
   const needle = search.trim().toLowerCase();
   const visible = rows.filter((v) => scalarLabel(v).toLowerCase().includes(needle));
   const title = filterFieldTitle(dimension);
+  const changeField = () => {
+    restore(dimension.key);
+    setDimension(undefined);
+    setPicked([]);
+    setText("");
+    setUnlisted("");
+    setSearch("");
+    setMode("include");
+  };
   const valueLabel = isRangeMode(mode) ? `${title}边界` : `${title}取值`;
 
   return (
-    <div className="flex flex-col gap-2">
+    <form
+      className="flex flex-col gap-2"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (filter) onApply(filter);
+      }}
+    >
       <div className="flex items-center justify-between gap-2">
-        <button
-          type="button"
-          ref={rowRef("back")}
-          className={`${quietButton} inline-flex min-w-0 items-center gap-1 text-primary`}
-          onClick={() => {
-            restore(dimension.key);
-            setDimension(undefined);
-            setPicked([]);
-            setText("");
-            setUnlisted("");
-            setSearch("");
-            setMode("include");
-          }}
-        >
-          <ArrowLeft className="size-3 shrink-0" />
-          <span className="wrap-anywhere">{title}</span>
-        </button>
+        <div className="flex min-w-0 items-center gap-1">
+          {initial ? (
+            <>
+              {navigation}
+              <button
+                type="button"
+                ref={rowRef("back")}
+                aria-label={`更换筛选字段，当前为${title}`}
+                className={`${quietButton} inline-flex min-w-0 items-center gap-1 text-primary`}
+                onClick={changeField}
+              >
+                <span className="wrap-anywhere">{title}</span>
+                <ChevronDown className="size-3 shrink-0" />
+              </button>
+            </>
+          ) : (
+            <PanelBack label="筛选字段" title={title} onBack={changeField} />
+          )}
+        </div>
         {list && (picked.length > 0 || unlisted) && (
           <button
             type="button"
@@ -288,111 +303,97 @@ export function FilterEditor({
           onChange={setSearch}
         />
       )}
-      <form
-        className="flex flex-col gap-2"
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (filter) onApply(filter);
-        }}
-      >
-        {list ? (
-          <>
-            {list.error && (
-              <p role="alert" className="py-1 text-2xs text-negative">
-                {list.error}
-              </p>
-            )}
-            {list.values === null ? (
-              <LoadingMark label="正在读取筛选选项" className="py-6" />
-            ) : (
-              <div
-                data-searchable={rows.length > 8 || undefined}
-                className={`${pickerOptions} max-h-56`}
-              >
-                {visible.map((value) => (
-                  <CheckRow
-                    key={`${typeof value}:${value}`}
-                    checked={picked.includes(value)}
-                    onToggle={() =>
-                      setPicked((prev) =>
-                        prev.includes(value) ? prev.filter((v) => v !== value) : [...prev, value],
-                      )
-                    }
-                  >
-                    {scalarLabel(value)}
-                  </CheckRow>
-                ))}
-                {!visible.length && !list.error && (
-                  <ListNote>{needle ? "没有匹配的取值" : "暂无可选取值"}</ListNote>
-                )}
-              </div>
-            )}
-            {list.partial && (
-              <label className="grid gap-1 text-2xs text-secondary">
-                {list.error ? "直接输入取值" : `仅列出前 ${list.values?.length} 项，其余可直接输入`}
-                <input
-                  aria-label={`输入${valueLabel}`}
-                  placeholder={FILTER_VALUE_HINT[dimension.scalar]}
-                  value={unlisted}
-                  onChange={(e) => setUnlisted(e.target.value)}
-                  className={field}
-                />
-              </label>
-            )}
-          </>
-        ) : bounds ? (
-          <fieldset
+      {list ? (
+        <>
+          {list.error && (
+            <p role="alert" className="py-1 text-2xs text-negative">
+              {list.error}
+            </p>
+          )}
+          {list.values === null ? (
+            <LoadingMark label="正在读取筛选选项" className="py-6" />
+          ) : (
+            <div data-searchable={rows.length > 8 || undefined} className="space-y-0.5">
+              {visible.map((value) => (
+                <CheckRow
+                  key={`${typeof value}:${value}`}
+                  checked={picked.includes(value)}
+                  onToggle={() =>
+                    setPicked((prev) =>
+                      prev.includes(value) ? prev.filter((v) => v !== value) : [...prev, value],
+                    )
+                  }
+                >
+                  {scalarLabel(value)}
+                </CheckRow>
+              ))}
+              {!visible.length && !list.error && (
+                <ListNote>{needle ? "没有匹配的取值" : "暂无可选取值"}</ListNote>
+              )}
+            </div>
+          )}
+          {list.partial && (
+            <label className="grid gap-1 text-2xs text-secondary">
+              {list.error ? "直接输入取值" : `仅列出前 ${list.values?.length} 项，其余可直接输入`}
+              <input
+                aria-label={`输入${valueLabel}`}
+                placeholder={FILTER_VALUE_HINT[dimension.scalar]}
+                value={unlisted}
+                onChange={(e) => setUnlisted(e.target.value)}
+                className={field}
+              />
+            </label>
+          )}
+        </>
+      ) : bounds ? (
+        <fieldset aria-label={valueLabel} className="space-y-0.5 m-0 border-0 p-0">
+          {bounds.map((value) => (
+            <button
+              key={value}
+              type="button"
+              aria-pressed={value === bound}
+              className={menuItem}
+              onClick={() => setPicked([value])}
+            >
+              <span className="truncate">{value}</span>
+              {value === bound && <Check className="size-3.5 shrink-0 text-blue-base" />}
+            </button>
+          ))}
+        </fieldset>
+      ) : (
+        mode !== "is_null" &&
+        mode !== "is_not_null" && (
+          <input
             aria-label={valueLabel}
-            className={`${pickerOptions} m-0 max-h-56 border-0 p-0`}
-          >
-            {bounds.map((value) => (
-              <button
-                key={value}
-                type="button"
-                aria-pressed={value === bound}
-                className={menuItem}
-                onClick={() => setPicked([value])}
-              >
-                <span className="truncate">{value}</span>
-                {value === bound && <Check className="size-3.5 shrink-0 text-blue-base" />}
-              </button>
-            ))}
-          </fieldset>
-        ) : (
-          mode !== "is_null" &&
-          mode !== "is_not_null" && (
-            <input
-              aria-label={valueLabel}
-              aria-invalid={text.trim() !== "" && values.length === 0}
-              placeholder={
-                isRangeMode(mode)
-                  ? FILTER_BOUND_HINT[dimension.scalar]
-                  : FILTER_VALUE_HINT[dimension.scalar]
-              }
-              value={text}
-              onChange={(e) => setText(e.target.value)}
-              className={field}
-            />
-          )
-        )}
-        <PopupFooter
-          note={
-            list && values.length > 0
-              ? `${mode === "exclude" ? "排除" : "只看"} ${values.length} 项`
-              : dimension.scalar === "number"
-                ? "汇总前按明细筛选"
-                : undefined
-          }
-        >
-          <button type="button" className={quietButton} onClick={onCancel}>
-            取消
-          </button>
-          <button type="submit" className={primaryButton} disabled={!filter}>
-            {applyLabel}
-          </button>
-        </PopupFooter>
-      </form>
-    </div>
+            aria-invalid={text.trim() !== "" && values.length === 0}
+            placeholder={
+              isRangeMode(mode)
+                ? FILTER_BOUND_HINT[dimension.scalar]
+                : FILTER_VALUE_HINT[dimension.scalar]
+            }
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            className={field}
+          />
+        )
+      )}
+      <PopupFooter
+        note={
+          list && values.length > 0
+            ? `${mode === "exclude" ? "排除" : "只看"} ${values.length} 项`
+            : dimension.scalar === "number"
+              ? "汇总前按明细筛选"
+              : undefined
+        }
+      >
+        <button type="button" className={quietButton} onClick={onCancel}>
+          取消
+        </button>
+        <button type="submit" className={primaryButton} disabled={!filter}>
+          {applyLabel}
+        </button>
+      </PopupFooter>
+    </form>
   );
 }
 
@@ -427,17 +428,20 @@ function FilterChip({
         onOpenChange={setOpen}
         disabled={host.busy}
       >
-        <FilterEditor
-          payload={payload}
-          host={host}
-          initial={filter}
-          applyLabel="应用筛选"
-          onCancel={() => setOpen(false)}
-          onApply={(next) => {
-            setOpen(false);
-            edit({ filters: filters.map((f, i) => (i === index ? next : f)) });
-          }}
-        />
+        {(navigation) => (
+          <FilterEditor
+            navigation={navigation}
+            payload={payload}
+            host={host}
+            initial={filter}
+            applyLabel="应用筛选"
+            onCancel={() => setOpen(false)}
+            onApply={(next) => {
+              setOpen(false);
+              edit({ filters: filters.map((f, i) => (i === index ? next : f)) });
+            }}
+          />
+        )}
       </ControlPopup>
       <ClearCondition
         disabled={host.busy}

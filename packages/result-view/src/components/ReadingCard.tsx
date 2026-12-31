@@ -24,7 +24,7 @@ import {
 import { ChartStage, stagePicker, StageSwitches } from "./ChartStage.tsx";
 import { compareSummary, ComparisonNotice, DiffBanner } from "./ComparisonView.tsx";
 import { DefinitionHost, MeasureInfo, titledMeasure } from "./MeasureDefinition.tsx";
-import { CardMenu, type MenuEntry } from "./CardMenu.tsx";
+import { CardMenu, menuGroups, type MenuEntry } from "./CardMenu.tsx";
 import { iconTrigger } from "./control_kit.tsx";
 import { presentationEntries } from "./StageControls.tsx";
 import { CardFooter } from "./RunBasis.tsx";
@@ -123,7 +123,7 @@ export function ReadingCard<H extends ReadingCardHost>({
   );
   // Forward only reading capabilities, even when the caller supplies a structurally wider object.
   const host = { copyText, drilldown, exportCsv };
-  const { stage, table, actions } = useCardStage(payload, host, fullscreen);
+  const { stage, table, actions } = useCardStage(payload, host, fullscreen, !!supplement);
   const { shown, stageKind } = stage.presentation;
   const saves = saveEntries?.(stage.presentation.saveSource) ?? [];
   const folded = condensedTools && !fullscreen && tools !== undefined;
@@ -138,18 +138,9 @@ export function ReadingCard<H extends ReadingCardHost>({
         icon: <ExternalLink />,
         onSelect: onExplore,
       });
-    if (actions.copyTable)
-      entries.push({
-        key: "copy",
-        label: supplement ? "复制汇总表" : "复制表格",
-        icon: <Copy />,
-        onSelect: actions.copyTable,
-      });
+    if (actions.copyTable) entries.push({ key: "copy", icon: <Copy />, ...actions.copyTable });
     const modes = actions.display ? presentationEntries(actions.display) : [];
-    for (const group of [saves, modes]) {
-      const [first, ...rest] = group;
-      if (first) entries.push({ ...first, divider: true }, ...rest);
-    }
+    entries = menuGroups(entries, saves, modes);
   }
   const menu = entries.length > 0 && (
     <CardMenu
@@ -193,13 +184,10 @@ export function ReadingCard<H extends ReadingCardHost>({
               </CardTitle>
             </div>
             <div className="ml-auto flex flex-wrap items-center gap-1">
-              <StageSwitches actions={actions} compact />
+              <StageSwitches actions={actions} placement="reading" />
               {menu}
               {actions.exportCsv && (
-                <IconButton
-                  label={supplement ? "导出汇总 CSV" : "导出 CSV"}
-                  onClick={actions.exportCsv}
-                >
+                <IconButton label={actions.exportCsv.label} onClick={actions.exportCsv.onSelect}>
                   <Download />
                 </IconButton>
               )}

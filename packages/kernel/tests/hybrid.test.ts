@@ -1037,38 +1037,3 @@ test("clock helpers are browser-safe and the exploration guide stays server-side
   assert.match(axioms!, /stop_and_explain/);
   assert.doesNotMatch(guide, /Layer 3|fork|patches|insert_filter|insert_derive|analyze/);
 });
-
-test("handoff routes slicing, comparisons and trial calculations to query and named ones through define_metric", () => {
-  const prompt = protocol.agentHandoffPrompt({
-    run_id: "run_42",
-    title: "分析",
-    trust_badge: "certified",
-    metrics: [
-      { measure: "people", title: "人数", unit_id: "population", version: "1", params: {} },
-      {
-        measure: "kept",
-        title: "留存率",
-        unit_id: "retention",
-        version: "2",
-        params: { year: 2024 },
-      },
-      {
-        measure: "trial",
-        title: "试算人数",
-        unit_id: "local_deadbeef",
-        version: "1",
-        local: true,
-        params: {},
-      },
-    ],
-    group_by: ["org_name"],
-    clock: { kind: "latest" },
-  });
-  assert.match(prompt, /run_42/);
-  assert.match(prompt, /「人数」（population v1，列 people）/);
-  assert.match(prompt, /「留存率」（retention v2，列 kept，参数 {"year":2024}）/);
-  assert.match(prompt, /「试算人数」（local_deadbeef 临时版，列 trial）/);
-  assert.match(prompt, /group_by：\["org_name"\]/);
-  assert.match(prompt, /切片.*趋势.*对比.*query.*inline.*aggregate.*define_metric.*query/);
-  assert.doesNotMatch(prompt, /analyze|fork|compose/);
-});

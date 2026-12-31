@@ -12,11 +12,17 @@ import {
 import { DefinitionHost } from "./MeasureDefinition.tsx";
 import { useRunPanel } from "./use_run_panel.ts";
 import { QueryActionRef } from "./control_kit.tsx";
-import { CardToolbarKit, CardEditorSheet, ResultSheet } from "./CardToolbar.tsx";
+import {
+  type AnalysisSurface,
+  CardEditorSheet,
+  InlineSheet,
+  PageEditors,
+  restoreCardFocus,
+  useAnalysisLayout,
+} from "./CardToolbar.tsx";
 import { ActionButton } from "./ActionButton.tsx";
 import { BarChart3, Split } from "lucide-react";
-import { observeElementSize } from "../theme/element_size.ts";
-import { useState, useContext, useId, useLayoutEffect, useMemo, useRef } from "react";
+import { useState, useId, useLayoutEffect, useMemo, useRef } from "react";
 import type { CardHost } from "../card_host.ts";
 import {
   useCurrentPayload,
@@ -37,7 +43,7 @@ import {
 } from "../view_edit.ts";
 import { AttributionPanel, AttributionSection } from "./AttributionPanel.tsx";
 import { queryControls } from "./CardControls.tsx";
-import { ActionFeedback, CardHeader } from "./CardHeader.tsx";
+import { ActionError, CardHeader } from "./CardHeader.tsx";
 import { ChartStage, StageSwitches, stagePicker } from "./ChartStage.tsx";
 import { BaselinePanel, ComparisonNotice, DiffBanner } from "./ComparisonView.tsx";
 import { useRankingChoice } from "./controls/RankingChoice.tsx";
@@ -53,6 +59,7 @@ interface CrystalBoxCardProps {
   /** Opaque identity of the current visit so switching visits resets pending choices even on same `run_id`. */
   visitKey?: unknown;
   host?: CardHost;
+  surface?: AnalysisSurface;
 }
 
 const BARE_HOST: CardHost = {};
@@ -68,6 +75,7 @@ export function CrystalBoxCard({
   drillPath = EMPTY_DRILL_PATH,
   visitKey,
   host: provided = BARE_HOST,
+  surface = { kind: "inline" },
 }: CrystalBoxCardProps) {
   const payload = useCurrentPayload(source);
   const { fullscreen, toggleFullscreen, article } = useCardLayout(payload.title, provided, false);
@@ -79,7 +87,7 @@ export function CrystalBoxCard({
     host: provided,
     visitKey: visitIdentity,
   });
-  const { stage, table, actions } = useCardStage(payload, provided, true);
+  const { stage, table, actions } = useCardStage(payload, provided, true, !!supplement);
   const drillHistory = useMemo(() => pruneDrillHistory(drillPath, payload), [drillPath, payload]);
   // Non-drill edits preserve any still-valid drill entries on the new visit and prune invalidated ones.
   const host: CardHost = rankingHost.edit
@@ -106,8 +114,10 @@ export function CrystalBoxCard({
       }
     : undefined;
   const { shown, measureControl: control } = stage.presentation;
-  const kit = useContext(CardToolbarKit);
   const queryTrigger = useRef<HTMLButtonElement>(null);
+  const layout = useAnalysisLayout(surface, article.ref, queryTrigger);
+  const { page, tools } = layout;
+  const ResultSheet = page?.Sheet ?? InlineSheet;
   const attributionTrigger = useRef<HTMLButtonElement>(null);
   const displayRef = useRef<HTMLButtonElement>(null);
   const plotting = useRef(false);
@@ -117,12 +127,12 @@ export function CrystalBoxCard({
       // Let the dismissed plot picker finish returning focus before handing it to the display menu.
       const target =
         displayRef.current ??
-        (fullscreen ? article.ref.current : kit?.displaySlot)?.querySelector<HTMLElement>(
+        (fullscreen ? article.ref.current : page?.displaySlot)?.querySelector<HTMLElement>(
           '[role="radio"][aria-checked="true"]',
         );
       queueMicrotask(() => target?.focus({ preventScroll: true }));
     }
-  }, [shown, fullscreen, kit?.displaySlot, article.ref]);
+  }, [shown, fullscreen, page?.displaySlot, article.ref]);
   const { compareBaseline, explain } = host;
   const dimensions = host.dimensions ?? payload.controls?.dimensions ?? [];
   const shared = payload.controls?.dimensions;
@@ -160,7 +170,7 @@ export function CrystalBoxCard({
   const once = comparison?.kind === "latest" || comparison?.kind === "run";
   const explore: React.ComponentProps<typeof AttributionPanel>["explore"] = (key) => {
     const { edit } = host;
-    if (!edit || host.busy) return {};
+    if (!edit) return {};
     const field = dimensions.find((d) => d.key === key);
     const sharedField = shared ? shared.find((d) => d.key === key) : field;
     const canGroup = field?.groupable && sharedField?.groupable && regroupable(payload);
@@ -168,10 +178,7 @@ export function CrystalBoxCard({
     const membershipOnly = host.membershipOnly || payload.controls?.membership_only;
     return {
       group: canGroup
-        ? () => {
-            setPanel(undefined);
-            edit({ require_same_org_scope: true, group_by: [...new Set([...required, key])] });
-          }
+        ? () => edit({ require_same_org_scope: true, group_by: [...new Set([...required, key])] })
         : undefined,
       filter: (value) => {
         if (
@@ -228,15 +235,7 @@ export function CrystalBoxCard({
       <PlotEditor control={control} disabled={!!host.busy} dispatch={stage.dispatch} />
     ) : null,
   );
-  const workspace = !!kit;
-  const [compact, setCompact] = useState(false);
-  useLayoutEffect(() => {
-    if (workspace && article.ref.current) {
-      return observeElementSize(article.ref.current, ({ width }) => {
-        if (width) setCompact(width < 580);
-      });
-    }
-  }, [article.ref, workspace]);
+  const drawer = tools === "drawer";
   const plot =
     control.kind === "create_plot"
       ? {
@@ -257,18 +256,22 @@ export function CrystalBoxCard({
         }
       : undefined;
   const switches = (
-    <StageSwitches actions={actions} triggerRef={displayRef} plot={compact ? undefined : plot} />
+    <StageSwitches
+      actions={actions}
+      triggerRef={displayRef}
+      plot={drawer ? undefined : plot}
+      placement={surface.kind}
+    />
   );
   const query = queryControls({
-    workspace,
-    compact,
+    tools,
     payload,
     host,
     drillHistory,
     onDrillBack,
     hasTableSort:
       stage.presentation.mode === "chart" && shown === "table" && table.columns.length > 0,
-    children: workspace ? (
+    children: page ? (
       <>
         {switches}
         {picker}
@@ -277,16 +280,26 @@ export function CrystalBoxCard({
       picker
     ),
   });
-  const replaceStage = !workspace && showing;
+  const replaceStage = showing && !page;
+  const bounded = surface.kind === "inline" && surface.bounded;
+  const { onAttributionChange } = host;
+  useLayoutEffect(() => {
+    if (!showing) onAttributionChange?.(null);
+  }, [showing, onAttributionChange]);
+  const returning = useRef(false);
+  useLayoutEffect(() => {
+    if (showing || !returning.current) return;
+    returning.current = false;
+    restoreCardFocus(
+      () => (drawer ? queryTrigger : attributionTrigger).current ?? article.ref.current,
+    );
+  }, [showing, drawer, article.ref]);
   const analysis = showing && (
     <AttributionSection
       id={attributionPanelId}
-      embedded={!workspace}
-      onClose={() => {
-        setPanel(undefined);
-        const trigger = compact ? queryTrigger : attributionTrigger;
-        trigger.current?.focus({ preventScroll: true });
-      }}
+      embedded={replaceStage}
+      returning={returning}
+      onClose={() => setPanel(undefined)}
     >
       {target?.attribution ? (
         <AttributionPanel
@@ -296,7 +309,9 @@ export function CrystalBoxCard({
           }}
           baseRunId={payload.run_id}
           explain={explain}
+          onAttributionChange={host.onAttributionChange}
           explore={host.edit && explore}
+          editing={host.busy}
         />
       ) : (
         <fieldset aria-label="选择拆解指标" className="flex items-center flex-wrap gap-2">
@@ -322,21 +337,21 @@ export function CrystalBoxCard({
         {...article}
         aria-busy={!!host.busy}
         data-trust={payload.trust_badge}
+        tabIndex={-1}
         data-stage-kind={stageKind}
-        data-workspace={workspace || undefined}
-        data-compact-tools={compact || undefined}
+        data-workspace={page && true}
+        data-compact-tools={drawer || undefined}
         data-surface="analysis"
       >
+        <ActionError feedback={host.feedback} />
         <ResultSheet
           supplement={
-            !replaceStage && supplement ? (
+            supplement || analysis ? (
               <>
-                {supplement}
-                {workspace && analysis}
+                {!replaceStage && supplement}
+                {analysis}
               </>
-            ) : (
-              workspace && analysis
-            )
+            ) : null
           }
           footer={
             <CardFooter
@@ -353,86 +368,87 @@ export function CrystalBoxCard({
             />
           }
           heading={
-            <QueryActionRef value={queryTrigger}>
-              <CardHeader
-                queryTrigger={queryTrigger}
-                compactWorkspace={compact}
-                overflow={
-                  compact && plot
-                    ? [
-                        ...query.overflow,
-                        {
-                          key: "plot",
-                          label: "选列绘图",
-                          popupLabel: "选择指标绘图",
-                          icon: <BarChart3 />,
-                          ...plot,
-                        },
-                      ]
-                    : query.overflow
-                }
-                payload={payload}
-                host={host}
-                actions={actions}
-                settings={!replaceStage && query.settings}
-                display={
-                  workspace ? (
-                    <WorkspaceModes display={actions.display} />
-                  ) : (
-                    !replaceStage && switches
-                  )
-                }
-                fullscreen={fullscreen}
-                onToggleFullscreen={toggleFullscreen}
-                hasRecords={!!supplement}
-                saveSource={stage.presentation.saveSource}
-                attribution={
-                  available
-                    ? {
-                        open: showing,
-                        panelId: attributionPanelId,
-                        toggle,
-                        trigger: attributionTrigger,
-                      }
-                    : undefined
-                }
-              >
-                {origin}
-              </CardHeader>
-              {decision}
-              <ActionFeedback feedback={{ ...host.feedback, notice: undefined }} />
-              <CardEditorSheet value={compact ? kit?.EditorSheet : undefined}>
-                {!replaceStage && query.summary}
-              </CardEditorSheet>
-            </QueryActionRef>
+            <PageEditors value={layout.setEditors}>
+              <QueryActionRef value={queryTrigger}>
+                <CardHeader
+                  queryTrigger={queryTrigger}
+                  layout={layout}
+                  original={replaceStage}
+                  overflow={
+                    drawer && plot
+                      ? [
+                          ...query.overflow,
+                          {
+                            key: "plot",
+                            label: "选列绘图",
+                            popupLabel: "选择指标绘图",
+                            icon: <BarChart3 />,
+                            ...plot,
+                          },
+                        ]
+                      : query.overflow
+                  }
+                  payload={payload}
+                  host={host}
+                  actions={actions}
+                  settings={!replaceStage && query.settings}
+                  display={
+                    page ? (
+                      <WorkspaceModes display={actions.display} Segmented={page.Segmented} />
+                    ) : (
+                      !replaceStage && switches
+                    )
+                  }
+                  fullscreen={fullscreen}
+                  onToggleFullscreen={toggleFullscreen}
+                  hasRecords={!!supplement}
+                  saveSource={stage.presentation.saveSource}
+                  attribution={
+                    available && !replaceStage
+                      ? {
+                          open: showing,
+                          panelId: attributionPanelId,
+                          toggle,
+                          trigger: attributionTrigger,
+                        }
+                      : undefined
+                  }
+                >
+                  {origin}
+                </CardHeader>
+                {decision}
+                <CardEditorSheet value={drawer ? page?.EditorSheet : undefined}>
+                  {!replaceStage && query.summary}
+                </CardEditorSheet>
+              </QueryActionRef>
+            </PageEditors>
           }
         >
-          {replaceStage ? (
-            analysis
-          ) : (
-            <>
-              <MeasureWarnings
-                payload={payload}
-                canGroup={
-                  !!host.edit && regroupable(payload) && dimensions.some((d) => d.groupable)
-                }
-              />
-              <ChartStage
-                hasRecords={!!supplement}
-                payload={payload}
-                host={host}
-                scene={{ kind: "analysis", fullscreen }}
-                summary={false}
-                canRemoveFilters={!!host.edit && !!payload.view_spec.filters?.length}
-                stage={stage}
-                table={table}
-                drills={host.busy ? [] : allDrills(payload, host)}
-                onDrillGroup={onDrillGroup}
-              />
-              <StageNotes payload={payload} stage={stage} />
-              {payload.comparison && <ComparisonNotice comparison={payload.comparison} />}
-            </>
-          )}
+          <div
+            data-result-body=""
+            hidden={replaceStage}
+            className={replaceStage ? undefined : "contents"}
+          >
+            <MeasureWarnings
+              payload={payload}
+              canGroup={!!host.edit && regroupable(payload) && dimensions.some((d) => d.groupable)}
+            />
+            <ChartStage
+              actions={actions}
+              hasRecords={!!supplement}
+              payload={payload}
+              host={host}
+              scene={{ kind: "analysis", fullscreen, bounded }}
+              summary={false}
+              canRemoveFilters={!!host.edit && !!payload.view_spec.filters?.length}
+              stage={stage}
+              table={table}
+              drills={host.busy ? [] : allDrills(payload, host)}
+              onDrillGroup={onDrillGroup}
+            />
+            <StageNotes payload={payload} stage={stage} />
+            {payload.comparison && <ComparisonNotice comparison={payload.comparison} />}
+          </div>
           {baseline.open && compareBaseline && (
             <BaselinePanel
               id={baselinePanelId}

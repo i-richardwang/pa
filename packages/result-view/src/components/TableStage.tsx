@@ -79,6 +79,7 @@ export function TableStage({
   payload,
   fill,
   tile = false,
+  canExport,
   preview = false,
   view,
   host,
@@ -91,6 +92,7 @@ export function TableStage({
   fill: boolean;
   /** A tile leaves out columns that are only the code of another, so that the figures fit. */
   tile?: boolean;
+  canExport: boolean;
   preview?: boolean;
   view: TableView;
   onDrill?: (cell: CrystalDrillCell) => void;
@@ -355,7 +357,7 @@ export function TableStage({
                   <td colSpan={columns.length} className="py-2 text-secondary">
                     <span className="sticky left-0">
                       仅展示前 {MAX_RENDERED_ROWS} 行（共 {rows.length} 行），
-                      {view.search ? "" : "放大后"}可搜索筛选或导出完整 CSV
+                      {view.search ? "" : "放大后"}可搜索筛选{canExport && "或导出完整 CSV"}
                     </span>
                   </td>
                 </tr>

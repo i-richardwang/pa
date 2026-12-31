@@ -8,6 +8,7 @@ export { usePopupSession } from "./theme/popup_motion.ts";
 export { useDarkTheme } from "./theme/use_dark_theme.ts";
 export {
   type CardHost,
+  type AttributionFocus,
   type ReadingCardHost,
   type CardVisit,
   cardVisit,
@@ -34,7 +35,7 @@ export {
   searchOrgTree,
   visibleOrgRows,
 } from "./org_directory_model.ts";
-export { CardSpinner, LoadingMark, ProgressNote } from "./components/LoadingMark.tsx";
+export { LoadingMark, ProgressNote } from "./components/LoadingMark.tsx";
 export { compareSummary } from "./components/ComparisonView.tsx";
 export { clockSummary } from "@pa/kernel/protocol";
 export { paramPlaceholder, parseParamText } from "./compiler/crystal_live.ts";
@@ -47,12 +48,11 @@ export { SIGN_TONE } from "./components/sign_tone.ts";
 export { viewOption, type ViewVisual } from "./components/ViewSwitch.tsx";
 export { AttributionCard } from "./components/AttributionCard.tsx";
 export { AttributionPanel } from "./components/AttributionPanel.tsx";
-export {
-  CardToolbarKit,
-  type QueryDrawerProps,
-  type QuerySheetProps,
+export type {
+  AnalysisPage,
+  QueryDrawerProps,
+  QuerySheetProps,
 } from "./components/CardToolbar.tsx";
-export { CardSearchInput } from "./components/control_kit.tsx";
 export { RECORD_BLOCK_TEXT } from "./components/RunBasis.tsx";
 export { CrystalBoxCard } from "./components/CrystalBoxCard.tsx";
 export type { ResultFrame, ResultSurface } from "./scene.ts";
@@ -63,6 +63,9 @@ export { ReadingView } from "./components/ReadingView.tsx";
 export { MetricChanges, RecipeDiffView } from "./components/RecipeDiffView.tsx";
 export { ReadingCard, RecordConditions, type ReadingCardProps } from "./components/ReadingCard.tsx";
 
+export { CopyButton } from "./components/CopyButton.tsx";
+export { MenuPanel } from "./components/CardMenu.tsx";
+export { PanelBackSlot } from "./components/CardPopup.tsx";
 export { usePanelNavigation } from "./components/use_panel_navigation.ts";
 export { GroupPicker } from "./components/controls/GroupPanel.tsx";
 

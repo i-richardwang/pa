@@ -407,7 +407,7 @@ function AdmittedExhibit({
     return (
       <div className="p-3 @xs/exhibit:p-4">
         <AttributionLiveCard
-          embedded
+          surface="tile"
           payload={payload}
           stale={stale}
           onOpenBase={() => host.inspect(payload.base_run_id)}

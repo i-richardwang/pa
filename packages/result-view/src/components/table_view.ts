@@ -63,7 +63,7 @@ export interface TableView {
   chosen: boolean;
   toggle: (key: string) => void;
   /** Present where the table is long enough to be searched. */
-  search?: { value: string; onChange: (search: string) => void };
+  search?: { value: string; active: boolean; onChange: (search: string) => void };
   /** What the last copy came to, for as long as it is worth saying. */
   notice: string;
   copy: (write: NonNullable<CardHost["copyText"]>) => Promise<void>;
@@ -139,8 +139,8 @@ export function useTableView(payload: CrystalBoxPayload, analysisTable: boolean)
   const sort = picked ?? preset?.sort;
   const tie = payload.columns.find((c) => c.role === "dimension")?.key;
 
+  const needle = search.trim().toLowerCase();
   const rows = useMemo(() => {
-    const needle = search.trim().toLowerCase();
     const entries = table.rows
       .map((row, position) => ({ row, position }))
       .filter(
@@ -161,7 +161,7 @@ export function useTableView(payload: CrystalBoxPayload, analysisTable: boolean)
       const order = compareTableValues(left, right, active.direction, orderedValues);
       return order || (tie ? compareTableValues(cellValue(a.row[tie]), cellValue(b.row[tie])) : 0);
     });
-  }, [search, columns, table, picked, preset, tie]);
+  }, [needle, columns, table, picked, preset, tie]);
 
   return {
     projection: table,
@@ -182,6 +182,7 @@ export function useTableView(payload: CrystalBoxPayload, analysisTable: boolean)
     ...(searchable && {
       search: {
         value: search,
+        active: !!needle,
         onChange: (value: string) => setReader((now) => ({ ...now, search: value })),
       },
     }),

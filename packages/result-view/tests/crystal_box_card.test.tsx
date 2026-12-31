@@ -3,7 +3,6 @@ import { expect, test } from "bun:test";
 import { act, cleanup, fireEvent, render, renderHtml } from "./_dom.ts";
 import type {
   BaselineComparison,
-  CrystalAgentHandoff,
   CrystalBoxPayload,
   DimensionValues,
   QueryComparison,
@@ -1400,14 +1399,12 @@ test("官方指标算不出时给出原因并可重试，收起即中止在途�
   expect(renderHtml(<CrystalBoxCard payload={derivedPoint} />)).not.toContain("对比官方指标");
 });
 
-test("让 AI 调整回传紧凑结构句柄，页眉动作逐一触发宿主能力", async () => {
-  const handoffs: CrystalAgentHandoff[] = [];
+test("不代发消息，页眉动作触发对应能力", async () => {
   const calls: string[] = [];
   const { container } = render(
     <CrystalBoxCard
       payload={pointCard}
       host={{
-        handoff: (context) => handoffs.push(context),
         exportCsv: () => calls.push("export"),
         pinToBoard: () => calls.push("pin"),
         saveView: () => calls.push("save"),
@@ -1416,27 +1413,9 @@ test("让 AI 调整回传紧凑结构句柄，页眉动作逐一触发宿主能�
       }}
     />,
   );
-  for (const text of ["让 AI 调整", "添加到看板", "存为视图"]) await choose(container, text);
+  expect(container.querySelector('[aria-label="让 AI 调整"]')).toBeNull();
+  for (const text of ["添加到看板", "存为视图"]) await choose(container, text);
   for (const text of ["存为个人指标", "发布为官方指标", "导出 CSV"]) await choose(container, text);
-  expect(handoffs).toEqual([
-    {
-      run_id: "run-1",
-      title: "在职人数（按组织）",
-      trust_badge: "certified",
-      metrics: [
-        {
-          unit_id: "headcount_by_org",
-          title: "在职人数（按组织）",
-          version: "3",
-          measure: "headcount",
-          params: { level: "P5" },
-        },
-      ],
-      group_by: ["org_name"],
-      fixed_group_by: true,
-      clock: { kind: "point", at: "2026-11" },
-    },
-  ]);
   expect(calls).toEqual(["pin", "save", "saveMetric", "certify", "export"]);
   const bare = renderHtml(<CrystalBoxCard payload={pointCard} />);
   for (const text of ["导出 CSV", "添加到看板", "存为视图", "存为个人指标", "发布为官方指标"])
@@ -1456,7 +1435,6 @@ test("重算中保留原表格并禁用操作，操作失败以可关闭提示�
         orgDirectory,
         drilldown: (cell) => drills.push(cell),
         exportCsv: () => undefined,
-        handoff: () => undefined,
         feedback: { error: "当前账号无权查看该组织", dismiss: () => (dismissed += 1) },
       }}
     />,
@@ -1468,7 +1446,6 @@ test("重算中保留原表格并禁用操作，操作失败以可关闭提示�
   );
   for (const label of ["观察时点", "分组", "职级", "调整查询"])
     expect(pill(container, label).matches(':disabled, [aria-disabled="true"]')).toBe(true);
-  expect(labelled(container, "让 AI 调整").hasAttribute("disabled")).toBe(true);
   expect(button(await openMenu(container, "更多操作"), "导出 CSV").hasAttribute("disabled")).toBe(
     true,
   );
@@ -1482,10 +1459,10 @@ test("重算中保留原表格并禁用操作，操作失败以可关闭提示�
   expect(dismissed).toBe(1);
   cleanup();
   const noticed = render(
-    <CrystalBoxCard payload={pointCard} host={{ feedback: { notice: "已复制调整上下文" } }} />,
+    <CrystalBoxCard payload={pointCard} host={{ feedback: { notice: "已复制当前结果引用" } }} />,
   );
   expect(noticed.container.querySelector('footer [role="status"]')?.textContent).toBe(
-    "已复制调整上下文",
+    "已复制当前结果引用",
   );
 });
 
@@ -1868,6 +1845,28 @@ test("矩阵热力颜色编码正负值，零、缺失和受保护单元格各�
   expect(html).toContain(">0</span>");
 });
 
+test("限高嵌入的单指标从标题下方开始，只有全屏才居中", () => {
+  const payload: CrystalBoxPayload = {
+    ...pointCard,
+    columns: [pointCard.columns[1]!],
+    rows: [{ headcount: { value: 123 } }],
+    view_spec: { ...pointCard.view_spec, presentation: { default_view: "kpi" } },
+  };
+  const card = (active: boolean) => (
+    <CrystalBoxCard
+      payload={payload}
+      surface={{ kind: "inline", bounded: true }}
+      host={{ fullscreen: { active } }}
+    />
+  );
+  const { container, rerender } = render(card(false));
+  const grid = () => container.querySelector('[data-stage="kpi"]')!.className;
+  expect(grid()).toContain("content-start");
+  expect(grid()).not.toContain("text-center");
+  rerender(card(true));
+  expect(grid()).toContain("content-center text-center");
+});
+
 test("大表按可见文本筛选且隐藏值无法命中", async () => {
   const { container } = render(<CrystalBoxCard payload={asTable(wide)} />);
   const search = labelled(container, "筛选表内数据");
@@ -1895,7 +1894,7 @@ test("嵌入时暂停全屏搜索，表格与复制恢复全量，再次放大�
   rerender(card(true));
   await type(search()!, "分组 15");
   expect(container.querySelectorAll("tbody tr")).toHaveLength(1);
-  await presentation(container, "复制表格");
+  await presentation(container, "复制匹配行");
   expect(written[0]?.split("\n")).toHaveLength(2);
   rerender(card(false));
   expect(search()).toBeNull();
@@ -1905,6 +1904,37 @@ test("嵌入时暂停全屏搜索，表格与复制恢复全量，再次放大�
   rerender(card(true));
   expect(search()?.value).toBe("分组 15");
   expect(container.querySelectorAll("tbody tr")).toHaveLength(1);
+});
+
+test("带名单的阅读卡放大后，筛选匹配行的复制与全量导出都只作用于汇总", async () => {
+  const payload = asTable({ ...wide, overall_row: { headcount: { value: 12345 } } });
+  const written: string[] = [];
+  let exported = 0;
+  const { container } = render(
+    <ReadingCard
+      payload={payload}
+      host={{ copyText: async (text) => written.push(text) > 0, exportCsv: () => exported++ }}
+      frame="standard"
+      expanded
+      supplement={<span>名单明细</span>}
+    />,
+  );
+  expect(labelled(container, "导出汇总 CSV")).toBeTruthy();
+  await presentation(container, "复制汇总表");
+  expect(written[0]?.split("\n")).toHaveLength(18);
+  await type(labelled(container, "筛选表内数据"), "分组 15");
+  await presentation(container, "复制汇总表匹配行与整体");
+  expect(written[1]?.split("\n")).toEqual([
+    expect.stringContaining("在职人数"),
+    expect.stringContaining("分组 15"),
+    expect.stringContaining("整体\t12,345"),
+  ]);
+  await click(labelled(container, "导出完整汇总 CSV"));
+  expect(exported).toBe(1);
+  await type(labelled(container, "筛选表内数据"), "分组 99");
+  expect(container.textContent).toContain("没有匹配行");
+  expect((await displayOffers(container)).join("")).not.toContain("复制");
+  expect(labelled(container, "导出完整汇总 CSV")).toBeTruthy();
 });
 
 test("超过 500 行时只画前 500 行并说明总数，搜索仍覆盖全部行", async () => {
@@ -1922,6 +1952,8 @@ test("超过 500 行时只画前 500 行并说明总数，搜索仍覆盖全部�
   const notice = () => container.querySelector("tbody tr[data-row-cap]");
   expect(drawn()).toHaveLength(500);
   expect(container.querySelector("tbody")!.lastElementChild).toBe(notice());
+  expect(notice()!.textContent).toBe("仅展示前 500 行（共 700 行），可搜索筛选");
+  rerender(<CrystalBoxCard payload={long} host={{ exportCsv: () => {} }} />);
   expect(notice()!.textContent).toBe("仅展示前 500 行（共 700 行），可搜索筛选或导出完整 CSV");
   expect(container.querySelector("tfoot")?.textContent).toContain("12,345");
   expect(container.querySelector("tbody")!.textContent).not.toContain(group(600));
@@ -1931,7 +1963,8 @@ test("超过 500 行时只画前 500 行并说明总数，搜索仍覆盖全部�
   ]);
   expect(notice()).toBeNull();
   rerender(<ReadingCard payload={long} frame="standard" />);
-  expect(notice()?.textContent).toContain("放大后可搜索筛选或导出完整 CSV");
+  expect(notice()?.textContent).toContain("放大后可搜索筛选");
+  expect(notice()?.textContent).not.toContain("导出");
 });
 
 test("对比主表只画前 500 行并说明总数，整体差值始终在列", async () => {

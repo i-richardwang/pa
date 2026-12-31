@@ -72,10 +72,7 @@ export function SortPanel({ payload, host, edit, navigation, close, hasTableSort
         {limitable(payload) ? "先排名，再取前 N 项。" : "排名会重新查询。"}
         {hasTableSort && "表头排序只改变当前结果的顺序。"}
       </p>
-      <fieldset
-        aria-label="排名依据"
-        className="m-0 pa-fade-y max-h-48 space-y-0.5 overflow-y-auto border-0 p-0"
-      >
+      <fieldset aria-label="排名依据" className="m-0 space-y-0.5 border-0 p-0">
         {[{ key: "", title: "默认顺序" }, ...columns].map((c) => (
           <button
             key={c.key}

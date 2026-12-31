@@ -7,6 +7,7 @@ import {
   openMenu,
   popup,
   button,
+  exact,
   asTable,
   base,
   choose,
@@ -351,7 +352,7 @@ test("对照列和差值列可排序，搜索后只复制匹配行及完整表�
   expect(table.querySelector("tbody tr")?.textContent).toContain("Org A");
   enter(labelled(container, "筛选表内数据"), "+5");
   expect(table.querySelectorAll("tbody tr")).toHaveLength(1);
-  await choose(container, "复制表格");
+  await choose(container, "复制匹配行");
   expect(copied[0]).toContain("Org A");
   expect(copied[0]).not.toContain("Org B");
   expect(copied[0]!.split("\n")[0]!.split("\t")).toHaveLength(8);
@@ -366,7 +367,7 @@ test("单指标对照从表格绘图时单选替换，确认后只绘制所选�
   await click(button(picker, "离职率"));
   expect(button(picker, "在职人数").getAttribute("aria-checked")).toBe("false");
   expect(button(picker, "离职率").getAttribute("aria-checked")).toBe("true");
-  await click(button(picker, "绘图"));
+  await click(exact(picker, "绘图"));
   expect(container.querySelector('[data-stage="chart"]')).not.toBeNull();
   expect(labelled(container, "切换指标，当前为离职率")).toBeTruthy();
 });

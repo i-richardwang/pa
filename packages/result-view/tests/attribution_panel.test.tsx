@@ -494,7 +494,7 @@ describe("归因面板", () => {
 });
 
 async function openBreakdown(container: ParentNode) {
-  await click(button(container, "归因拆解"));
+  await click(labelled(container, "归因拆解"));
   const choices = container.querySelector('[aria-label="选择拆解指标"]');
   if (choices) await click(button(choices, "在职人数"));
 }
@@ -514,7 +514,7 @@ describe("卡片上的归因拆解", () => {
         }}
       />,
     );
-    await click(button(container, "归因拆解"));
+    await click(labelled(container, "归因拆解"));
     expect(asked).toEqual([]);
     await click(button(labelled(container, "选择拆解指标"), "离职率"));
     expect(asked).toEqual(["leave_rate"]);
@@ -565,10 +565,9 @@ describe("卡片上的归因拆解", () => {
     await click(container);
     expect(slice(panel()!, "Org A").cells).toContain("+200");
 
-    const toggle = button(container, "收起归因");
-    expect(toggle.getAttribute("aria-expanded")).toBe("true");
-    expect(toggle.getAttribute("aria-controls")).toBe(panel()!.id);
-    await click(toggle);
+    expect(container.querySelector('[aria-label="收起归因"]')).toBeNull();
+    await click(button(container, "返回主卡"));
+    expect(document.activeElement).toBe(labelled(container, "归因拆解"));
     expect(panel()).toBeNull();
     await openBreakdown(container);
     expect(asked).toHaveLength(2);
@@ -582,7 +581,7 @@ describe("卡片上的归因拆解", () => {
     answer.resolve(leaveRate);
     await click(container);
     expect(panel()!.querySelector('[data-breakdown="weighted_change"]')).not.toBeNull();
-    await click(button(container, "收起归因"));
+    await click(button(container, "返回主卡"));
     answer = deferred();
     await openBreakdown(container);
     expect(asked).toHaveLength(4);
@@ -655,12 +654,12 @@ describe("卡片上的归因拆解", () => {
     await pickMeasure(container, "离职率");
     await openBreakdown(container);
     expect(asked).toEqual([{ measure: "leave_rate", dimensions: ["org_name"] }]);
-    await click(button(container, "收起归因"));
+    await click(button(container, "返回主卡"));
     await presentation(container, "表格");
     expect(container.querySelector('[data-attribution="panel"]')).toBeNull();
     await openBreakdown(container);
     expect(asked.map((a) => a.measure)).toEqual(["leave_rate", "headcount"]);
-    await click(button(container, "收起归因"));
+    await click(button(container, "返回主卡"));
     await presentation(container, "图表");
     await openBreakdown(container);
     expect(asked.map((a) => a.measure)).toEqual(["leave_rate", "headcount", "leave_rate"]);
@@ -669,7 +668,7 @@ describe("卡片上的归因拆解", () => {
 
     const focused = asChart(compared, "leave_rate");
     const saved = render(<CrystalBoxCard payload={focused} host={{ ...host, explain }} />);
-    await click(button(saved.container, "归因拆解"));
+    await click(labelled(saved.container, "归因拆解"));
     expect(asked).toEqual([{ measure: "leave_rate", dimensions: ["org_name"] }]);
   });
 
@@ -704,7 +703,9 @@ describe("卡片上的归因拆解", () => {
 
   test("强匿名禁止空筛选，查看相同分组时也能回到主卡", async () => {
     const record = recorder({ ...explains, membershipOnly: true });
-    const { container } = render(<CrystalBoxCard payload={regroupable} host={record.host} />);
+    const { container, rerender } = render(
+      <CrystalBoxCard payload={regroupable} host={record.host} />,
+    );
     await openBreakdown(container);
     expect(container.querySelector('[aria-label="只看这个群体，空"]')).toBeNull();
     await click(labelled(container, "只看这个群体，Org A"));
@@ -714,6 +715,23 @@ describe("卡片上的归因拆解", () => {
     });
     await click(button(container, "按此维度查看主卡"));
     expect(record.patches[1]).toEqual({ require_same_org_scope: true, group_by: ["org_name"] });
+    const panel = container.querySelector('[data-attribution="panel"]');
+    expect(panel).not.toBeNull();
+    rerender(<CrystalBoxCard payload={regroupable} host={{ ...record.host, busy: true }} />);
+    expect(container.querySelector('[data-attribution="panel"]')).toBe(panel);
+    rerender(
+      <CrystalBoxCard
+        payload={regroupable}
+        host={{ ...record.host, feedback: { error: "重算失败" } }}
+      />,
+    );
+    expect(container.querySelector('[data-attribution="panel"]')).toBe(panel);
+    await act(async () =>
+      rerender(
+        <CrystalBoxCard {...record.apply({ ...regroupable, run_id: "next" })} host={record.host} />,
+      ),
+    );
+    expect(document.activeElement).toBe(labelled(container, "归因拆解"));
     expect(container.querySelector('[data-attribution="panel"]')).toBeNull();
   });
 
@@ -771,10 +789,11 @@ describe("卡片上的归因拆解", () => {
     expect(signals[1]!.aborted).toBe(false);
     expect(container.querySelector('[role="alert"]')).toBeNull();
 
-    rerender(card("run-2"));
+    await act(async () => rerender(card("run-2")));
+    expect(document.activeElement).toBe(labelled(container, "归因拆解"));
     expect(signals[1]!.aborted).toBe(true);
     expect(container.querySelector('[data-attribution="panel"]')).toBeNull();
-    expect(button(container, "归因拆解").getAttribute("aria-expanded")).toBe("false");
+    expect(labelled(container, "归因拆解").getAttribute("aria-expanded")).toBe("false");
   });
 
   test("切换指标沿用双方支持的当前维度", async () => {
@@ -820,7 +839,8 @@ describe("卡片上的归因拆解", () => {
     expect(signals).toHaveLength(3);
     expect(container.querySelector('[data-dimension="job_family"]')).toBeNull();
     expect(container.textContent).toContain("+200");
-    rerender(card(changed, 2));
+    await act(async () => rerender(card(changed, 2)));
+    expect(document.activeElement).toBe(labelled(container, "归因拆解"));
     expect(container.querySelector('[data-attribution="panel"]')).toBeNull();
   });
 

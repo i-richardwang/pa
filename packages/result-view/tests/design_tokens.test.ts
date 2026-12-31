@@ -96,14 +96,14 @@ test("dark color map covers exactly the pairs that differ", () => {
   }
 });
 
-test("the console and standalone chart use the same font order", async () => {
-  const css = await readFile(TOKENS_CSS, "utf8");
+test("the chart canvas uses the same font order as Cromma", async () => {
+  const css = await readFile(
+    new URL("../../../web/src/ui/primitives/magpie/styles/cromma/tokens.css", import.meta.url),
+    "utf8",
+  );
   const stack = css.match(/--font-sans:\s*([^;]+);/)?.[1];
   assert.equal(stack?.replaceAll(/\s+/g, " ").replaceAll('"', "'"), FONT_FAMILY);
-  assert.equal(
-    FONT_FAMILY.startsWith("'Google Sans Flex Variable', 'Inter Variable', Inter,"),
-    true,
-  );
+  assert.equal(FONT_FAMILY.startsWith("'Google Sans Flex Variable',"), true);
 });
 
 function linearRgb(hex: string) {

@@ -150,6 +150,7 @@ function ExploreAttribution({
           />
         ) : payload ? (
           <AttributionLiveCard
+            surface="page"
             key={search.dimension}
             payload={payload}
             stale={data?.stale}

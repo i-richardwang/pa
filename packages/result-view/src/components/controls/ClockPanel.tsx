@@ -106,9 +106,11 @@ export function ClockPanel({ payload, edit, close, navigation }: PanelProps) {
             {hint}
           </span>
         )}
-        <button type="submit" className={`${primaryButton} justify-self-end`}>
-          应用时点
-        </button>
+        <div className="pa-picker-footer flex justify-end">
+          <button type="submit" className={primaryButton}>
+            应用时点
+          </button>
+        </div>
       </form>
     </div>
   );

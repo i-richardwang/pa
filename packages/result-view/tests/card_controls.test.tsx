@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { expect, spyOn, test } from "bun:test";
-import { StrictMode } from "react";
+import { createRef, StrictMode } from "react";
 import { act, cleanup, fireEvent, render } from "./_dom.ts";
 import {
   type CardHierarchy,
@@ -14,6 +14,9 @@ import {
 } from "@pa/kernel/protocol";
 import { type CardHost, type CardVisit, cardVisit, type ViewEditPatch } from "../src/card_host.ts";
 import { CardMenu } from "../src/components/CardMenu.tsx";
+import { queryControls } from "../src/components/CardControls.tsx";
+import { CardToolbar } from "../src/components/CardToolbar.tsx";
+import { QueryActionRef } from "../src/components/control_kit.tsx";
 import { ReadingCard } from "../src/components/ReadingCard.tsx";
 import { CrystalBoxCard } from "../src/components/CrystalBoxCard.tsx";
 import { ORG_HISTORY_ATTRIBUTION_NOTE } from "../src/org_directory_model.ts";
@@ -47,7 +50,7 @@ const withView = (
 ): CrystalBoxPayload => ({ ...payload, view_spec: { ...payload.view_spec, ...view } });
 
 const submit = (scope: ParentNode) =>
-  act(() => {
+  act(async () => {
     fireEvent.submit(scope.querySelector("form")!);
   });
 
@@ -96,6 +99,35 @@ test("卡片转为忙碌时打开的浮层与就地编辑就此关闭，恢复�
   await settle(true);
   await settle(false);
   expect(container.querySelector('[data-card-layer="inline"]')).toBeNull();
+});
+
+test("桌面工具栏进入重算即结束编辑，无可筛选维度时仍有焦点落点", async () => {
+  const target = createRef<HTMLButtonElement>();
+  const { host } = recorder();
+  const toolbar = (busy: boolean, options = dimensions) => (
+    <QueryActionRef value={target}>
+      <CardToolbar compact={false}>
+        {
+          queryControls({
+            tools: "toolbar",
+            payload: base,
+            host: { ...host, busy, dimensions: options },
+          }).settings
+        }
+      </CardToolbar>
+    </QueryActionRef>
+  );
+  const { container, rerender } = render(toolbar(false));
+  expect(target.current?.getAttribute("aria-label")).toBe("添加筛选");
+  await click(labelled(container, "选择观察时点"));
+  expect(popupOpen("选择观察时点")).toBe(true);
+  rerender(toolbar(true));
+  expect(popupOpen("选择观察时点")).toBe(false);
+  rerender(toolbar(false));
+  expect(popupOpen("选择观察时点")).toBe(false);
+  rerender(toolbar(false, []));
+  act(() => target.current?.focus());
+  expect(document.activeElement).toBe(labelled(container, "选择观察时点"));
 });
 
 const pickColumn = async (scope: ParentNode, title: string) => click(button(scope, title));
@@ -226,6 +258,20 @@ test("同一排除条件在只读卡使用运行时标题，移除后可从筛�
   expect(patches.at(-1)).toEqual({ filters: [filter] });
 });
 
+test("直接编辑已有筛选时，更换字段和返回是不同的操作", async () => {
+  const filters: ViewFilter[] = [{ column: "job_family", op: "eq", value: "技术" }];
+  const { patches, host } = recorder({ dimensions });
+  const { container } = render(
+    <CrystalBoxCard payload={withView(pointCard, { filters })} host={host} />,
+  );
+  await click(button(container.querySelector("[data-filter-chip]")!, "技术"));
+  const editor = popup("编辑筛选 岗位序列");
+  await click(labelled(editor, "更换筛选字段，当前为岗位序列"));
+  expect(editor.textContent).toContain("选择要筛选的列");
+  expect(button(editor, "部门")).toBeTruthy();
+  expect(patches).toEqual([]);
+});
+
 test("切片对照只替换所选列的筛选，也可仅解除对照侧该列的限制", async () => {
   const held: ViewFilter = { column: "tenure_years", op: "gte", value: 3 };
   const prior: ViewFilter = { column: "job_family", op: "not_in", values: ["技术", "运营"] };
@@ -235,6 +281,8 @@ test("切片对照只替换所选列的筛选，也可仅解除对照侧该列�
   );
   const compare = async () => {
     const editor = await openPill(container, "对比", "选择对比方式");
+    await click(button(editor, "切片对照"));
+    await click(labelled(editor, "返回对比方式"));
     await click(button(editor, "切片对照"));
     expect(editor.textContent).toContain("保留其他列的筛选");
     await click(button(editor, "岗位序列"));
@@ -319,8 +367,14 @@ test("选列按名称或列名搜索；返回选列时搜索词清空；边界�
   const { patches, host } = recorder({ dimensions: many });
   const { container } = render(<CrystalBoxCard payload={pointCard} host={host} />);
   const editor = await openPill(container, "筛选", "添加筛选");
-  await type(labelled(editor, "搜索列"), "不存在");
+  const input = labelled(editor, "搜索列");
+  fireEvent.compositionStart(input);
+  await type(input, "不存在");
+  expect(editor.textContent).toContain("司龄");
+  fireEvent.compositionEnd(input);
   expect(editor.textContent).toContain("没有匹配的列");
+  fireEvent.keyDown(input, { key: "Escape" });
+  expect(editor.textContent).toContain("司龄");
   await type(labelled(editor, "搜索列"), "tenure_");
   expect(editor.textContent).toContain("司龄");
   expect(editor.textContent).not.toContain("部门");

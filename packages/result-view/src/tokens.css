@@ -104,11 +104,6 @@
   --color-chart-reference: var(--chart-reference);
   --color-chart-benchmark: var(--chart-benchmark);
 
-  /* 独立宿主未加载 Google Sans Flex 时使用 Inter Variable，须与 design_tokens.ts 的 FONT_FAMILY 一致 */
-  --font-sans:
-    "Google Sans Flex Variable", "Inter Variable", Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
-    "Microsoft YaHei", sans-serif;
-
   --text-3xs: 11px;
   --text-3xs--line-height: 14px;
   --text-2xs: 12px;
@@ -132,8 +127,6 @@
 
   --font-weight-normal: 400;
   --font-weight-book: 450;
-  --font-weight-medium: 450;
-  --font-weight-semibold: 450;
   --font-weight-bold: 700;
 
   --color-primary: var(--primary);
@@ -188,16 +181,8 @@
   --shadow-focus-glow: var(--shadow-focus-glow);
   --shadow-popover-glow: var(--shadow-popover-glow);
 
-  --radius-xs: 2px;
-  --radius-sm: 4px;
-  --radius-md: 6px;
-  --radius-lg: 8px;
-  --radius-xl: 12px;
-  --radius-2xl: 16px;
-  --radius-3xl: 24px;
   --radius-4xl: 28px;
 
-  --spacing-titlebar: 51px;
   --border-width-0\.5: 0.5px;
 }
 
@@ -215,7 +200,7 @@
     cursor: pointer;
     color: var(--gray-stronger);
     border-radius: var(--radius-md);
-    transition: color 140ms;
+    transition: color var(--duration-fast) var(--ease-standard);
 
     &:hover,
     &[aria-pressed="true"] {
@@ -248,8 +233,9 @@
 /* Independent translate and scale leave Floating UI's positioning transform intact. */
 @media (prefers-reduced-motion: no-preference) {
   [data-card-layer="popup"] {
-    transition: opacity 120ms ease-out, scale 150ms var(--ease-standard, ease-out),
-      translate 150ms var(--ease-standard, ease-out);
+    transition-property: opacity, scale, translate;
+    transition-duration: var(--duration-fast);
+    transition-timing-function: var(--ease-standard);
     @starting-style {
       opacity: 0;
       scale: .98;
@@ -259,8 +245,6 @@
       opacity: 0;
       scale: .98;
       translate: 0 var(--pa-popup-offset);
-      transition-duration: 100ms;
-      transition-timing-function: ease-in;
       pointer-events: none;
     }
   }
@@ -296,7 +280,9 @@
     min-width: 0;
     max-width: 100%;
     color: var(--secondary);
-    transition: background-color 140ms, color 140ms;
+    transition-property: background-color, color;
+    transition-duration: var(--duration-fast);
+    transition-timing-function: var(--ease-standard);
   }
   > * + *::before {
     content: "";
@@ -318,21 +304,10 @@
   .pa-query-value { text-wrap: balance; }
 }
 
-/* Keep the tool strip intrinsic to its commands, with the rest of the sheet for reading. */
-.pa-result-tools {
-  display: flex;
+.pa-card-toolbar {
   flex: none;
-  align-items: center;
   margin-left: auto;
-  padding: 3px;
-  gap: 2px;
-  border: 1px solid var(--color-hairline, var(--trans-10));
-  background: var(--surface-primary);
-  box-shadow: 0 1px 3px var(--trans-5);
-  border-radius: 999px;
-  corner-shape: round;
   &:empty { display: none; }
-
 }
 
 .pa-query-context {
@@ -341,9 +316,9 @@
   &:empty { display: none; }
   > :is(button, span, form) {
     background-color: var(--trans-5);
-    border-radius: var(--cromma-small-key-corner, 8px);
-    corner-shape: var(--cromma-small-key-shape, round);
-    transition: background-color 140ms;
+    border-radius: var(--cromma-small-key-corner);
+    corner-shape: var(--cromma-small-key-shape);
+    transition: background-color var(--duration-fast) var(--ease-standard);
   }
   > :is(button:hover, span:has(button:hover), [aria-expanded="true"], :has([aria-expanded="true"])) {
     background-color: var(--trans-10);
@@ -389,7 +364,7 @@
   padding-inline: var(--pa-picker-padding, 8px);
 }
 .pa-picker-item, .pa-picker-field {
-  border-radius: var(--pa-picker-corner, var(--radius-md, 6px));
+  border-radius: var(--pa-picker-corner, var(--radius-md));
 }
 .pa-picker-item, .pa-picker-selection {
   font-size: var(--pa-picker-font, var(--text-xs));
@@ -412,53 +387,49 @@
   font-size: var(--pa-picker-caption, var(--text-xs));
 }
 
-/* The list absorbs the Apply row without shifting the search or mode switch. */
-.pa-picker-options[data-searchable], .pa-group-results[data-searchable] {
-  height: var(--pa-picker-results, auto);
-}
-[data-picker-density="comfortable"] {
-  .pa-picker-options[data-searchable] {
-    max-height: none;
-    min-height: min(6rem, 25dvh);
-    flex-shrink: 1;
+/* One scroll owner per editor. Search and selection changes keep its bounds stable. */
+.pa-editor-scroll {
+  overflow-y: auto;
+  scroll-padding-block: 0.5rem 3.5rem;
+
+  &:has([data-searchable]) {
+    height: var(--pa-editor-height, 26rem);
   }
+  &.pa-popup-surface { --pa-editor-face: var(--bg-popover); }
   .pa-picker-footer {
     position: sticky;
-    bottom: 0;
-    background: var(--color-page, var(--surface-primary));
+    bottom: calc(-1 * var(--pa-editor-inset, 0.625rem));
+    margin-bottom: calc(-1 * var(--pa-editor-inset, 0.625rem));
+    padding-bottom: var(--pa-editor-inset, 0.625rem);
+    background: var(--pa-editor-face, var(--surface-primary));
   }
+}
+[data-picker-density="comfortable"] {
   .pa-group-mode {
     padding-bottom: 6px;
     .pa-picker-item { flex: 1; width: auto; justify-content: flex-start; }
-    .pa-picker-action { background: var(--color-trough, var(--trans-5)); }
-    .pa-picker-action[aria-pressed="true"] { background: var(--color-accent, var(--trans-10)); }
+    .pa-picker-action { background: var(--color-trough); }
+    .pa-picker-action[aria-pressed="true"] { background: var(--color-accent); }
   }
-  .pa-group-results[data-searchable] {
-    display: flex;
-    flex-direction: column;
-    .pa-picker-options { flex: 1; min-height: 0; max-height: none; }
-    .pa-picker-footer { flex: none; }
-  }
-  .pa-group-options { margin-top: 0; max-height: min(48dvh, 24rem); }
+  .pa-group-options { margin-top: 0; }
   .pa-picker-icon svg { width: 16px; height: 16px; }
 }
 
-/* The console lends its key surfaces to the card. Embedded results use the local palette. */
 @utility pa-action-key {
   @apply min-h-6 cursor-pointer border px-2 font-medium text-xs;
-  border-radius: var(--cromma-small-key-corner, 10px);
-  corner-shape: var(--cromma-small-key-shape, round);
-  color: var(--color-brand-ink, var(--inverse));
-  border-color: var(--color-brand, var(--surface-inverse));
-  background: var(--cromma-brand-key-face, var(--surface-inverse)) border-box;
-  box-shadow: var(--cromma-brand-key-shadow, 0 1px 3px var(--trans-15));
+  border-radius: var(--cromma-small-key-corner);
+  corner-shape: var(--cromma-small-key-shape);
+  color: var(--color-brand-ink);
+  border-color: var(--color-brand);
+  background: var(--cromma-brand-key-face) border-box;
+  box-shadow: var(--cromma-brand-key-shadow);
   &:enabled:hover {
-    background: var(--cromma-brand-key-face-hover, var(--gray-stronger)) border-box;
-    box-shadow: var(--cromma-brand-key-shadow-hover, none);
+    background: var(--cromma-brand-key-face-hover) border-box;
+    box-shadow: var(--cromma-brand-key-shadow-hover);
   }
   &:enabled:active {
-    background: var(--cromma-brand-key-face-pressed, var(--surface-inverse)) border-box;
-    box-shadow: var(--cromma-brand-key-shadow-pressed, none);
+    background: var(--cromma-brand-key-face-pressed) border-box;
+    box-shadow: var(--cromma-brand-key-shadow-pressed);
   }
   &:disabled {
     cursor: default;
@@ -474,12 +445,12 @@
   @apply inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full border-0 bg-transparent p-0 text-secondary;
   corner-shape: round;
   @media (pointer: coarse) { width: 36px; height: 36px; }
-  transition: background-color var(--duration-fast, 120ms) var(--ease-standard, ease);
+  transition: background-color var(--duration-fast) var(--ease-standard);
   & svg { display: block; width: 17px; height: 17px; }
-  &:enabled:not([aria-disabled="true"]):is(:hover, [aria-expanded="true"]) { background: var(--color-accent, var(--trans-10)); }
+  &:enabled:not([aria-disabled="true"]):is(:hover, [aria-expanded="true"]) { background: var(--color-accent); }
   &:enabled:not([aria-disabled="true"]):active {
-    background: var(--color-accent-pressed, var(--trans-15));
-    box-shadow: var(--cromma-pressed-rim, inset 0 1px 2px var(--trans-10));
+    background: var(--color-accent-pressed);
+    box-shadow: var(--cromma-pressed-rim);
   }
   &:disabled, &[aria-disabled="true"] { cursor: default; color: var(--gray-strong); opacity: 0.55; }
 }
@@ -630,8 +601,8 @@
 
 /* Short requests leave the current result untouched. Only the visual cue waits. */
 .pa-progress {
-  animation: pa-reveal-progress var(--duration-fast, 140ms) var(--ease-standard, ease)
-    var(--duration-fast, 140ms) backwards;
+  animation: pa-reveal-progress var(--duration-fast) var(--ease-standard)
+    var(--duration-fast) backwards;
 }
 @keyframes pa-reveal-progress {
   from { opacity: 0; }
@@ -639,8 +610,8 @@
 
 .pa-refreshing {
   opacity: .6;
-  transition: opacity var(--duration-slow, 300ms) var(--ease-standard, ease)
-    var(--duration-fast, 140ms);
+  transition: opacity var(--duration-slow) var(--ease-standard)
+    var(--duration-fast);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -652,8 +623,10 @@
   }
 }
 
-/* Match the paper and 14px side notches of Cromma's TornPieces in every card host. */
-.pa-result-sheet {
+/* 嵌入卡片的外部底色由宿主决定，卡边保持连续。 */
+.pa-result-sheet,
+.pa-frame-editor {
+  --surface-primary: var(--paper-face);
   --paper-inset: 1rem;
   --paper-edge: light-dark(#f2f2f2, #303030);
   --paper-shadow: light-dark(#1a1a1a1f, #00000073);
@@ -671,24 +644,17 @@
 
   & [data-slot="chart-canvas"]:has(+ [data-slot="chart-readings"]) {
     margin-bottom: 16px;
-    &::before,
-    &::after {
-      content: "";
-      position: absolute;
-      bottom: -11px;
-      height: 5px;
-      width: 15px;
-      pointer-events: none;
-      background: var(--surface-primary);
-      box-shadow: inset 0 1px 2px var(--paper-shadow);
-    }
-    &::before {
-      left: calc(-1 * var(--paper-inset) - 1px);
-      border-radius: 0 3px 3px 0;
-    }
-    &::after {
-      right: calc(-1 * var(--paper-inset) - 1px);
-      border-radius: 3px 0 0 3px;
-    }
+  }
+}
+
+.pa-popup-surface [data-divider] {
+  margin-block-start: 6px;
+  position: relative;
+  &::before {
+    content: "";
+    position: absolute;
+    inset: -4px 8px auto;
+    height: 1px;
+    background: var(--trans-10);
   }
 }

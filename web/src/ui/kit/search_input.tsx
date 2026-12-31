@@ -1,5 +1,5 @@
 import type * as React from "react";
-import { cn } from "#/lib/cn";
+import { clsx } from "clsx";
 import { SearchInput as CrommaSearchInput } from "#/ui/primitives/magpie/components/ui/cromma/search";
 
 /** A picker can lock its query while saving, without moving focus out of the field. */
@@ -19,7 +19,11 @@ export function SearchInput({
   return (
     <CrommaSearchInput
       {...input}
-      className={cn("pa-search", props.className, readOnly && "[&_.cromma-clear-button]:invisible")}
+      className={clsx(
+        "pa-search",
+        props.className,
+        readOnly && "[&_.cromma-clear-button]:invisible",
+      )}
     />
   );
 }
