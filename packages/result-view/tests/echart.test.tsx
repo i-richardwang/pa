@@ -1,8 +1,13 @@
 // @vitest-environment happy-dom
+import {
+  ChartStyleProvider,
+  CHART_PALETTES,
+  resolveChartStyle,
+  STANDARD_STYLE,
+} from "../src/chart_config.ts";
 import { expect, spyOn, test } from "bun:test";
 import { act, cleanup, fireEvent, render, renderHtml } from "./_dom.ts";
 import * as echarts from "echarts/core";
-import { themedColor } from "../src/chart_config.ts";
 import {
   chartOption,
   focusPatch,
@@ -10,7 +15,6 @@ import {
   referenceFill,
   type RenderState,
 } from "../src/compiler/chart_render.ts";
-import { seriesColorAt } from "../src/compiler/crystal_chart.ts";
 import {
   applyPin,
   movedPointer,
@@ -26,26 +30,19 @@ import { FLOW_CHART_HEIGHT, TILE_CHART_HEIGHT } from "../src/scene.ts";
 import { cartesian, labelled, series } from "./_model.ts";
 
 const state = (over: Partial<RenderState> = {}): RenderState => ({
-  dark: false,
+  ink: resolveChartStyle(STANDARD_STYLE, false),
   viewport: { width: 0, height: 0 },
   ...over,
 });
 
 const MULTI_BAR = cartesian(
-  [
-    series("在职人数", [120, 45], { mark: "bar", color: seriesColorAt(0) }),
-    series("入职人数", [12, 6], { mark: "bar", color: seriesColorAt(1) }),
-  ],
+  [series("在职人数", [120, 45], { mark: "bar" }), series("入职人数", [12, 6], { mark: "bar" })],
   { temporal: false, categories: labelled("研发", "市场") },
 );
 
-const TREND_LINE = cartesian(
-  [
-    series("在职人数", [100, 140], { color: seriesColorAt(0) }),
-    series("入职人数", [9, 11], { color: seriesColorAt(1) }),
-  ],
-  { latest: { index: 1, label: "2026-02" } },
-);
+const TREND_LINE = cartesian([series("在职人数", [100, 140]), series("入职人数", [9, 11])], {
+  latest: { index: 1, label: "2026-02" },
+});
 
 const RANK_BAR: ChartModel = {
   form: "bar",
@@ -180,7 +177,8 @@ test("窄屏下双轴柱点图保持 ECharts 画布并横向滚动，绝不把�
 
 test("聚焦只改变颜色与层级，不改变绘图区尺寸", () => {
   const patches = (focused: number | null, dark = false) =>
-    focusPatch(MULTI_BAR, focused, state({ dark })).series as Record<string, unknown>[];
+    focusPatch(MULTI_BAR, focused, state({ ink: resolveChartStyle(STANDARD_STYLE, dark) }))
+      .series as Record<string, unknown>[];
   const levels = (focused: number | null) => patches(focused).map((item) => Number(item.z));
   const [base, second] = levels(null);
   const [background, focused] = levels(1);
@@ -190,10 +188,16 @@ test("聚焦只改变颜色与层级，不改变绘图区尺寸", () => {
 
   const colors = (over: { focused: number | null; dark?: boolean }) =>
     patches(over.focused, over.dark).map((s) => (s.itemStyle as { color: string }).color);
-  expect(colors({ focused: 0 })).toEqual([seriesColorAt(0), CHART_CHROME.blurred.light]);
-  expect(colors({ focused: null })).toEqual([seriesColorAt(0), seriesColorAt(1)]);
+  expect(colors({ focused: 0 })).toEqual([
+    CHART_PALETTES.classic[0]!.light,
+    CHART_CHROME.blurred.light,
+  ]);
+  expect(colors({ focused: null })).toEqual([
+    CHART_PALETTES.classic[0]!.light,
+    CHART_PALETTES.classic[1]!.light,
+  ]);
   expect(colors({ focused: 0, dark: true })).toEqual([
-    themedColor(seriesColorAt(0), true),
+    CHART_PALETTES.classic[0]!.dark,
     CHART_CHROME.blurred.dark,
   ]);
 });
@@ -309,10 +313,7 @@ test("高度随容器：无界容器取流式高度并按界面给定的上限�
 
 const COMPARED = (mark: "line" | "bar") =>
   cartesian(
-    [
-      series("在职人数", [100, 120], { mark, color: seriesColorAt(0) }),
-      series("2025-11", [90, 95], { mark, pair: 0, color: CHART_CHROME.reference.light }),
-    ],
+    [series("在职人数", [100, 120], { mark }), series("2025-11", [90, 95], { mark, pair: 0 })],
     { comparison: { current: "2026-11", reference: "2025-11" } },
   );
 
@@ -381,9 +382,7 @@ test("排行的整体基准以虚线落在每一行，差值排行的正负各�
 
 test("长图例按原序折叠、展开并保留全部系列颜色，焦点暂时突出单条系列", async () => {
   const crowded = cartesian(
-    Array.from({ length: 10 }, (_, i) =>
-      series(`部门${i + 1}`, [(i + 1) * 10, (i + 1) * 10], { color: seriesColorAt(i) }),
-    ),
+    Array.from({ length: 10 }, (_, i) => series(`部门${i + 1}`, [(i + 1) * 10, (i + 1) * 10])),
     { latest: { index: 1, label: "2026-02" } },
   );
 
@@ -399,7 +398,8 @@ test("长图例按原序折叠、展开并保留全部系列颜色，焦点暂�
         button.parentElement?.querySelector<HTMLElement>("span[aria-hidden]")?.style
           .backgroundColor,
     );
-  const palette = crowded.series.map(({ color }) => {
+  const palette = crowded.series.map((_, i) => {
+    const color = CHART_PALETTES.classic[i % 8]!.light;
     const marker = document.createElement("span");
     marker.style.backgroundColor = color;
     return marker.style.backgroundColor;
@@ -410,7 +410,7 @@ test("长图例按原序折叠、展开并保留全部系列颜色，焦点暂�
     crowded.series.length,
   );
   expect(lines.map((s) => (s.lineStyle as { color: string }).color)).toEqual(
-    crowded.series.map((s) => s.color),
+    crowded.series.map((_, i) => CHART_PALETTES.classic[i % 8]!.light),
   );
   await act(() => {
     fireEvent.click(toggle);
@@ -462,8 +462,8 @@ test("多系列对比的图例只有一枚中性对照标记，不借用任何�
   for (const mark of ["line", "bar"] as const) {
     const chart = cartesian(
       [0, 1].flatMap((pair) => [
-        series(`系列${pair}`, [1, 2], { mark, color: seriesColorAt(pair) }),
-        series(`系列${pair} · 对照`, [2, 1], { mark, pair: pair * 2, color: seriesColorAt(pair) }),
+        series(`系列${pair}`, [1, 2], { mark }),
+        series(`系列${pair} · 对照`, [2, 1], { mark, pair: pair * 2 }),
       ]),
       { comparison: { current: "2026-11", reference: "2025-11" } },
     );
@@ -723,6 +723,56 @@ test("上下轨指针按同一列选择，移出画布可继续操作读数", as
       });
       expect(date.getAttribute("aria-valuenow")).toBe(String(month));
     }
+  } finally {
+    measured.mockRestore();
+    cleanup();
+  }
+});
+
+test("同一排行图仅在报告中采用自定义色和柱角，跨零条按方向着色", () => {
+  const positive = cartesian([series("人数", [15, 5], { mark: "bar" })], { layout: "rank" });
+  const crossing = cartesian([series("净增", [-10, 5], { mark: "bar" })], { layout: "rank" });
+  const { container } = render(
+    <>
+      <ChartStyleProvider style={{ design: "editorial", palette: "mineral" }}>
+        <ViewChartCanvas chart={positive} />
+        <ViewChartCanvas chart={crossing} />
+      </ChartStyleProvider>
+      <ViewChartCanvas chart={positive} />
+    </>,
+  );
+  const bars = Array.from(container.querySelectorAll<HTMLElement>("[data-bar]"));
+  expect(bars[0]!.style.borderRadius).toBe("0px");
+  expect(bars[2]!.style.background).toContain("--chart-negative");
+  expect(bars[3]!.style.background).toContain("--chart-positive");
+  expect(bars[4]!.style.background).not.toEqual(bars[0]!.style.background);
+  expect(bars[4]!.style.borderRadius).toBe("999px");
+});
+
+test("分类柱图折成横排行时保留系列色，零线两侧仍然区分正负", () => {
+  render(<i />);
+  const measured = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+    width: 320,
+    height: 260,
+    left: 0,
+  } as DOMRect);
+  try {
+    const style = { design: "briefing", palette: "mineral" } as const;
+    const chart = cartesian([series("净增", [-4, 5, 7, 12, 6, 7, 4, 3], { mark: "bar" })], {
+      temporal: false,
+    });
+    const { container } = render(
+      <ChartStyleProvider style={style}>
+        <ViewChartCanvas chart={chart} />
+      </ChartStyleProvider>,
+    );
+    const bars = Array.from(container.querySelectorAll<HTMLElement>("[data-bar]"));
+    expect(bars.length).toBe(8);
+    expect(bars[0]!.dataset.bar).toBe("negative");
+    expect(bars[1]!.dataset.bar).toBe("positive");
+    const swatch = document.createElement("div");
+    swatch.style.background = resolveChartStyle(style, false).series(0);
+    expect(bars.every((bar) => bar.style.background === swatch.style.background)).toBe(true);
   } finally {
     measured.mockRestore();
     cleanup();

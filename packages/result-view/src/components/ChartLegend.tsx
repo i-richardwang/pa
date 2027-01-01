@@ -1,7 +1,7 @@
 import { formatMeasureValue, isPercent, periodText, unitLabel } from "@pa/kernel/protocol";
 import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp } from "lucide-react";
 import { type ReactNode, useMemo, useState } from "react";
-import { focusedColor, themedColor } from "../chart_config.ts";
+import type { ChartInk } from "../chart_config.ts";
 import { inFocus } from "../compiler/chart_render.ts";
 import { listedSeries, readoutModel, type ReadoutRow } from "../compiler/readout.ts";
 import { CHART_CHROME } from "../design_tokens.ts";
@@ -139,14 +139,14 @@ function ReadingValue({ row, reading, unit }: { row: ReadoutRow; reading: Readin
 
 export function ChartLegend({
   chart,
-  dark,
+  ink,
   focused,
   onFocus,
   reading,
   measureEntry,
 }: {
   chart: ChartModel;
-  dark: boolean;
+  ink: ChartInk;
   focused: number | null;
   onFocus: (index: number | null) => void;
   reading?: Reading;
@@ -183,11 +183,7 @@ export function ChartLegend({
           className="col-span-full inline-flex min-w-0 items-center gap-1.5 text-secondary text-xs"
           data-legend="reference"
         >
-          <Marker
-            color={themedColor(CHART_CHROME.reference.light, dark)}
-            mark={reference.mark}
-            reference
-          />
+          <Marker color={ink.tone(CHART_CHROME.reference)} mark={reference.mark} reference />
           <span className="truncate" title={periodText(comparison.reference)}>
             对照 {periodText(comparison.reference)}
           </span>
@@ -197,7 +193,7 @@ export function ChartLegend({
         const item = chart.series[i]!;
         const row = model?.rows[pos];
         const active = inFocus(chart, i, focused);
-        const color = themedColor(focusedColor(item.color, active), dark);
+        const color = ink.color(chart, i, active);
         const name =
           items.length === 1 && comparison
             ? periodText(comparison.current)

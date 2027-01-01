@@ -9,7 +9,6 @@ import type { ChartMark, ChartModel, ChartRecordPoint } from "../components/View
 
 export type ReadoutRow = {
   series?: number;
-  color?: string;
   mark?: ChartMark;
   name: string;
   value: string;
@@ -50,7 +49,6 @@ export function readoutModel(model: ChartModel, index: number): ReadoutModel {
     const side = !item.deltas ? "" : reference ? (current ? "两侧" : "对照") : "当前";
     return {
       series: i,
-      color: item.color,
       mark: item.mark,
       name:
         (current || reference) && !shared

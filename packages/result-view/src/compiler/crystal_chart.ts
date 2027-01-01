@@ -33,7 +33,6 @@ import type {
   ChartRecordPoint,
   ChartSeries,
 } from "../components/ViewModels.ts";
-import { CHART_CHROME, CHART_SERIES } from "../design_tokens.ts";
 import { comparisonNames } from "./comparison.ts";
 
 export interface CompileCrystalChartOptions {
@@ -77,10 +76,6 @@ export interface CompiledCrystalMatrix {
     category: ChartCategory;
     cells: { cell: KernelCell | undefined; rowIndex: number }[];
   }[];
-}
-
-export function seriesColorAt(index: number): string {
-  return CHART_SERIES[index % CHART_SERIES.length]!.light;
 }
 
 function numericOf(cell: KernelCell | undefined): number | null {
@@ -165,7 +160,7 @@ function axesOf(drafts: readonly Draft[]): ChartAxis[] {
             : column.title
           : unit || fallback,
       quantity,
-      ...(dual && on.length === 1 && { color: seriesColorAt(on[0]!.i) }),
+      ...(dual && on.length === 1 && { series: on[0]!.i }),
     };
   });
 }
@@ -212,7 +207,6 @@ function plotChart(
     const sources = draft.rows.map((r) => (r === undefined ? undefined : payload.rows[r]));
     const cells = sources.map((row) => row?.[draft.column.key]);
     const values = cells.map(numericOf);
-    const color = seriesColorAt(i);
     const deltas = comparison ? sources.map((row) => row && lookup(row, draft.column.key)) : [];
     const referenceValues = draft.rows.map((row, j) => {
       const cell =
@@ -225,7 +219,6 @@ function plotChart(
     series.push({
       ...reading,
       name: draft.name,
-      color,
       values,
       ...(several && { measure: draft.column.key }),
       ...((several || comparison) && { censored: exclusions.get(draft.column.key) }),
@@ -251,7 +244,6 @@ function plotChart(
       references.push({
         ...reading,
         name: drafts.length === 1 ? names.reference : `${draft.name} · 对照`,
-        color: drafts.length === 1 ? CHART_CHROME.reference.light : color,
         values: referenceValues,
         pair: i,
         censored: deltas.flatMap((delta, j) =>

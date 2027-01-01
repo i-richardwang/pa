@@ -1,7 +1,7 @@
 import { SUPPRESSED_TITLE } from "./ValueCell.tsx";
 import { ChevronRightIcon, ListIcon, XIcon } from "lucide-react";
 import { useId } from "react";
-import { themedColor } from "../chart_config.ts";
+import type { ChartInk } from "../chart_config.ts";
 import type { ReadoutModel, ReadoutRow } from "../compiler/readout.ts";
 import { IconButton } from "./IconButton.tsx";
 import { Marker } from "./Marker.tsx";
@@ -41,11 +41,15 @@ function SoleRow({ row }: { row: ReadoutRow }) {
 }
 
 /** A series and its reading; a compared one says below what it is read against. */
-function SeriesRow({ row }: { row: ReadoutRow }) {
+function SeriesRow({ row, ink }: { row: ReadoutRow; ink: ChartInk }) {
   const { compared } = row;
   return (
     <div className="grid grid-cols-[12px_minmax(0,1fr)_auto] items-center gap-x-1.5 py-0.5 text-xs leading-5 tabular-nums">
-      {row.color ? <Marker color={row.color} mark={row.mark ?? "bar"} /> : <span />}
+      {row.series !== undefined ? (
+        <Marker color={ink.series(row.series)} mark={row.mark ?? "bar"} />
+      ) : (
+        <span />
+      )}
       <span className="truncate text-gray-stronger">{row.name}</span>
       <span title={row.value} className="truncate pl-2.5 text-right font-book text-primary">
         {row.value}
@@ -72,14 +76,14 @@ export const READOUT_RECORDS_ACTION = "查看构成记录";
 
 export function ReadoutCard({
   model,
-  dark,
+  ink,
   pinned = false,
   onClose,
   onRowHover,
   onRowClick,
 }: {
   model: ReadoutModel;
-  dark: boolean;
+  ink: ChartInk;
   pinned?: boolean;
   onClose?: () => void;
   onRowHover?: (series: number | null) => void;
@@ -96,10 +100,7 @@ export function ReadoutCard({
     const open = pinned && point && onRowClick ? () => onRowClick(point) : undefined;
     return {
       key: count === 0 ? baseKey : `${baseKey}#${count}`,
-      row: {
-        ...row,
-        color: row.color ? themedColor(row.color, dark) : undefined,
-      },
+      row,
       open,
     };
   });
@@ -134,7 +135,8 @@ export function ReadoutCard({
       <div className="flex flex-col divide-y divide-trans-10">
         <div className={`flex flex-col px-3 pt-1 pb-2 ${COLUMN_GRID[columns - 1]}`.trim()}>
           {rows.map(({ key, row, open }) => {
-            const body = sole && !row.compared ? <SoleRow row={row} /> : <SeriesRow row={row} />;
+            const body =
+              sole && !row.compared ? <SoleRow row={row} /> : <SeriesRow row={row} ink={ink} />;
             if (!pinned) {
               return (
                 <div key={key} title={row.suppressed ? SUPPRESSED_TITLE : undefined}>

@@ -27,7 +27,7 @@ import type {
   OfficialViewSummary,
   WorkspaceUnit,
 } from "../protocol/workspace.ts";
-import { describeRunForAgent } from "./agent_format.ts";
+import { describeBoardForAgent, describeRunForAgent } from "./agent_format.ts";
 import { boardParagraphs } from "./board_text.ts";
 import type { CardAccess } from "./card_access.ts";
 import type { KernelPackage } from "./catalog_loader.ts";
@@ -505,7 +505,9 @@ export class CatalogService {
     if (i.boards)
       result.boards = await Promise.all(
         i.boards.map(async (id) => {
-          const board = await (deps.boards?.get(principal, id) ?? unknownReference());
+          const board = describeBoardForAgent(
+            await (deps.boards?.get(principal, id) ?? unknownReference()),
+          );
           if (board.owner !== "self" || board.archived) return board;
           return {
             ...board,

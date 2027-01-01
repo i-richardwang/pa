@@ -1,3 +1,4 @@
+import { ChartStyleProvider } from "@pa/result-view";
 import {
   boardLayout,
   isWorkingCopy,
@@ -321,6 +322,7 @@ function BoardCanvas({
         description: board.description,
         preset: board.preset,
         layout_mode: boardLayout(board),
+        chart_style: board.chart_style,
         visibility: "private",
         tiles: toTileInputs(board.tiles).flatMap((tile) => {
           if (tile.kind === "retain") return [];
@@ -593,59 +595,63 @@ function BoardCanvas({
             ) : null}
           </Empty>
         ) : (
-          <BoardGrid
-            editing={editing && !draft}
-            flow={flow}
-            onInsert={insert}
-            onChange={edits.save}
-            onRemoveUnavailable={(id) => edits.clearUnavailable([id])}
-            ordered={displayed}
-            saving={edits.pending}
-            tiles={inputs}
-          >
-            {(tile, tools) =>
-              draft && tile.id === (current?.id ?? draftId) ? (
-                <TileFrame key={draftId} tile={tile} flow={flow} editing={null} title="文本">
-                  <Suspense fallback={<Spinner />}>
-                    <BlockEditor
-                      initial={draft.tile?.markdown_text ?? ""}
-                      heading={!!draft.heading}
-                      shared={board.visibility === "shared"}
-                      onCancel={() => {
-                        const id = draft.tile?.id ?? draft.after ?? ordered.at(-1)?.id;
-                        if (id) returnTo.current = { id, revision: board.revision };
-                        close();
-                      }}
-                      onSubmit={submitText}
-                      pending={edits.pending}
-                      conflict={!!conflict}
-                      error={
-                        conflict ? "看板已更新，请复制草稿后取消，重新打开最新内容。" : edits.error
-                      }
-                      onDraft={onDraft}
-                      onView={draft.tile ? undefined : () => addView(after)}
-                    />
-                  </Suspense>
-                </TileFrame>
-              ) : (
-                <BoardTile
-                  flow={flow}
-                  boardId={board.id}
-                  editing={tools}
-                  key={tile.id}
-                  onCompare={(view) => !draft && setOverlay({ kind: "compare", tile: view })}
-                  presenting={presenting}
-                  onOpenInExplore={onOpenInExplore}
-                  onRewrite={canEdit && !presenting && !draft ? write : undefined}
-                  publication={
-                    board.preset === "dashboard" ? workspace.data?.publication_version : undefined
-                  }
-                  tile={tile}
-                  viewport={viewport}
-                />
-              )
-            }
-          </BoardGrid>
+          <ChartStyleProvider style={board.chart_style}>
+            <BoardGrid
+              editing={editing && !draft}
+              flow={flow}
+              onInsert={insert}
+              onChange={edits.save}
+              onRemoveUnavailable={(id) => edits.clearUnavailable([id])}
+              ordered={displayed}
+              saving={edits.pending}
+              tiles={inputs}
+            >
+              {(tile, tools) =>
+                draft && tile.id === (current?.id ?? draftId) ? (
+                  <TileFrame key={draftId} tile={tile} flow={flow} editing={null} title="文本">
+                    <Suspense fallback={<Spinner />}>
+                      <BlockEditor
+                        initial={draft.tile?.markdown_text ?? ""}
+                        heading={!!draft.heading}
+                        shared={board.visibility === "shared"}
+                        onCancel={() => {
+                          const id = draft.tile?.id ?? draft.after ?? ordered.at(-1)?.id;
+                          if (id) returnTo.current = { id, revision: board.revision };
+                          close();
+                        }}
+                        onSubmit={submitText}
+                        pending={edits.pending}
+                        conflict={!!conflict}
+                        error={
+                          conflict
+                            ? "看板已更新，请复制草稿后取消，重新打开最新内容。"
+                            : edits.error
+                        }
+                        onDraft={onDraft}
+                        onView={draft.tile ? undefined : () => addView(after)}
+                      />
+                    </Suspense>
+                  </TileFrame>
+                ) : (
+                  <BoardTile
+                    flow={flow}
+                    boardId={board.id}
+                    editing={tools}
+                    key={tile.id}
+                    onCompare={(view) => !draft && setOverlay({ kind: "compare", tile: view })}
+                    presenting={presenting}
+                    onOpenInExplore={onOpenInExplore}
+                    onRewrite={canEdit && !presenting && !draft ? write : undefined}
+                    publication={
+                      board.preset === "dashboard" ? workspace.data?.publication_version : undefined
+                    }
+                    tile={tile}
+                    viewport={viewport}
+                  />
+                )
+              }
+            </BoardGrid>
+          </ChartStyleProvider>
         )}
       </DocumentColumn>
 

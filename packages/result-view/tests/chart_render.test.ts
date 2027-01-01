@@ -1,3 +1,4 @@
+import { CHART_PALETTES, resolveChartStyle, STANDARD_STYLE } from "../src/chart_config.ts";
 import assert from "node:assert/strict";
 import { test } from "bun:test";
 import type { QuantityKind } from "@pa/kernel/protocol";
@@ -11,7 +12,6 @@ import {
   focusPatch,
   haloId,
   inFocus,
-  legendLatest,
   namesFit,
   pinPatch,
   referenceFill,
@@ -33,7 +33,7 @@ echarts.use([
 ]);
 
 const state = (over: Partial<RenderState> = {}): RenderState => ({
-  dark: false,
+  ink: resolveChartStyle(STANDARD_STYLE, false),
   viewport: { width: 0, height: 0 },
   ...over,
 });
@@ -113,30 +113,6 @@ test("折线末端写出最新值；末值挤在一起、系列过多或末期�
   assert.ok(wide.grid.right > narrow.grid.right);
 });
 
-test("图例只补写图上没有写出的最新值，参照系列不写", () => {
-  const lines = (...ends: (number | null)[]) =>
-    cartesian(
-      ends.map((end, i) => series(`部门${i}`, [10, 20, end], { quantity: "stock" })),
-      { latest: { index: 2, label: "2026-03" } },
-    );
-  const told = (model: ChartModel) => [...legendLatest(model, { width: 640, height: 300 })];
-  assert.deepEqual(told(lines(100, 60)), []);
-  assert.deepEqual(told(lines(100, 99, null)), [
-    [0, 100],
-    [1, 99],
-  ]);
-  const { latest: _, ...undated } = lines(100, 99);
-  assert.deepEqual(told(undated), []);
-  const compared = cartesian(
-    [
-      series("在职人数", [100, 120], { mark: "bar" }),
-      series("在职人数", [90, 110], { mark: "bar", pair: 0 }),
-    ],
-    { latest: { index: 1, label: "2026-02" } },
-  );
-  assert.deepEqual(told(compared), [[0, 120]]);
-});
-
 test("数值轴刻度数随绘图区高度变化：每 64px 一个，限制在 2–6；尺寸未知时取 4", () => {
   const ticks = (viewport: { width: number; height: number }) =>
     (chartOption(bars(), state({ viewport })).yAxis as { splitNumber: number }[])[0]!.splitNumber;
@@ -190,13 +166,13 @@ test("多线趋势保留末期、断点和对照孤点，隐藏重复的圆圈�
 test("两条数值轴各自写明单位并随系列着色；只有一条轴时不写轴名，用中性色", () => {
   const dual = cartesian(
     [
-      series("离职人数", [80, 90], { quantity: "flow", mark: "bar", color: INK }),
-      series("离职率", [0.011, 0.015], { quantity: "rate", axis: 1, color: SECOND_INK }),
+      series("离职人数", [80, 90], { quantity: "flow", mark: "bar" }),
+      series("离职率", [0.011, 0.015], { quantity: "rate", axis: 1 }),
     ],
     {
       axes: [
-        { title: "离职人数", quantity: "flow", color: INK },
-        { title: "离职率（%）", quantity: "rate", color: SECOND_INK },
+        { title: "离职人数", quantity: "flow", series: 0 },
+        { title: "离职率（%）", quantity: "rate", series: 1 },
       ],
     },
   );
@@ -261,20 +237,19 @@ test("折线语言：空心圆点、激活点变实心、单系列填面积，�
   assert.equal(tooltip.triggerOn, "mousemove|click");
 });
 
-test("无法解析的自定义颜色改用低不透明度平涂，暗色主题按色表替换", () => {
-  const custom = drawn(cartesian([series("人数", [1, 2], { color: "var(--brand)" })]));
-  assert.deepEqual(custom[0]!.areaStyle, { color: "var(--brand)", opacity: 0.08 });
-  const dark = drawn(trend(), { dark: true });
+test("自定义颜色用于渐变，深色外观使用对应的系列色", () => {
+  const custom = drawn(trend(), {
+    ink: resolveChartStyle({ ...STANDARD_STYLE, palette: ["#315f55"] }, false),
+  });
+  assert.equal(custom[0]!.areaStyle.color.colorStops[0].color, "rgba(49, 95, 85, 0.08)");
+  const dark = drawn(trend(), { ink: resolveChartStyle(STANDARD_STYLE, true) });
   assert.notEqual(dark[0]!.lineStyle.color, INK);
   assert.equal(dark[0]!.itemStyle.color, CHART_CHROME.surface.dark);
 });
 
 const compared = (mark: "line" | "bar") =>
   cartesian(
-    [
-      series("在职人数", [100, 120], { mark }),
-      series("2025-11", [90, 95], { mark, pair: 0, color: CHART_CHROME.reference.light }),
-    ],
+    [series("在职人数", [100, 120], { mark }), series("2025-11", [90, 95], { mark, pair: 0 })],
     { comparison: { current: "2026-11", reference: "2025-11" } },
   );
 
@@ -315,10 +290,10 @@ test("分组对比柱：对照在左、当期在右，各自按 id 寻址", () =
 test("聚焦把一条系列与它的对照成对点亮，其余统一失焦；补丁不重发数据", () => {
   const model = cartesian(
     [
-      series("A", [1, 2], { color: INK }),
-      series("B", [2, 3], { color: SECOND_INK }),
-      series("A · 对照", [1, 1], { pair: 0, color: INK }),
-      series("B · 对照", [2, 2], { pair: 1, color: SECOND_INK }),
+      series("A", [1, 2]),
+      series("B", [2, 3]),
+      series("A · 对照", [1, 1], { pair: 0 }),
+      series("B · 对照", [2, 2], { pair: 1 }),
     ],
     { latest: { index: 1, label: "2026-02" } },
   );
@@ -354,7 +329,7 @@ test("聚焦把一条系列与它的对照成对点亮，其余统一失焦；�
   const initial = drawn(model);
   for (const i of [0, 1, 2, 3]) {
     assert.equal(byId(rest, seriesId(i))!.z, byId(initial, seriesId(i))!.z);
-    assert.equal(byId(rest, seriesId(i))!.lineStyle.color, model.series[i]!.color);
+    assert.equal(byId(rest, seriesId(i))!.lineStyle.color, i % 2 === 0 ? INK : SECOND_INK);
   }
 });
 
@@ -444,7 +419,6 @@ test("柱上的点画在所有柱之上：点系列排在柱之前、柱被聚�
         mark: "point",
         quantity: "rate",
         axis: 1,
-        color: SECOND_INK,
       }),
       bar("计划编制", [1158, 957, 278]),
       bar("编制缺口", [80, 59, 8]),
@@ -524,15 +498,14 @@ test("衬底只垫在已满期的一段下面，不垫半透明的虚线尾", ()
 });
 
 test("对照柱是带描边的浅色柱，与任何当期柱都不同形；明暗主题与失焦时同样如此", () => {
-  const color = INK;
   const model = cartesian([
-    series("A", [1, 2], { mark: "bar", color }),
-    series("B", [2, 3], { mark: "bar", color: SECOND_INK }),
-    series("A · 对照", [1, 1], { mark: "bar", pair: 0, color }),
-    series("B · 对照", [2, 2], { mark: "bar", pair: 1, color: SECOND_INK }),
+    series("A", [1, 2], { mark: "bar" }),
+    series("B", [2, 3], { mark: "bar" }),
+    series("A · 对照", [1, 1], { mark: "bar", pair: 0 }),
+    series("B · 对照", [2, 2], { mark: "bar", pair: 1 }),
   ]);
   for (const dark of [false, true]) {
-    const items = drawn(model, { dark });
+    const items = drawn(model, { ink: resolveChartStyle(STANDARD_STYLE, dark) });
     for (const [current, reference] of [
       [0, 2],
       [1, 3],
@@ -548,7 +521,8 @@ test("对照柱是带描边的浅色柱，与任何当期柱都不同形；明�
       assert.equal(outlined.emphasis.itemStyle.borderWidth, 2);
       assert.equal(solid.borderWidth, undefined);
     }
-    const patch = focusPatch(model, 0, state({ dark })).series as Drawn[];
+    const patch = focusPatch(model, 0, state({ ink: resolveChartStyle(STANDARD_STYLE, dark) }))
+      .series as Drawn[];
     const lit = byId(patch, seriesId(2))!.itemStyle;
     const blurred = byId(patch, seriesId(3))!.itemStyle;
     assert.deepEqual(lit, byId(items, seriesId(2))!.itemStyle);
@@ -643,11 +617,11 @@ test("取值跨越零时零线落在跨零的那条数值轴上；不跨零时�
 });
 
 /** Every text ECharts itself draws at one width; one cut short ends in an ellipsis. */
-function drawnTexts(model: ChartModel, width: number): string[] {
+function drawnTexts(model: ChartModel, width: number, ink = state().ink): string[] {
   const viewport = { width, height: 260 };
   const instance = echarts.init(null, null, { renderer: "svg", ssr: true, ...viewport });
   instance.setOption(
-    chartOption(model, state({ viewport })) as Parameters<typeof instance.setOption>[0],
+    chartOption(model, state({ viewport, ink })) as Parameters<typeof instance.setOption>[0],
   );
   const svg = instance.renderToSVGString();
   instance.dispose();
@@ -843,25 +817,26 @@ test("未满期尾段和虚线聚焦只属于受影响的度量", () => {
   const patch = focusPatch(plot, 0, state()).series as Drawn[];
   assert.equal(byId(patch, tailId(0)), undefined);
   assert.ok(byId(patch, tailId(1)));
-  assert.equal(legendLatest(plot, UNSIZED).has(1), false);
+  assert.ok(
+    !byId(rendered, seriesId(1))!.markPoint?.data.some((mark: Drawn) => mark.name === "latest"),
+  );
 });
 
 test("柱线混合图中折线及其衬底始终高于柱子（含聚焦柱时），点位于最高数据层，双轴不与末值标重叠", () => {
   const combo = cartesian(
     [
-      series("月末在职", [120, 130, 140], { mark: "line", quantity: "stock", axis: 0, color: INK }),
+      series("月末在职", [120, 130, 140], { mark: "line", quantity: "stock", axis: 0 }),
       series("入职人数", [15, 18, 22], {
         mark: "bar",
         quantity: "flow",
         axis: 1,
-        color: SECOND_INK,
       }),
       series("离职人数", [8, 10, 12], { mark: "bar", quantity: "flow", axis: 1 }),
     ],
     {
       latest: { index: 2, label: "2026-03" },
       axes: [
-        { title: "月末在职", quantity: "stock", color: INK },
+        { title: "月末在职", quantity: "stock", series: 0 },
         { title: "流量", quantity: "flow" },
       ],
     },
@@ -878,19 +853,11 @@ test("柱线混合图中折线及其衬底始终高于柱子（含聚焦柱时�
   assert.ok(byId(patch, haloId(0))!.z > byId(patch, seriesId(1))!.z);
   assert.ok(byId(patch, seriesId(0))!.z > byId(patch, haloId(0))!.z);
   assert.deepEqual(endValues(combo), []);
-  assert.deepEqual(
-    [...legendLatest(combo, { width: 640, height: 320 })],
-    [
-      [0, 140],
-      [1, 22],
-      [2, 12],
-    ],
-  );
 });
 
 test("分类折线图（非时序）：直线段（smooth: false）、始终显示数据点、无面积填充、居中对齐类目并支持暗色主题", () => {
   const ordered = cartesian(
-    [series("在职人数", [40, 120, 95, 30], { mark: "line", quantity: "stock", color: INK })],
+    [series("在职人数", [40, 120, 95, 30], { mark: "line", quantity: "stock" })],
     {
       temporal: false,
       categories: labelled("P4", "P5", "P6", "P7"),
@@ -911,7 +878,10 @@ test("分类折线图（非时序）：直线段（smooth: false）、始终显�
   assert.equal(halo.smooth, false);
   assert.equal(halo.showSymbol, true);
 
-  const darkItems = drawn(ordered, { dark: true, viewport: { width: 520, height: 280 } });
+  const darkItems = drawn(ordered, {
+    ink: resolveChartStyle(STANDARD_STYLE, true),
+    viewport: { width: 520, height: 280 },
+  });
   assert.equal(byId(darkItems, seriesId(0))!.itemStyle.color, CHART_CHROME.surface.dark);
   assert.equal(byId(darkItems, haloId(0))!.lineStyle.color, CHART_CHROME.surface.dark);
 });
@@ -937,7 +907,11 @@ test("存量折线始终位于流量柱上方，跨轨月份对齐，柱从零�
       try {
         const option = chartOption(
           model,
-          state({ viewport, dark: width === 320, reducedMotion: true }),
+          state({
+            viewport,
+            ink: resolveChartStyle(STANDARD_STYLE, width === 320),
+            reducedMotion: true,
+          }),
         );
         instance.setOption(option as Parameters<typeof instance.setOption>[0]);
         const grids = option.grid as Drawn[];
@@ -959,5 +933,191 @@ test("存量折线始终位于流量柱上方，跨轨月份对齐，柱从零�
       }
     }
     assert.ok(!Array.isArray(chartOption({ ...model, temporal: false }, state()).grid));
+  }
+});
+
+test("同一份数据和配色下，三种样式区分画法，保留刻度范围与实际数值", () => {
+  const viewport = { width: 640, height: 260 };
+  for (const dark of [false, true])
+    for (const palette of ["classic", "mineral"] as const) {
+      const model = trend();
+      const views = (["standard", "briefing", "editorial"] as const).map((design) => {
+        const ink = resolveChartStyle({ design, palette }, dark);
+        const option = chartOption(model, state({ viewport, ink })) as Drawn;
+        assert.deepEqual(option.series[0].data, model.series[0]!.values);
+        assert.equal(
+          option.series[0].lineStyle.color,
+          CHART_PALETTES[palette][0]![dark ? "dark" : "light"],
+        );
+        assert.deepEqual(chartLayout(model, viewport, ink.labels).grid, {
+          left: option.grid.left,
+          right: option.grid.right,
+          top: option.grid.top,
+          bottom: option.grid.bottom,
+        });
+        return option;
+      });
+      const [standard, briefing, editorial] = views as [Drawn, Drawn, Drawn];
+      assert.equal(standard.series[0].showSymbol, true);
+      const line = briefing.series[0];
+      assert.ok(line.smooth > standard.series[0].smooth);
+      assert.equal(line.showSymbol, false);
+      assert.equal(line.areaStyle.color.colorStops[1].offset, 1);
+      assert.match(line.areaStyle.color.colorStops[0].color, /0\.16\)$/);
+      assert.deepEqual(
+        line.markPoint.data.map((m: Drawn) => m.name),
+        ["reading", "reading", "reading"],
+      );
+      assert.equal(briefing.yAxis[0].show, false);
+      assert.equal(briefing.xAxis.axisLabel.show, false);
+      assert.equal(briefing.xAxis.axisLabel.formatter("", 2), "3月");
+      assert.equal(editorial.series[0].smooth, false);
+      assert.equal(editorial.series[0].areaStyle, undefined);
+      assert.equal(editorial.series[0].markPoint.data[0].symbol, "rect");
+      assert.ok(editorial.series[0].markPoint.data[0].label.backgroundColor);
+      assert.ok(editorial.xAxis.axisLine.lineStyle.width > standard.xAxis.axisLine.lineStyle.width);
+    }
+});
+
+test("简报只在能完整读数时省略坐标轴；密集、受保护、未满期和多系列保留读数边界", () => {
+  const ink = resolveChartStyle({ ...STANDARD_STYLE, design: "briefing" }, false);
+  const render = (model: ChartModel, width = 640) =>
+    chartOption(model, state({ ink, viewport: { width, height: 260 } })) as Drawn;
+  const signed = cartesian([series("净增", [-1, 0, 1])], { latest: trend().latest });
+  const censored = cartesian([series("人数", [50, 70, 90], { censored: ["2026-03"] })], {
+    latest: trend().latest,
+    censored: ["2026-03"],
+  });
+  const locked = cartesian([series("人数", [50, null, 90], { suppressed: [false, true, false] })], {
+    latest: trend().latest,
+  });
+  const missing = cartesian([series("人数", [50, null, 90])], { latest: trend().latest });
+  for (const opt of [
+    render(trend(), 110),
+    render(locked),
+    render(censored),
+    render(missing),
+    render(signed),
+    render(compared("line")),
+  ]) {
+    assert.notEqual(opt.yAxis[0].show, false);
+    assert.ok(opt.yAxis[0].splitLine.show);
+    assert.equal(
+      opt.series[0].markPoint?.data.some((m: Drawn) => m.name === "reading") ?? false,
+      false,
+    );
+  }
+  assert.ok(render(signed).xAxis.axisLine.onZero);
+  assert.equal(render(signed).series[0].areaStyle, undefined);
+  assert.ok(render(locked).series[0].markPoint.data.some((m: Drawn) => m.name === "protected"));
+  assert.ok(render(censored).series.some((s: Drawn) => s.id === tailId(0)));
+  assert.equal(render(censored).xAxis.axisLabel.formatter("", 2), "3月 *");
+  assert.equal(
+    render(censored).series[0].markPoint?.data.some((m: Drawn) => m.name === "latest") ?? false,
+    false,
+  );
+  assert.ok(render(compared("line")).series.every((s: Drawn) => !s.areaStyle && !s.smooth));
+  for (const mark of ["bar", "line"] as const) {
+    const plot = cartesian([series("人数", [100, 120, 140], { mark })], { latest: trend().latest });
+    const text = drawnTexts(plot, 640, ink);
+    for (const value of ["100", "120", "140"])
+      assert.equal(text.filter((t) => t === value).length, 1);
+  }
+});
+
+test("刊物和自定义风格同时控制曲线、填充、负柱和网格，聚焦后保留原色和对照", () => {
+  for (const dark of [false, true]) {
+    const ink = resolveChartStyle({ design: "editorial", palette: "mineral" }, dark);
+    const [line] = drawn(trend(), { ink });
+    assert.equal(line!.smooth, false);
+    assert.equal(line!.areaStyle, undefined);
+    assert.equal(line!.lineStyle.color, CHART_PALETTES.mineral[0]![dark ? "dark" : "light"]);
+    const model = cartesian([
+      series("A", [-1, 2], { mark: "bar" }),
+      series("B", [2, 3]),
+      series("上期", [-1, 4], { mark: "bar", pair: 0 }),
+    ]);
+    const option = chartOption(model, state({ ink })) as Drawn;
+    assert.equal(option.yAxis[0].splitLine.show, true);
+    assert.equal(option.yAxis[0].splitLine.lineStyle.type, undefined);
+    const bar = byId(option.series, seriesId(0))!;
+    assert.deepEqual(bar.itemStyle.borderRadius, [0, 0, 0, 0]);
+    assert.deepEqual(bar.data[0].itemStyle.borderRadius, [0, 0, 0, 0]);
+    const lit = focusPatch(model, 0, state({ ink })).series as Drawn[];
+    assert.equal(byId(lit, seriesId(2))!.itemStyle.borderColor, ink.series(0));
+    assert.equal(byId(lit, seriesId(1))!.lineStyle.color, ink.tone(CHART_CHROME.blurred));
+    assert.equal(option.xAxis.axisLine.onZero, true);
+    const round = byId(
+      drawn(model, { ink: resolveChartStyle({ ...STANDARD_STYLE, design: "briefing" }, dark) }),
+      seriesId(0),
+    )!;
+    assert.deepEqual(round.data[0].itemStyle.borderRadius, [0, 0, 7, 7]);
+  }
+});
+
+test("简报分别为时点和数值留白，紧凑时保留年份，放不下时保留坐标轴", () => {
+  for (const mark of ["line", "bar"] as const) {
+    const layout = (width: number, count: number, value = 42) => {
+      const model = cartesian([series("人数", Array(count).fill(value), { mark })], {
+        latest: { index: count - 1, label: `2026-${String(count).padStart(2, "0")}` },
+      });
+      return chartLayout(model, { width, height: 220 }, "direct");
+    };
+    for (const [width, count] of [
+      [388, 8],
+      [560, 12],
+    ] as const) {
+      const fit = layout(width, count);
+      assert.equal(fit.direct?.length, count);
+      assert.equal(fit.time?.labels[0], "1月\n2026年");
+      assert.equal(layout(width, count, 12345678).direct, undefined);
+    }
+    assert.equal(layout(840, 8).time?.labels[0], "2026年1月");
+    assert.equal(layout(290, 12).direct, undefined);
+  }
+});
+
+test("同一组八期柱图在桌面常见宽度下有不同的实际柱宽", () => {
+  const model = cartesian([series("入职", [21, 29, 25, 31, 29, 37, 28, 32], { mark: "bar" })], {
+    latest: { index: 7, label: "2026-08" },
+  });
+  for (const width of [500, 600, 800]) {
+    const viewport = { width, height: 250 };
+    const instance = echarts.init(null, null, { renderer: "svg", ssr: true, ...viewport });
+    try {
+      const sizes = (["briefing", "standard", "editorial"] as const).map((design) => {
+        const ink = resolveChartStyle({ ...STANDARD_STYLE, design }, false);
+        const option = chartOption(model, state({ ink, viewport, reducedMotion: true }));
+        instance.setOption(option as Parameters<typeof instance.setOption>[0], { notMerge: true });
+        const rects = instance
+          .getZr()
+          .storage.getDisplayList()
+          .filter((item) => item.type === "rect" && item.style.fill === ink.series(0));
+        assert.equal(rects.length, 8);
+        return rects[0]!.getBoundingRect().width;
+      });
+      assert.ok(sizes[0]! < sizes[1]! && sizes[1]! < sizes[2]!, JSON.stringify(sizes));
+    } finally {
+      instance.dispose();
+    }
+  }
+});
+
+test("简报时点由读数选中，坐标轴回退不引入固定端点，孤立末值仍可见", () => {
+  const ink = resolveChartStyle({ ...STANDARD_STYLE, design: "briefing" }, false);
+  for (const width of [100, 640]) {
+    const viewport = { width, height: 260 };
+    const line = drawn(trend(), { viewport, ink })[0]!;
+    assert.equal(line.showSymbol, false);
+    assert.ok((line.markPoint?.data ?? []).every((m: Drawn) => m.name === "reading"));
+    assert.equal(chartLayout(trend(), viewport, ink.labels).ends.width, 0);
+    const gaps = cartesian([series("人数", [21, null, 32])], { latest: trend().latest });
+    assert.deepEqual(
+      drawn(gaps, { viewport, ink })[0]!.markPoint.data.map((m: Drawn) => [m.name, m.coord]),
+      [
+        ["isolated", [0, 21]],
+        ["isolated", [2, 32]],
+      ],
+    );
   }
 });

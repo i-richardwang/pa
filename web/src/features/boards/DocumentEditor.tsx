@@ -1,9 +1,13 @@
+import { ChartStyleProvider, type ChartStyle } from "@pa/result-view";
+import { ChartStylePicker } from "./ChartStylePicker";
+import { sameStyle } from "./chart_style";
 import type { BoardView } from "@pa/server/console-protocol";
 import { TextSelection } from "@tiptap/pm/state";
 import { undoDepth, redoDepth } from "@tiptap/pm/history";
 import type { Editor } from "@tiptap/core";
 import { useEditor, useEditorState } from "@tiptap/react";
 import {
+  CheckIcon,
   CloudCheckIcon,
   CloudOffIcon,
   CloudUploadIcon,
@@ -63,7 +67,7 @@ function SaveStatus({
     <span
       role="status"
       title={label}
-      className="mr-1 inline-flex w-4 shrink-0 items-center justify-end gap-1.5 whitespace-nowrap text-caption text-secondary @lg/page:w-24"
+      className="@sm/page:mr-1 inline-flex w-4 shrink-0 items-center justify-end gap-1.5 whitespace-nowrap text-caption text-secondary @lg/page:w-24"
     >
       {busy && !conflict ? (
         <Spinner size="sm" aria-hidden />
@@ -102,6 +106,7 @@ export default function DocumentEditor({
   const titleRef = useRef<HTMLTextAreaElement>(null);
   const { session, busy, conflict, meta, receiveRevision } = sync;
   const [insertion, setInsertion] = useState<Insertion | null>(null);
+  const [preview, setPreview] = useState<ChartStyle | null>(null);
   const [discard, setDiscard] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const copy = useCreateBoardMutation();
@@ -148,9 +153,11 @@ export default function DocumentEditor({
     leave.current = async () => (editor ? sync.flush(editor) : false);
   });
   const held = busy || sync.dirty;
+  // A local preview coexists with incoming prose, but cannot overwrite a competing style.
+  const styleConflict = preview !== null && !sameStyle(session.base.chart_style, board.chart_style);
   useLayoutEffect(() => {
-    if (conflict && editor && !held && !insertion) receiveRevision(editor, board);
-  }, [board, conflict, editor, held, insertion, receiveRevision]);
+    if (conflict && editor && !held && !insertion && !styleConflict) receiveRevision(editor, board);
+  }, [board, conflict, editor, held, insertion, styleConflict, receiveRevision]);
   useLayoutEffect(() => {
     if (!held) return;
     onDraft({ save: () => leave.current() });
@@ -168,7 +175,7 @@ export default function DocumentEditor({
   async function done() {
     if (editor && (conflict ? !sync.dirty : await sync.flush(editor))) onDone();
   }
-  useEscape(!insertion && !discard && !busy && !conflict, () => void done());
+  useEscape(!preview && !insertion && !discard && !busy && !conflict, () => void done());
 
   function addView(active: Editor, after?: number) {
     if (conflict) return;
@@ -194,6 +201,7 @@ export default function DocumentEditor({
       const result = await copy.mutateAsync({
         title: `${meta.title.slice(0, 190)} · 草稿副本`,
         description: meta.description,
+        chart_style: meta.chart_style,
         layout_mode: "document",
         preset: session.base.preset,
         visibility: "private",
@@ -212,9 +220,9 @@ export default function DocumentEditor({
   }
 
   useSetTitlebarActions(
-    <div className="flex items-center gap-1">
+    <div className="flex items-center gap-0.5 @sm/page:gap-1">
       <SaveStatus busy={busy} dirty={sync.dirty} conflict={conflict} error={sync.error} />
-      <Toolbar aria-label="正文历史" className="mr-1 shadow-control">
+      <Toolbar aria-label="正文历史" className="@sm/page:mr-1 shadow-control">
         <ToolbarButton
           label="撤销"
           icon={<Undo2Icon />}
@@ -228,6 +236,17 @@ export default function DocumentEditor({
           onClick={() => editor?.chain().focus().redo().run()}
         />
       </Toolbar>
+      <ChartStylePicker
+        saved={meta.chart_style}
+        preview={preview}
+        onPreview={setPreview}
+        disabled={!editor || sync.inserting}
+        conflict={conflict}
+        onApply={(style) =>
+          editor &&
+          sync.changed(editor, { ...meta, chart_style: sameStyle(style) ? undefined : style })
+        }
+      />
       <HeaderTextAction
         compact
         icon={<PlusIcon />}
@@ -239,10 +258,14 @@ export default function DocumentEditor({
       </HeaderTextAction>
       <HeaderTextAction
         variant="primary"
+        aria-label="完成"
+        title="完成"
+        className="@max-sm/page:w-8 @max-sm/page:px-0 @max-sm/page:pointer-coarse:w-9"
         disabled={!editor || copy.isPending || (conflict && sync.dirty)}
         onClick={() => void done()}
       >
-        完成
+        <CheckIcon className="size-4 @sm/page:hidden" />
+        <span className="@max-sm/page:hidden">完成</span>
       </HeaderTextAction>
     </div>,
   );
@@ -332,9 +355,11 @@ export default function DocumentEditor({
         confirmLabel="放弃修改"
       />
       {editor && (
-        <DocumentContext value={{ session, viewport, board }}>
-          <ProseSurface editor={editor} onView={(after) => addView(editor, after)} />
-        </DocumentContext>
+        <ChartStyleProvider style={preview ?? meta.chart_style}>
+          <DocumentContext value={{ session, viewport, board }}>
+            <ProseSurface editor={editor} onView={(after) => addView(editor, after)} />
+          </DocumentContext>
+        </ChartStyleProvider>
       )}
       <AddArtifactDialog
         board={session.base}

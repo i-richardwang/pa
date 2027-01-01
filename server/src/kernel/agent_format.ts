@@ -1,3 +1,4 @@
+import type { BoardView } from "../protocol/boards.ts";
 import {
   agentScope,
   ATTRIBUTION_SCOPE_CHANGED,
@@ -32,6 +33,11 @@ import type {
 } from "@pa/kernel";
 
 import { replayedComparison } from "./query.ts";
+
+/** Board tools edit content. The reader's rendering settings have no role in a prompt. */
+export function describeBoardForAgent({ chart_style: _, ...content }: BoardView) {
+  return content;
+}
 
 /** Rows a model reads whole; a longer result it reads the first `PREVIEW_ROW_LIMIT` of. */
 const INLINE_ROW_LIMIT = 100;

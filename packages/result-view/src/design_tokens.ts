@@ -1,4 +1,3 @@
-// 序列化图表配置只写入 light 值，暗色主题下由渲染端经 CHART_DARK_COLORS 映射到 dark。
 export type TokenPair = { readonly light: string; readonly dark: string };
 
 // 须与 tokens.css 中同名语义变量解析后的值一致（由 design_tokens.test.ts 校验）。
@@ -85,3 +84,15 @@ export const CHART_CHROME = {
 // Canvas 无法直接读取 CSS 变量，沿用 Cromma 的 --font-sans。
 export const FONT_FAMILY =
   "'Google Sans Flex Variable', ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif";
+
+// 深蓝与陶土领衔。各序位在两种阅读环境下保持相同的色相关系。
+export const MINERAL_SERIES: readonly TokenPair[] = [
+  { light: "#264d6a", dark: "#91bddb" },
+  { light: "#b35837", dark: "#ed9871" },
+  { light: "#267f78", dark: "#68c9b9" },
+  { light: "#80568c", dark: "#c797d4" },
+  { light: "#a67a22", dark: "#dfbd70" },
+  { light: "#506e9c", dark: "#8ea4ee" },
+  { light: "#984864", dark: "#ec8caf" },
+  { light: "#697d43", dark: "#b3c683" },
+];

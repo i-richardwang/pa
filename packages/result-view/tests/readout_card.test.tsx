@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { resolveChartStyle, STANDARD_STYLE } from "../src/chart_config.ts";
 import { RankRows } from "../src/components/RankRows.tsx";
 import type { Sign } from "@pa/kernel/protocol";
 import { expect, test } from "bun:test";
@@ -9,13 +10,15 @@ import { READOUT_RECORDS_ACTION, ReadoutCard } from "../src/components/ReadoutCa
 const rows = (count: number) =>
   Array.from({ length: count }, (_, i) => ({
     series: i,
-    color: "#3b6fdb",
+
     name: `系列${i}`,
     value: `${i}`,
   }));
 
 const card = (model: ReadoutModel, props: Partial<Parameters<typeof ReadoutCard>[0]> = {}) =>
-  renderHtml(<ReadoutCard model={model} dark={false} {...props} />);
+  renderHtml(
+    <ReadoutCard model={model} ink={resolveChartStyle(STANDARD_STYLE, false)} {...props} />,
+  );
 
 test("读数卡使用共享浮层背景和卡片档模糊，不另加底色和阴影", async () => {
   const html = await card({ header: "2026-07", rows: rows(2) });
@@ -66,7 +69,7 @@ test("当期值旁写出对照值、差值与相对变化", async () => {
     rows: [
       {
         series: 0,
-        color: "#3b6fdb",
+
         name: "2025 年",
         value: "1,000",
         compared: { reference: "1,200", diff: "−200", change: "−16.7%", sign: -1 },
@@ -76,7 +79,7 @@ test("当期值旁写出对照值、差值与相对变化", async () => {
   expect(html).toContain("−200");
   expect(html).toContain("对照 1,200");
   expect(html).toContain("−16.7%");
-  expect(html).toContain("background-color: #3b6fdb");
+  expect(html).toContain("background-color: #3a75bf");
   expect(html).toContain('data-delta-sign="-1"');
   expect(html).toContain("text-chart-negative");
   expect(html).not.toContain("text-chart-positive");
@@ -140,7 +143,7 @@ test("钉住的单行读数在分隔线下提供查看构成记录操作", () =>
   const { getByRole } = render(
     <ReadoutCard
       model={sole}
-      dark={false}
+      ink={resolveChartStyle(STANDARD_STYLE, false)}
       pinned
       onClose={() => {}}
       onRowClick={(target) => opened.push(target)}
@@ -155,7 +158,7 @@ test("钉住的单行读数在分隔线下提供查看构成记录操作", () =>
   expect(action.querySelector(".lucide-chevron-right")).toBeNull();
   cleanup();
 
-  const props = { dark: false, onRowClick: () => {} };
+  const props = { ink: resolveChartStyle(STANDARD_STYLE, false), onRowClick: () => {} };
   expect(renderHtml(<ReadoutCard model={sole} {...props} />)).not.toContain("readout-actions");
 });
 
@@ -169,7 +172,7 @@ test("钉住的多系列卡片用箭头标示可下钻的行，底部提示按�
   const hovered: (number | null)[] = [];
   const props = {
     model,
-    dark: false,
+    ink: resolveChartStyle(STANDARD_STYLE, false),
     onRowHover: (series: number | null) => hovered.push(series),
     onRowClick: (point: unknown) => opened.push(point),
   };
@@ -228,7 +231,7 @@ test("固定读数只有可下钻的系列提供按钮，多轨排行只打开�
   const read = render(
     <ReadoutCard
       pinned
-      dark={false}
+      ink={resolveChartStyle(STANDARD_STYLE, false)}
       model={{
         header: "",
         rows: [
@@ -246,14 +249,14 @@ test("固定读数只有可下钻的系列提供按钮，多轨排行只打开�
   cleanup();
   const rank = render(
     <RankRows
-      dark={false}
+      ink={resolveChartStyle(STANDARD_STYLE, false)}
       chart={{
         form: "bar",
         layout: "cartesian",
         categories: [{ key: "x", label: "研发", raw: "研发" }],
         series: ["在职", "离职"].map((name, i) => ({
           name,
-          color: "#000000",
+
           axis: 0,
           mark: "bar",
           values: [i + 1],

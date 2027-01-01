@@ -1,12 +1,13 @@
+import { customInk, similarSwatch } from "../src/compiler/color.ts";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "bun:test";
-import { CHART_DARK_COLORS } from "../src/chart_config.ts";
-import { seriesColorAt } from "../src/compiler/crystal_chart.ts";
+import { resolveChartStyle, STANDARD_STYLE } from "../src/chart_config.ts";
 
 import {
   CHART_CHROME,
   CHART_SERIES,
+  MINERAL_SERIES,
   FONT_FAMILY,
   type TokenPair,
   UI_TOKENS,
@@ -72,27 +73,12 @@ test("tokens.css and design_tokens.ts define the same values", async () => {
   ]);
 });
 
-test("the series palette feeds serialized options in order", () => {
-  assert.equal(new Set(CHART_SERIES.map((pair) => pair.light)).size, CHART_SERIES.length);
-  assert.deepEqual(
-    CHART_SERIES.map((_, i) => seriesColorAt(i)),
-    CHART_SERIES.map((pair) => pair.light),
-  );
-  assert.equal(seriesColorAt(CHART_SERIES.length), CHART_SERIES[0]!.light);
-});
-
-test("dark color map covers exactly the pairs that differ", () => {
-  assert.equal(CHART_DARK_COLORS[CHART_CHROME.surface.light], CHART_CHROME.surface.dark);
-  assert.equal(CHART_DARK_COLORS[CHART_CHROME.gridLine.light], CHART_CHROME.gridLine.dark);
-  for (const [light, dark] of Object.entries(CHART_DARK_COLORS)) {
-    assert.notEqual(dark, light, `${light} 的暗色值与浅色值相同`);
-  }
-  for (const pair of CHART_SERIES) {
-    assert.equal(CHART_DARK_COLORS[pair.light], pair.dark);
-  }
-  // 渲染端查表前会 toLowerCase，键必须为小写。
-  for (const key of Object.keys(CHART_DARK_COLORS)) {
-    assert.equal(key, key.toLowerCase());
+test("系列顺序和图表语义在明暗模式下不变", () => {
+  for (const mode of ["light", "dark"] as const) {
+    const ink = resolveChartStyle(STANDARD_STYLE, mode === "dark");
+    for (const [i, c] of CHART_SERIES.entries()) assert.equal(ink.series(i), c[mode]);
+    assert.equal(ink.series(CHART_SERIES.length), CHART_SERIES[0]![mode]);
+    for (const role of Object.values(CHART_CHROME)) assert.equal(ink.tone(role), role[mode]);
   }
 });
 
@@ -123,6 +109,7 @@ test("all series and semantic marks have WCAG contrast of at least 3:1", () => {
     const surface = luminance(CHART_CHROME.surface[theme]);
     for (const pair of [
       ...CHART_SERIES,
+      ...MINERAL_SERIES,
       ...Object.entries(UI_TOKENS)
         .filter(([key]) => key.startsWith("chart-"))
         .map(([, v]) => v),
@@ -171,24 +158,115 @@ test("红绿色觉模拟下，前四个系列两两有别，扩展序列相邻�
     ],
   ]) {
     for (const theme of ["light", "dark"] as const) {
-      const colors = CHART_SERIES.map((pair) => {
-        const rgb = linearRgb(pair[theme]);
-        return matrix.map((row) =>
-          Math.max(
-            0,
-            Math.min(
-              1,
-              row.reduce((v, k, i) => v + k * rgb[i], 0),
+      for (const palette of [CHART_SERIES, MINERAL_SERIES]) {
+        const colors = palette.map((pair) => {
+          const rgb = linearRgb(pair[theme]);
+          return matrix.map((row) =>
+            Math.max(
+              0,
+              Math.min(
+                1,
+                row.reduce((v, k, i) => v + k * rgb[i], 0),
+              ),
             ),
-          ),
-        );
-      });
-      for (const [i, a] of colors.entries()) {
-        for (const [j, b] of colors.entries()) {
-          if (j <= i || (j >= 4 && j !== i + 1 && !(i === 0 && j === colors.length - 1))) continue;
-          assert.ok(Math.hypot(...a.map((v, k) => v - b[k])) >= 0.08, `${theme}: ${i}, ${j}`);
+          );
+        });
+        for (const [i, a] of colors.entries()) {
+          for (const [j, b] of colors.entries()) {
+            if (j <= i || (j >= 4 && j !== i + 1 && !(i === 0 && j === colors.length - 1)))
+              continue;
+            assert.ok(Math.hypot(...a.map((v, k) => v - b[k])) >= 0.08, `${theme}: ${i}, ${j}`);
+          }
         }
       }
     }
+  }
+});
+
+test("恢复预设色不改变深色版本，自定义色在深色画布保留对比和明度层次", () => {
+  for (const pair of [...CHART_SERIES, ...MINERAL_SERIES])
+    assert.deepEqual(customInk(pair.light.toUpperCase()), pair);
+  for (const [a, b] of [
+    ["#006000", "#008000"],
+    ["#006060", "#008080"],
+    ["#606000", "#808000"],
+    ["#000000", "#111111"],
+  ] as const) {
+    const first = customInk(a)!.dark,
+      second = customInk(b)!.dark;
+    assert.ok(luminance(first) < luminance(second));
+    for (const color of [first, second]) {
+      const contrast = (luminance(color) + 0.05) / (luminance(CHART_CHROME.surface.dark) + 0.05);
+      assert.ok(contrast > 6 && contrast < 9);
+      assert.ok(!color.slice(1).match(/../g)!.includes("ff"));
+    }
+  }
+  assert.equal(customInk("var(--red)"), null);
+  for (const hex of ["#000000", "#315f55", "#ff0000", "#0044FF", "#777777"]) {
+    const pair = customInk(hex)!;
+    assert.equal(pair.light, hex.toLowerCase());
+    assert.ok((luminance(pair.dark) + 0.05) / (luminance(CHART_CHROME.surface.dark) + 0.05) > 6);
+  }
+  assert.notEqual(customInk("#222222")!.dark, customInk("#777777")!.dark);
+});
+
+test("简报小字和刊物反白标签在两种底色下至少达到 4.5:1 对比度", () => {
+  for (const pair of [
+    ...CHART_SERIES,
+    ...MINERAL_SERIES,
+    customInk("#ff0000")!,
+    customInk("#008c45")!,
+  ]) {
+    for (const dark of [false, true]) {
+      const { accent } = resolveChartStyle({ design: "briefing", palette: [pair.light] }, dark);
+      const a = luminance(accent),
+        b = luminance(CHART_CHROME.surface[dark ? "dark" : "light"]);
+      assert.ok((Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05) >= 4.5, accent);
+    }
+  }
+});
+
+test("自定义夜间配色整组分配，保留预设色、原始输入和示例的一致性", () => {
+  const palette = CHART_SERIES.map((p) => p.light);
+  palette[0] = "#2b00c9";
+  assert.equal(customInk(palette[0])!.dark, CHART_SERIES[6]!.dark);
+  const style = { ...STANDARD_STYLE, palette };
+  const night = resolveChartStyle(style, true);
+  const day = resolveChartStyle(style, false);
+  assert.deepEqual(
+    palette.map((_, i) => day.series(i)),
+    palette,
+  );
+  assert.deepEqual(night.palette.slice(1), CHART_SERIES.slice(1));
+  const rgb = (hex: string) =>
+    hex
+      .slice(1)
+      .match(/../g)!
+      .map((x) => Number.parseInt(x, 16));
+  const gap = rgb(night.series(0)).map((v, i) => v - rgb(night.series(6))[i]!);
+  assert.ok(Math.hypot(...gap) >= 45);
+  for (const [i, color] of palette.entries()) {
+    assert.equal(night.sample(i).series(0), night.series(i));
+    assert.equal(night.palette[i]!.light, color);
+  }
+  assert.equal(similarSwatch(palette, 0), -1);
+  assert.equal(similarSwatch(palette.with(0, "#7458b1"), 0), 6);
+});
+
+test("密集色阶保持深色对比和各系列独立，分配不依赖输入顺序", () => {
+  for (const palette of [
+    ["#006000", "#008000", ...MINERAL_SERIES.slice(2).map((p) => p.light)],
+    ["#4b43c5", "#2f49e7", "#5d5dd6", "#4839f3", "#b77880", "#2614f4", "#da0f1d", "#697d43"],
+    Array.from({ length: 8 }, (_, i) => `#2${i}43ab`),
+    Array.from({ length: 8 }, (_, i) => `#00000${i}`),
+  ]) {
+    const ink = resolveChartStyle({ ...STANDARD_STYLE, palette }, true);
+    const colors = ink.palette.map((p) => p.dark);
+    assert.equal(new Set(colors).size, 8);
+    for (const dark of colors)
+      assert.ok((luminance(dark) + 0.05) / (luminance(CHART_CHROME.surface.dark) + 0.05) >= 4.5);
+    const reversed = resolveChartStyle({ ...STANDARD_STYLE, palette: palette.toReversed() }, true);
+    assert.deepEqual(ink.palette, reversed.palette.toReversed());
+    if (palette[0] === "#006000") assert.ok(luminance(ink.series(0)) < luminance(ink.series(1)));
   }
 });

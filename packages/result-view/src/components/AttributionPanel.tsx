@@ -1,3 +1,4 @@
+import { useChartInk } from "../chart_config.ts";
 import {
   type AttributionColumnRole,
   attributionHeadline,
@@ -88,6 +89,7 @@ function ContributionRows({
   /** The columns behind the figure are asked for. */
   open: boolean;
 }) {
+  const ink = useChartInk();
   const { figure, signed, columns, rows } = table;
   const sizes = rows.map((r) => r.size);
   const extent = Math.max(...sizes.map(Math.abs)) || 1;
@@ -157,13 +159,14 @@ function ContributionRows({
                 </td>
                 <td aria-hidden="true" className={`w-full min-w-20 ${NARROW.bar}`}>
                   <DivergingBar
+                    shape={ink.bar.rank}
                     value={sign ? size : 0}
                     extent={extent}
                     diverging={diverging}
                     color={
-                      signed || size < 0
+                      signed || diverging
                         ? `var(--chart-${size < 0 ? "negative" : "positive"})`
-                        : "var(--blue-base)"
+                        : ink.series(0)
                     }
                     thickness={BAR}
                   />

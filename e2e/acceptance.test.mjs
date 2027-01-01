@@ -3707,9 +3707,31 @@ async function verifyAgentReportEdit(page) {
   assert.deepEqual(await paragraphs.allTextContents(), [reportOriginal, reportOriginal]);
   const draft = "接下来看看人员结构";
   await composer.fill(draft);
-  await button(proposal, "应用修改").click();
+  // The author's unsaved style preview must coexist with an incoming prose revision.
+  const revision = Promise.withResolvers();
+  const pause = async (route) => {
+    await revision.promise;
+    await route.continue();
+  };
+  const styles = page.getByRole("dialog", { name: "图表风格" });
+  await page.route("**/_serverFn/*", pause);
+  try {
+    await button(proposal, "应用修改").click();
+    await button(page, "图表风格").click();
+    await styles.getByRole("radio", { name: "刊物" }).click();
+    assert.deepEqual(await paragraphs.allTextContents(), [reportOriginal, reportOriginal]);
+  } finally {
+    revision.resolve();
+    await page.unrouteAll({ behavior: "wait" });
+  }
   await proposal.getByText("已完成", { exact: true }).waitFor();
   await field.getByText(reportRevision, { exact: true }).waitFor();
+  assert.equal(
+    await styles.getByRole("radio", { name: "刊物" }).getAttribute("aria-checked"),
+    "true",
+  );
+  await button(styles, "应用").click();
+  await page.getByText("已保存", { exact: true }).waitFor();
   assert.deepEqual(await paragraphs.allTextContents(), [reportOriginal, reportRevision]);
   assert.equal(await composer.inputValue(), draft);
 
@@ -3975,6 +3997,258 @@ async function verifyArchivedDraft(page, errors) {
   } finally {
     await second.close();
   }
+}
+
+async function verifyChartStyle(page, report) {
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.setViewportSize({ width: 1280, height: 820 });
+  await page.goto(`/boards/${report.id}`);
+  const title = "组织健康快照（定稿）";
+  const tile = page.getByRole("region", { name: title });
+  const mark = tile.locator("[data-bar]").first();
+  const paint = (bar = mark) =>
+    bar.evaluate((el) => [el.style.backgroundColor, el.style.borderRadius]);
+  const original = await paint();
+  await button(page, "编辑").click();
+  const trigger = button(page, "图表风格");
+  const picker = page.getByRole("dialog", { name: "图表风格" });
+  const choose = (name) => picker.getByRole("radio", { name, exact: true }).click();
+  const apply = button(picker, "应用");
+  const editor = page.getByLabel("内容（支持 Markdown）");
+  await editor.and(page.locator(":focus")).waitFor();
+  await mark.waitFor();
+  const node = await mark.elementHandle();
+  const requests = [];
+  const record = (req) => requests.push(decodeURIComponent(req.url()) + (req.postData() ?? ""));
+  page.on("request", record);
+  await trigger.click();
+  await choose("刊物");
+  const editorial = await paint();
+  assert.equal(editorial[0], original[0]);
+  assert.notEqual(editorial[1], original[1]);
+  await choose("简报");
+  const briefing = await paint();
+  assert.equal(briefing[0], original[0]);
+  assert.equal(new Set([original[1], editorial[1], briefing[1]]).size, 3);
+  const sample = picker.locator("svg text");
+  await sample.filter({ hasText: /^58$/ }).waitFor();
+  await choose("刊物");
+  assert.equal(await sample.filter({ hasText: /^58$/ }).count(), 0);
+  await page.keyboard.press("Escape");
+  await trigger.and(page.locator(":focus")).waitFor();
+  assert.deepEqual(await paint(), original);
+  await trigger.click();
+  await choose("简报");
+  await choose("墨蓝");
+  const checked = (name) =>
+    picker.getByRole("radio", { name, exact: true, checked: true }).waitFor();
+  await button(picker, "系列 1 配色").click();
+  await checked("墨蓝");
+  const blue = await paint();
+  assert.notEqual(blue[0], briefing[0]);
+  assert.equal(blue[1], briefing[1]);
+  await choose("自定义");
+  const field = picker.getByLabel("浅色色值");
+  await field.fill("#31");
+  assert.ok(await apply.isDisabled());
+  assert.equal(await field.getAttribute("aria-invalid"), "false");
+  await field.fill("#ffffff");
+  assert.ok(await apply.isDisabled());
+  assert.deepEqual(await paint(), blue);
+  await field.press("Escape");
+  assert.ok(await picker.isVisible());
+  assert.equal((await field.inputValue()).toLowerCase(), "#264d6a");
+  await field.fill("#B35837");
+  assert.ok(await apply.isDisabled());
+  await button(picker, "还原").click();
+  assert.ok(await apply.isEnabled());
+  await field.fill("#008000");
+  await button(picker, "系列 2 配色").click();
+  await field.fill("#006000");
+  assert.ok(await apply.isEnabled());
+  await picker.getByText("系列 2 示例").waitFor();
+  await field.fill("#B35837");
+  await button(picker, "系列 1 配色").click();
+  await field.fill(" 315F55 ");
+  const custom = await paint();
+  assert.equal(custom[0], "rgb(49, 95, 85)");
+  await choose("标准");
+  assert.deepEqual(await paint(), [custom[0], original[1]]);
+  await choose("经典");
+  await button(picker, "系列 2 配色").click();
+  await checked("经典");
+  await field.fill("#7458b1");
+  await picker.getByText(/与系列 7 颜色接近/).waitFor();
+  await field.fill("#2B00C9");
+  await checked("自定义");
+  const swatch = (i) => button(picker, `系列 ${i} 配色`).locator("span[style]");
+  const light = await swatch(7).evaluate((el) => el.style.backgroundColor);
+  const theme = async (colorScheme) => {
+    await page.emulateMedia({ colorScheme });
+    await page.waitForFunction(
+      ({ ref, day }) => {
+        const el = document.querySelector('[aria-label="系列 7 配色"] span[style]');
+        return el && (el.style.backgroundColor === ref) === day;
+      },
+      { ref: light, day: colorScheme === "light" },
+    );
+  };
+  await theme("dark");
+  const second = await swatch(2).evaluate((el) => el.style.backgroundColor);
+  assert.notEqual(second, await swatch(7).evaluate((el) => el.style.backgroundColor));
+  await page.waitForFunction(
+    (color) =>
+      Array.from(
+        document.querySelectorAll('[aria-label="图表风格"][role="dialog"] svg path[stroke]'),
+      ).some((line) => getComputedStyle(line).stroke === color),
+    second,
+  );
+  await theme("light");
+  await button(picker, "系列 1 配色").click();
+  await field.fill("#315F55");
+  await choose("经典");
+  assert.deepEqual(await paint(), original);
+  await choose("简报");
+  await button(picker, "系列 1 配色").click();
+  await checked("经典");
+  await choose("自定义");
+  await checked("自定义");
+  assert.equal((await field.inputValue()).toLowerCase(), "#315f55");
+  assert.deepEqual(await paint(), custom);
+  assert.ok(!requests.some((r) => r.includes("chart_style")));
+  await apply.click();
+  await page.getByText("已保存", { exact: true }).waitFor();
+  page.off("request", record);
+  const writes = requests.filter((r) => r.includes("chart_style"));
+  assert.equal(writes.length, 1);
+  assert.ok(!writes[0].includes('"tiles"'), "只改风格不重写正文");
+  assert.ok(!requests.some((r) => r.includes("tile_id")), "选择风格不应重新查询视图");
+  assert.ok(await node.evaluate((el) => el.isConnected), "预览与保存应保留原图表");
+  await button(page, "完成").click();
+  await trigger.waitFor({ state: "hidden" });
+  await page.reload();
+  assert.deepEqual(await paint(), custom);
+  await boardAction(page, "演示");
+  await button(page, /退出演示/).waitFor();
+  assert.deepEqual(await paint(), custom);
+  await tile.hover();
+  await button(tile, `放大查看：${title}`).click();
+  const zoom = page.getByRole("dialog", { name: `${title} · 全屏预览` });
+  assert.deepEqual(await paint(zoom.locator("[data-bar]").first()), custom);
+  await page.keyboard.press("Escape");
+  await zoom.waitFor({ state: "hidden" });
+  await page.keyboard.press("Escape");
+  await button(page, "编辑").click();
+  await page.emulateMedia({ colorScheme: "dark" });
+  const back = page.getByRole("navigation", { name: "面包屑" }).getByRole("link", { name: "看板" });
+  for (const width of [390, 340, 320]) {
+    await page.setViewportSize({ width, height: 640 });
+    await back.click({ trial: true });
+    assert.ok(
+      await back.evaluate((el) => {
+        const { left, right, top } = el.getBoundingClientRect();
+        return el.contains(document.elementFromPoint(right - 2, top + 16)) && right - left >= 24;
+      }),
+      `${width}px 下返回入口应完整可用`,
+    );
+  }
+  await trigger.click();
+  await checked("自定义");
+  await field.waitFor();
+  assert.equal((await field.inputValue()).toLowerCase(), "#315f55");
+  assert.ok(await picker.evaluate((el) => el.scrollWidth === el.clientWidth));
+  assert.notEqual((await paint())[0], custom[0]);
+  assert.equal(
+    await picker.getByRole("radio", { name: "简报" }).getAttribute("aria-checked"),
+    "true",
+  );
+  await choose("标准");
+  await choose("经典");
+  await apply.click();
+  await button(page, "完成").click();
+  await button(page, "编辑").waitFor();
+  await page.emulateMedia({ colorScheme: null });
+  await page.reload();
+  assert.deepEqual(await paint(), original);
+}
+
+async function verifyTrendStyle(page, mcpCall) {
+  const call = async (name, args) => {
+    const { result } = await mcpCall("tools/call", { name, arguments: args });
+    assert.ok(
+      result.structuredContent && !result.isError,
+      JSON.stringify(result.content).slice(0, 500),
+    );
+    return result.structuredContent;
+  };
+  const { run_id } = await call("query", {
+    metrics: ["monthly_hires"],
+    group_by: [],
+    clock: "2026-04..2026-11",
+    present: false,
+  });
+  const { board_id } = await call("board", {
+    action: "create",
+    layout_mode: "document",
+    title: "趋势样式验收",
+    tiles: ["line", "bar"].map((mark) => ({
+      run_id,
+      presentation: {
+        default_view: "chart",
+        plot: { kind: "series", layers: [{ measure: "hire_count", mark }] },
+      },
+    })),
+  });
+  await page.goto(`/boards/${board_id}`);
+  const canvas = page.locator('[data-slot="chart-canvas"]');
+  const current = canvas.locator("[data-current=true]");
+  await canvas.nth(1).waitFor();
+  assert.equal(await current.count(), 0);
+  await button(page, "编辑").click();
+  await button(page, "图表风格").click();
+  const picker = page.getByRole("dialog", { name: "图表风格" });
+  await picker.getByRole("radio", { name: "简报" }).click();
+  await button(picker, "应用").click();
+  await button(page, "完成").click();
+  await button(page, "编辑").waitFor();
+  const checkPeriod = async (i, label) => {
+    await canvas.nth(i).locator("[data-current=true]").filter({ hasText: label }).waitFor();
+    assert.equal(await canvas.nth(i).locator("[data-current=true]").textContent(), label);
+  };
+  for (const i of [0, 1]) {
+    await checkPeriod(i, "11月");
+    const slider = page.getByRole("slider", { name: "读数时点" }).nth(i);
+    await slider.press("ArrowLeft");
+    await checkPeriod(i, "10月");
+    assert.equal(await slider.getAttribute("aria-valuetext"), "2026年10月");
+  }
+  const slider = page.getByRole("slider", { name: "读数时点" }).first();
+  await slider.press("Home");
+  await checkPeriod(0, "2026年4月");
+  const line = canvas.first();
+  const cursor = line.locator('svg path[transform][fill="#3a75bf"]');
+  await cursor.waitFor();
+  assert.equal(await line.locator('svg path[fill="#fafafa"][stroke="#3a75bf"]').count(), 0);
+  await slider.press("End");
+  await slider.press("ArrowLeft");
+  await page.setViewportSize({ width: 360, height: 780 });
+  await line.locator("[data-current=true]").waitFor({ state: "hidden" });
+  await cursor.waitFor();
+  assert.equal(await slider.getAttribute("aria-valuetext"), "2026年10月");
+  assert.equal(await line.locator("svg text").filter({ hasText: /^32$/ }).count(), 0);
+  await page.setViewportSize({ width: 430, height: 780 });
+  await canvas.first().getByText("2026年", { exact: true }).waitFor();
+  await checkPeriod(0, "10月");
+  await checkPeriod(1, "10月");
+  await page.setViewportSize({ width: 1440, height: 960 });
+  await boardAction(page, "复制看板");
+  await page.waitForURL((url) => url.pathname !== `/boards/${board_id}`);
+  await checkPeriod(0, "11月");
+  await boardAction(page, "定稿");
+  const freeze = page.getByRole("dialog", { name: "定稿", exact: true });
+  await button(freeze, "另存为定稿").click();
+  await page.getByText("已定稿").first().waitFor();
+  await checkPeriod(1, "11月");
 }
 
 async function verifyReportContinuity(page, report) {
@@ -7093,6 +7367,7 @@ async function main() {
     await verifyCompactControls(responsive);
     await verifyExploreContinuity(responsive);
     console.log("✓ 探索窄屏首列数值、切卡反馈、返回筛选与助手焦点");
+    await verifyChartStyle(responsive, report);
     await verifyReportContinuity(responsive, report);
     console.log("✓ 窄屏报告目录、读写位置与演示退出层级");
     await responsive.setViewportSize({ width: 1100, height: 790 });
@@ -7182,6 +7457,8 @@ async function main() {
       "✓ Unified /mcp: console record links, no inspect_records, cryptographic widget_token, rerun token minting, widget token relay & attribution",
     );
 
+    await verifyTrendStyle(admin, mcpCall);
+    console.log("✓ 报告折线与柱图同步读数、紧凑年份、复制及定稿");
     await verifyMultiVintageDriftAndUpgrade(admin, report, briefBoard, publication, mcpCall);
     console.log(
       "✓ Multi-vintage publication switch: drift detection, numeric delta sheet, single-tile upgrade & reload isolation",

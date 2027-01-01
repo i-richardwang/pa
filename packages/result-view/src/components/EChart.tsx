@@ -16,7 +16,8 @@ import { readoutModel, type ReadoutModel } from "../compiler/readout.ts";
 import { chartColumn, FLOW_CHART_HEIGHT, TILE_CHART_HEIGHT, type StageHeight } from "../scene.ts";
 import { useEscapeLayer, useOutsidePress } from "../theme/dismiss.ts";
 import { observeElementSize } from "../theme/element_size.ts";
-import { useDarkTheme } from "../theme/use_dark_theme.ts";
+import { CHART_CHROME } from "../design_tokens.ts";
+import { useChartInk, type ChartInk } from "../chart_config.ts";
 import { drillUnit, type DrillValue } from "../view_edit.ts";
 import { ChartLegend, type MeasureEntryRender } from "./ChartLegend.tsx";
 import { RankRows } from "./RankRows.tsx";
@@ -263,7 +264,7 @@ function useFloatingPresence<T>(
 
 function ReadoutLayer({
   chart,
-  dark,
+  ink,
   readout,
   pinned,
   bounds,
@@ -274,7 +275,7 @@ function ReadoutLayer({
   onOpenPoint,
 }: {
   chart: ChartModel;
-  dark: boolean;
+  ink: ChartInk;
   readout: Readout | null;
   card: React.RefObject<HTMLDivElement | null>;
   pointer: React.RefObject<Pointer>;
@@ -305,7 +306,7 @@ function ReadoutLayer({
     >
       <ReadoutCard
         model={held.model}
-        dark={dark}
+        ink={ink}
         pinned={pinned}
         onClose={onClose}
         onRowHover={onFocus}
@@ -329,26 +330,26 @@ type ViewChartCanvasProps = {
 };
 
 export function ViewChartCanvas(props: ViewChartCanvasProps) {
-  const dark = useDarkTheme();
+  const ink = useChartInk();
   return (
     <>
       {props.seriesPicker && (
         <div className="flex shrink-0 justify-end pb-2">{props.seriesPicker}</div>
       )}
       {props.chart.layout === "rank" ? (
-        <RankRows {...props} dark={dark} />
+        <RankRows {...props} ink={ink} />
       ) : props.chart.temporal ? (
-        <EChartSurface {...props} dark={dark} />
+        <EChartSurface {...props} ink={ink} />
       ) : (
-        <CategoryCanvas {...props} dark={dark} />
+        <CategoryCanvas {...props} ink={ink} />
       )}
     </>
   );
 }
 
 /** Categories side by side while each has room for its name; single-axis bar charts fold to rows otherwise, while lines/dual-axis/points scroll horizontally to stay faithful. */
-function CategoryCanvas(props: ViewChartCanvasProps & { dark: boolean }) {
-  const { chart, dark } = props;
+function CategoryCanvas(props: ViewChartCanvasProps & { ink: ChartInk }) {
+  const { chart, ink } = props;
   const canFoldToRank = chart.axes.length === 1 && chart.series.every((s) => s.mark === "bar");
   const frame = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
@@ -381,7 +382,7 @@ function CategoryCanvas(props: ViewChartCanvasProps & { dark: boolean }) {
         <>
           <ChartLegend
             chart={chart}
-            dark={dark}
+            ink={ink}
             focused={focused}
             onFocus={setFocused}
             measureEntry={props.measureEntry}
@@ -393,20 +394,144 @@ function CategoryCanvas(props: ViewChartCanvasProps & { dark: boolean }) {
   );
 }
 
+function useChartCanvas() {
+  const container = useRef<HTMLDivElement>(null);
+  const instance = useRef<echarts.ECharts | null>(null);
+  const [viewport, setViewport] = useState<Viewport | null>(null);
+  useIsomorphicLayoutEffect(() => {
+    const el = container.current;
+    if (!el) return;
+    const created = echarts.init(el, null, { renderer: "svg" });
+    instance.current = created;
+    const unwatch = observeChart(el, (next) => {
+      created.resize();
+      setViewport(next);
+    });
+    return () => {
+      unwatch();
+      instance.current = null;
+      created.dispose();
+    };
+  }, []);
+  return { container, instance, viewport };
+}
+
+const SAMPLE: ChartModel = {
+  form: "line",
+  layout: "cartesian",
+  temporal: true,
+  categories: ["1月", "2月", "3月", "4月", "5月"].map((label) => ({
+    label,
+    key: label,
+    raw: label,
+  })),
+  axes: [{ title: "人数" }],
+  series: [{ name: "人数", axis: 0, mark: "line", values: [24, 58, 42, 76, 86] }],
+  latest: { index: 4, label: "5月" },
+};
+
+function useTimeline(chart: ChartModel, viewport: Viewport | null, ink: ChartInk) {
+  return useMemo(() => {
+    if (!chart.temporal || !viewport || !chart.categories.length) return;
+    const { grid, plot, tracks, direct, time } = chartLayout(chart, viewport, ink.labels);
+    const band = chart.series.some((s) => s.mark === "bar");
+    const step = plot.width / Math.max(1, chart.categories.length - (band ? 0 : 1));
+    return {
+      grid,
+      step,
+      width: band ? Math.max(1, step * 0.86) : 1,
+      start: grid.left + (band ? step / 2 : 0),
+      split: tracks !== undefined,
+      periods: direct
+        ? time?.labels.map((name, i) => ({ name, key: chart.categories[i]!.key }))
+        : undefined,
+    };
+  }, [chart, viewport, ink.labels]);
+}
+
+// One cursor for the plot and the readout. Moving it never rebuilds the chart.
+function PeriodLabels({
+  timeline,
+  selected,
+  ink,
+}: {
+  timeline: ReturnType<typeof useTimeline>;
+  selected: number;
+  ink: ChartInk;
+}) {
+  if (!timeline?.periods) return null;
+  return (
+    <div
+      aria-hidden="true"
+      className="pointer-events-none absolute inset-x-0 text-center text-xs leading-4"
+      style={{ bottom: timeline.grid.bottom - 7 }}
+    >
+      {timeline.periods.map(({ name, key }, i) => {
+        const [period, year] = name.split("\n");
+        const active = selected === i;
+        return (
+          <span
+            key={key}
+            className="absolute flex -translate-x-1/2 flex-col items-center whitespace-nowrap"
+            style={{
+              left: timeline.start + i * timeline.step,
+              color: ink.tone(CHART_CHROME.axisText),
+            }}
+          >
+            <span
+              data-current={active || undefined}
+              className="rounded-full px-1.5 py-px"
+              style={
+                active
+                  ? { background: ink.accent, color: ink.tone(CHART_CHROME.surface) }
+                  : undefined
+              }
+            >
+              {period}
+            </span>
+            {year && <span className="text-[11px]">{year}</span>}
+          </span>
+        );
+      })}
+    </div>
+  );
+}
+
+/** A static example, using the very same layout and series as a report. */
+export function ChartStyleSample({ ink }: { ink: ChartInk }) {
+  const { container, instance, viewport } = useChartCanvas();
+  useIsomorphicLayoutEffect(() => {
+    if (!viewport || !instance.current) return;
+    const option = chartOption(SAMPLE, { ink, viewport, reducedMotion: true });
+    instance.current.setOption({ ...option, tooltip: { show: false } }, { notMerge: true });
+    if (ink.line.points === "cursor")
+      instance.current.dispatchAction({ type: "highlight", dataIndex: SAMPLE.latest!.index });
+  }, [instance, viewport, ink]);
+  const timeline = useTimeline(SAMPLE, viewport, ink);
+  return (
+    <div
+      aria-hidden="true"
+      className="pointer-events-none relative h-32 w-full rounded-lg"
+      style={{ background: ink.tone(CHART_CHROME.surface) }}
+    >
+      <div className="absolute inset-0" ref={container} />
+      <PeriodLabels timeline={timeline} selected={SAMPLE.latest!.index} ink={ink} />
+    </div>
+  );
+}
+
 function EChartSurface({
   chart,
   onPointClick,
   onLabelClick,
   canClickNullLabel = false,
   labelClickTitle,
-  dark,
+  ink,
   height,
   measureEntry,
-}: ViewChartCanvasProps & { dark: boolean }) {
+}: ViewChartCanvasProps & { ink: ChartInk }) {
   const block = useRef<HTMLDivElement>(null);
-  const container = useRef<HTMLDivElement>(null);
-  const instance = useRef<echarts.ECharts | null>(null);
-  const [viewport, setViewport] = useState<Viewport | null>(null);
+  const { container, instance, viewport } = useChartCanvas();
   const [bounds, setBounds] = useState({ width: 0, height: 0 });
   const [legendFocus, setLegendFocus] = useState<number | null>(null);
   const [cardFocus, setCardFocus] = useState<number | null>(null);
@@ -457,9 +582,8 @@ function EChartSurface({
   useEffect(() => {
     const el = container.current;
     if (!el) return;
-    // 须显式指定 renderer: "svg"，echarts.init 默认仍使用 canvas
-    const created = echarts.init(el, null, { renderer: "svg" });
-    instance.current = created;
+    const created = instance.current;
+    if (!created) return;
     watchLabelClicks(
       created as LabelSource,
       () => labels.current.categories,
@@ -485,13 +609,13 @@ function EChartSurface({
     return () => {
       releaseLabelHover();
       el.removeAttribute("title");
-      instance.current = null;
-      created.dispose();
     };
-  }, []);
+  }, [container, instance]);
 
   const pinnedIndex = pinned?.index ?? null;
-  const periodIndex = chart.temporal ? index : null;
+  const timeline = useTimeline(chart, viewport, ink);
+  const selected = index ?? chart.latest?.index ?? chart.categories.length - 1;
+  const periodIndex = chart.temporal ? (ink.line.points === "cursor" ? selected : index) : null;
   // ECharts 重建后需要恢复系列焦点、固定读数与时间图当前时点。
   const overlay = useRef({ focused, pinnedIndex, periodIndex });
   overlay.current = { focused, pinnedIndex, periodIndex };
@@ -505,7 +629,7 @@ function EChartSurface({
     if (!current || !viewport) return;
     container.current?.removeAttribute("title");
     const state: RenderState = {
-      dark,
+      ink,
       viewport,
       labelAction,
       reducedMotion:
@@ -526,26 +650,26 @@ function EChartSurface({
       current.dispatchAction({ type: "highlight", dataIndex: active.periodIndex });
     }
     appliedPeriod.current = active.periodIndex;
-  }, [chart, dark, viewport, labelAction]);
+  }, [chart, ink, viewport, labelAction, instance, container]);
   useEffect(() => {
     if (!viewport || appliedFocus.current === focused) return;
-    instance.current?.setOption(focusPatch(chart, focused, { dark, viewport }) as EChartOption);
+    instance.current?.setOption(focusPatch(chart, focused, { ink, viewport }) as EChartOption);
     // ECharts 更新系列时会回收临时高亮点，重新点亮同一期。
     if (chart.temporal && appliedPeriod.current !== null)
       instance.current?.dispatchAction({ type: "highlight", dataIndex: appliedPeriod.current });
     appliedFocus.current = focused;
-  }, [chart, dark, viewport, focused]);
+  }, [chart, ink, viewport, focused, instance]);
   useEffect(() => {
     const current = instance.current;
     if (!current || appliedPin.current === pinnedIndex) return;
     current.setOption(pinPatch(pinnedIndex !== null) as EChartOption);
     applyPin(current, pinnedIndex);
     appliedPin.current = pinnedIndex;
-  }, [pinnedIndex]);
+  }, [pinnedIndex, instance]);
 
   useEffect(
     () => (chart.temporal ? undefined : subscribeReadout(instance.current, setIndex)),
-    [chart.temporal],
+    [chart.temporal, instance],
   );
 
   useEffect(() => {
@@ -558,16 +682,7 @@ function EChartSurface({
       current.dispatchAction({ type: "highlight", dataIndex: periodIndex });
     }
     appliedPeriod.current = periodIndex;
-  }, [viewport, periodIndex]);
-
-  useEffect(() => {
-    const el = container.current;
-    if (!el) return;
-    return observeChart(el, (next) => {
-      instance.current?.resize();
-      setViewport({ width: next.width, height: next.height });
-    });
-  }, []);
+  }, [viewport, periodIndex, instance]);
 
   useEffect(() => {
     const el = block.current;
@@ -593,20 +708,6 @@ function EChartSurface({
     });
   };
 
-  const timeline = useMemo(() => {
-    if (!chart.temporal || !viewport || !chart.categories.length) return;
-    const { grid, plot, tracks } = chartLayout(chart, viewport);
-    const band = chart.series.some((s) => s.mark === "bar");
-    const step = plot.width / Math.max(1, chart.categories.length - (band ? 0 : 1));
-    return {
-      grid,
-      step,
-      width: band ? Math.max(1, step * 0.86) : 1,
-      start: grid.left + (band ? step / 2 : 0),
-      split: tracks !== undefined,
-    };
-  }, [chart, viewport]);
-  const selected = periodIndex ?? chart.latest?.index ?? chart.categories.length - 1;
   const selectAt = (event: { clientX: number; currentTarget: HTMLDivElement }) => {
     if (!timeline?.step) return;
     const x = event.clientX - event.currentTarget.getBoundingClientRect().left;
@@ -620,7 +721,7 @@ function EChartSurface({
   const legend = (
     <ChartLegend
       chart={chart}
-      dark={dark}
+      ink={ink}
       focused={focused}
       onFocus={setLegendFocus}
       measureEntry={measureEntry}
@@ -637,7 +738,7 @@ function EChartSurface({
       <div
         data-slot="chart-canvas"
         data-tracks={timeline?.split ? 2 : 1}
-        className={height ? "relative min-h-28 w-full flex-1" : "relative w-full"}
+        className={height ? "relative isolate min-h-28 w-full flex-1" : "relative isolate w-full"}
         style={
           height
             ? {
@@ -661,10 +762,11 @@ function EChartSurface({
           onMouseMove={chart.temporal ? undefined : trackPointer}
           ref={container}
         />
-        {timeline && (
+        <PeriodLabels timeline={timeline} selected={selected} ink={ink} />
+        {timeline && !timeline.periods && (
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute rounded-sm bg-trans-5"
+            className="pointer-events-none absolute -z-1 rounded-sm bg-trans-5"
             style={{
               top: timeline.grid.top,
               bottom: timeline.grid.bottom,
@@ -682,7 +784,7 @@ function EChartSurface({
           card={card}
           pointer={pointer}
           chart={chart}
-          dark={dark}
+          ink={ink}
           readout={readout}
           pinned={pinned !== null}
           bounds={bounds}

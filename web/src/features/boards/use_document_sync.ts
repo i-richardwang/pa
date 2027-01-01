@@ -7,11 +7,19 @@ import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { errorText } from "#/lib/errors";
 import { usePinRunMutation, useUpdateBoardMutation } from "#/queries";
 import type { ViewChoice } from "./AddArtifactDialog";
+import { sameStyle } from "./chart_style";
 import { DocumentSession } from "./document_session";
 import { documentContent } from "./prose";
 
 export type Insertion = { transaction: Transaction; key: string };
-type Metadata = { title: string; description: string };
+function metadata(board: BoardView) {
+  return {
+    title: board.title,
+    description: board.description ?? "",
+    chart_style: board.chart_style,
+  };
+}
+type Metadata = ReturnType<typeof metadata>;
 type Draft = { doc: Node; meta: Metadata };
 
 function endComposition(editor: Editor) {
@@ -29,7 +37,7 @@ function endComposition(editor: Editor) {
  * never the selection or the history. */
 export function useDocumentSync(board: BoardView) {
   const [session] = useState(() => new DocumentSession(board));
-  const [meta, setMeta] = useState({ title: board.title, description: board.description ?? "" });
+  const [meta, setMeta] = useState(() => metadata(board));
   const draft = useRef<Draft | null>(null);
   const [dirty, setDirty] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -52,8 +60,7 @@ export function useDocumentSync(board: BoardView) {
         documentContent(editor) !== editor.state.doc
       )
         return;
-      if (session.receiveRevision(editor, next))
-        setMeta({ title: next.title, description: next.description ?? "" });
+      if (session.receiveRevision(editor, next)) setMeta(metadata(next));
     },
     [session],
   );
@@ -78,16 +85,20 @@ export function useDocumentSync(board: BoardView) {
       const description = writing.meta.description || null;
       const snapshot = session.snapshot(editor, writing.doc);
       const base = session.base;
-      if (
-        title !== base.title ||
-        description !== (base.description ?? null) ||
-        !session.unchanged(snapshot)
-      ) {
+      const patch = {
+        ...(title !== base.title && { title }),
+        ...(description !== (base.description ?? null) && { description }),
+        ...(!sameStyle(writing.meta.chart_style, base.chart_style) && {
+          chart_style: writing.meta.chart_style ?? null,
+        }),
+        ...(!session.unchanged(snapshot) && { tiles: snapshot.tiles }),
+      };
+      if (Object.keys(patch).length > 0) {
         const updated = await save({
           id: base.id,
-          patch: { revision: base.revision, title, description, tiles: snapshot.tiles },
+          patch: { revision: base.revision, ...patch },
         });
-        session.acknowledge(updated, snapshot.keys);
+        session.acknowledge(updated, snapshot.keys, writing.doc);
       }
       // A newer draft was typed while this request was in flight.
       if (draft.current !== writing) continue;
@@ -119,7 +130,7 @@ export function useDocumentSync(board: BoardView) {
             ...choice,
             board: { kind: "existing", id, revision, document: { tiles, index } },
           });
-    session.acknowledge(updated, keys);
+    session.acknowledge(updated, keys, transaction.doc);
     if (!editor.isDestroyed)
       editor.view.dispatch(
         closeHistory(transaction).setMeta("preventUpdate", true).scrollIntoView(),

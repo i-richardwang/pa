@@ -780,6 +780,8 @@ export async function withKernel(
   }
 }
 
+export const migrationVersions = Array.from({ length: 32 }, (_, i) => i + 1);
+
 /** A copy of the shipped migrations up to and including number `last`, as a database of that age ran them. */
 export async function migrationsThrough(dir: string, last: number) {
   const path = join(dir, `migrations_${last}`);

@@ -6,7 +6,7 @@ import {
 } from "@pa/kernel/protocol";
 import { ChevronRight, LockKeyhole } from "lucide-react";
 import { Fragment, type ReactNode, useEffect, useRef, useState } from "react";
-import { focusedColor, themedColor } from "../chart_config.ts";
+import type { ChartInk } from "../chart_config.ts";
 import { drawingOrder, inFocus, labelWidth, referenceFill } from "../compiler/chart_render.ts";
 import { type StageHeight, listPane } from "../scene.ts";
 import { observeElementSize } from "../theme/element_size.ts";
@@ -66,7 +66,7 @@ export function rankFit(
 
 export function RankRows({
   chart,
-  dark,
+  ink,
   height,
   onPointClick,
   onLabelClick,
@@ -76,7 +76,7 @@ export function RankRows({
 }: {
   /** A ranking of one series, or categories with a bar for each of several. */
   chart: ChartModel;
-  dark: boolean;
+  ink: ChartInk;
   /** The rows share out the height their container sets, or take their own under a limit. */
   height?: StageHeight;
   onPointClick?: (point: ChartRecordPoint) => void;
@@ -106,7 +106,7 @@ export function RankRows({
     const own = series[index]!;
     // Bars of one unit share a scale, so any two of them can be held against each other.
     const along = listed.flatMap((i) => (series[i]!.axis === own.axis ? series[i]!.values : []));
-    const shown = themedColor(focusedColor(own.color, inFocus(chart, index, focused)), dark);
+    const shown = ink.color(chart, index, inFocus(chart, index, focused));
     return {
       index,
       own,
@@ -119,8 +119,7 @@ export function RankRows({
           (max, v) => Math.max(max, Math.abs(v ?? 0)),
           Math.abs(benchmark ?? 0),
         ) || 1,
-      // A difference is read by its sign, so it takes the direction pair instead of the series color.
-      color: own.deltaOnly ? "var(--chart-positive)" : shown,
+      color: shown,
     };
   });
   type Track = (typeof tracks)[number];
@@ -243,10 +242,16 @@ export function RankRows({
               const { own, color, reference } = track;
               const v = own.values[i] ?? 0;
               const sign = changeOf(track, i)?.sign ?? Math.sign(v);
-              // Where several colors name the series, a sign is told by the side of the bar alone.
-              const shown = !several && sign < 0 ? "var(--chart-negative)" : color;
+              // Folding a category chart into rows must preserve its series colours.
+              const shown =
+                chart.layout === "rank" && (own.deltaOnly || track.diverging)
+                  ? sign < 0
+                    ? "var(--chart-negative)"
+                    : "var(--chart-positive)"
+                  : color;
               return (
                 <DivergingBar
+                  shape={ink.bar.rank}
                   value={sign === 0 ? 0 : v}
                   extent={track.extent}
                   diverging={track.diverging}
