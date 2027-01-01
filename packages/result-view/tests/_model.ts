@@ -1,7 +1,7 @@
 import type { ChartCategory, ChartModel, ChartSeries } from "../src/components/ViewModels.ts";
 import { CHART_SERIES } from "../src/design_tokens.ts";
 
-/** The first two colours of the series palette, as the chart model carries them. */
+/** The first two colours of the series palette, in the default style. */
 export const [INK, SECOND_INK] = CHART_SERIES.map((pair) => pair.light) as [string, string];
 
 export function series(
@@ -9,7 +9,7 @@ export function series(
   values: (number | null)[],
   extra: Partial<ChartSeries> = {},
 ): ChartSeries {
-  return { name, color: INK, values, axis: 0, mark: "line", ...extra };
+  return { name, values, axis: 0, mark: "line", ...extra };
 }
 
 /** Categories that each stand for the value they show. */

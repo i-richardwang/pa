@@ -1,3 +1,12 @@
+export { similarSwatch } from "./compiler/color.ts";
+export { ChartStyleSample } from "./components/EChart.tsx";
+export {
+  ChartStyleProvider,
+  STANDARD_STYLE,
+  CHART_PALETTES,
+  resolveChartStyle,
+  type ChartStyle,
+} from "./chart_config.ts";
 export {
   applyDocumentTheme,
   getThemePreference,

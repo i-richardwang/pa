@@ -40,6 +40,7 @@
   border-color: var(--pa-field-error, var(--color-focus));
 }
 
+.cromma-input:has(.cromma-input-control[aria-invalid="true"]),
 .pa-form-entry:is([data-invalid], [aria-invalid="true"], :has([data-invalid], [aria-invalid="true"])),
 .cromma-field .cromma-trigger-md > .cromma-trigger-control[data-invalid] {
   --pa-field-error: var(--color-danger);

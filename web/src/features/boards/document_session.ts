@@ -130,13 +130,14 @@ export class DocumentSession {
     );
   }
 
-  acknowledge(board: BoardView, keys: string[]) {
+  acknowledge(board: BoardView, keys: string[], doc?: Node) {
     if (
       board.id !== this.base.id ||
       keys.length !== board.tiles.length ||
       new Set(keys).size !== keys.length
     )
       throw new Error("保存返回的内容与草稿不一致，请核对最新版本");
+    if (doc) this.loaded = { doc, revision: board.revision };
     this.base = board;
     this.rows.clear();
     board.tiles.forEach((tile, i) => {

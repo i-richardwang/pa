@@ -1972,3 +1972,67 @@ test("text written by the server keeps its publication until a person rewrites i
       /authored_publication_version/,
     );
   }));
+
+test("报告风格随作品复制定稿，独立于锁定策略、内容和他人的修订", () =>
+  withKernel(async ({ service, db }) => {
+    const boards = new KernelBoardService({ db, kernel: service });
+    const style = {
+      palette: Array.from({ length: 8 }, (_, i) => `#2${i}43ab`),
+      design: "briefing",
+    };
+    const original = await boards.create(admin, {
+      title: "月报",
+      layout_mode: "document",
+      visibility: "shared",
+      tiles: [{ kind: "markdown", layout: layout(), markdown_text: "**本月**\n\n原文" }],
+    });
+    assert.equal(original.chart_style, undefined);
+    const saved = await boards.update(admin, original.id, {
+      revision: original.revision,
+      chart_style: {
+        ...style,
+        palette: style.palette.map((color) => color.toUpperCase()),
+      },
+    });
+    assert.deepEqual(saved.chart_style, style);
+    assert.deepEqual(saved.tiles, original.tiles);
+    assert.deepEqual((await boards.get(viewerB, original.id)).chart_style, style);
+    const catalog = await service.catalog.inspectCatalog(
+      admin,
+      { inspect: { boards: [original.id] } },
+      { boards },
+    );
+    const [visible] = catalog.boards as Record<string, unknown>[];
+    assert.equal(visible?.id, original.id);
+    assert.ok(!Object.hasOwn(visible!, "chart_style"));
+    await rejectsWith(
+      boards.update(admin, original.id, { revision: original.revision, chart_style: null }),
+      409,
+    );
+    await assert.rejects(boards.update(viewerB, original.id, { chart_style: null }));
+    for (const invalid of [
+      { ...style, design: "unknown" },
+      { ...style, line: "soft" },
+      { ...style, palette: [] },
+      { ...style, palette: style.palette.with(2, style.palette[1]!) },
+      { ...style, palette: [{ light: "#123456", dark: "#222222" }, ...style.palette.slice(1)] },
+      { ...style, palette: style.palette.with(0, "#fafafa") },
+      { ...style, palette: style.palette.with(0, "var(--color)") },
+      { ...style, palette: "unknown" },
+    ])
+      await assert.rejects(boards.update(admin, original.id, { chart_style: invalid }));
+    const renamed = await boards.update(admin, original.id, {
+      revision: saved.revision,
+      title: "新版月报",
+    });
+    assert.deepEqual(renamed.chart_style, style);
+    const frozen = await boards.cloneFreeze(admin, original.id);
+    const preset = { design: "editorial", palette: "mineral" };
+    const styled = await boards.update(admin, original.id, { chart_style: preset });
+    assert.deepEqual(styled.chart_style, preset);
+    const copy = await boards.create(admin, { title: "副本", chart_style: renamed.chart_style });
+    assert.deepEqual(copy.chart_style, style);
+    const reset = await boards.update(admin, original.id, { chart_style: null });
+    assert.equal(reset.chart_style, undefined);
+    assert.deepEqual((await boards.get(admin, frozen.id)).chart_style, style);
+  }));

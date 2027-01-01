@@ -5,7 +5,7 @@ import {
   unitLabel,
   isPercent,
 } from "@pa/kernel/protocol";
-import { BLURRED, themedColor } from "../chart_config.ts";
+import type { ChartInk } from "../chart_config.ts";
 import type { ChartModel, ChartSeries } from "../components/ViewModels.ts";
 import { CHART_CHROME, FONT_FAMILY } from "../design_tokens.ts";
 import { parseHex } from "./color.ts";
@@ -14,7 +14,7 @@ type Option = Record<string, unknown>;
 
 export type Viewport = { width: number; height: number };
 export type RenderState = {
-  dark: boolean;
+  ink: ChartInk;
   viewport: Viewport;
   reducedMotion?: boolean;
   /** Category labels answer a click. */
@@ -26,9 +26,6 @@ export const seriesId = (index: number) => `s:${index}`;
 export const haloId = (index: number) => `halo:${index}`;
 /** The immature end of a trend line, drawn apart from its settled part. */
 export const tailId = (index: number) => `tail:${index}`;
-
-const SURFACE = CHART_CHROME.surface.light;
-const AXIS_TEXT = CHART_CHROME.axisText.light;
 
 const isReference = (s: ChartSeries) => s.pair !== undefined;
 
@@ -51,13 +48,9 @@ const seriesZ = (s: ChartSeries, index: number, focused = false) => {
   return focused ? FOCUSED_BAR_Z + 2 * index + 2 : 2 * index + 2 + (isReference(s) ? 0 : CURRENT_Z);
 };
 
-// ECharts 默认平滑把控制点钳制在相邻两点的包围盒内，曲线不会越过数据极值；系数 1/3 时切线长度与单调三次插值一致。
-const LINE_SMOOTHING = 1 / 3;
 const POINT = { size: 6, stroke: 1.5 } as const;
 // 衬底圆点比数据点大一圈，在线条交叠处留出与绘图面同色的描边环。
 const POINT_HALO_SIZE = POINT.size + 3 * POINT.stroke;
-const LINE_WIDTH = 2;
-const HALO_WIDTH = LINE_WIDTH + 3;
 /** Readings closer than this are drawn as the line alone; the pointer still finds each of them. */
 const SYMBOL_SPACING = 22;
 const TICK_SPACING = 64;
@@ -71,7 +64,7 @@ const HEADROOM = 10;
 const LABEL_FONT = TICK_FONT;
 const CAPTION_WIDTH = 160;
 const LABEL_LINE = 28;
-const BAR = { width: 28, radius: 4 } as const;
+
 /** Up to this many lines carry their latest value at their end. */
 const MAX_END_LABELS = 4;
 const END_LABEL_LINE = 16;
@@ -249,20 +242,104 @@ type Layout = {
   grid: Rect;
   plot: Viewport;
   ends: EndLabels;
+  direct?: string[];
+  tag?: boolean;
   /** The one of the two that names what lies below the plot. */
   time?: TimeLabels;
   names?: NameLabels;
 };
 
+/** Direct readings replace the scale only when every period and value can be shown.
+ * Keep axes for signed, incomplete, protected and comparative data. */
+function directLayout(model: ChartModel, viewport: Viewport): Layout | undefined {
+  const [s] = model.series;
+  const count = model.categories.length;
+  if (
+    !s ||
+    !model.temporal ||
+    model.series.length !== 1 ||
+    model.axes.length !== 1 ||
+    s.mark === "point" ||
+    isReference(s) ||
+    count < 2 ||
+    model.latest?.index !== count - 1 ||
+    s.censored?.length ||
+    model.censored?.length ||
+    s.suppressed?.some(Boolean) ||
+    viewport.height < 110 ||
+    count * 24 > viewport.width
+  )
+    return;
+  const direct: string[] = [];
+  for (const value of s.values) {
+    if (value === null || value < 0) return;
+    direct.push(formatMeasureValue(value, s));
+  }
+  const labels = axisPeriods(
+    model.categories.map((c) => c.label),
+    () => true,
+  );
+  const band = s.mark === "bar";
+  const values = direct.map(labelWidth);
+  // The year can sit below its period. Never drop a year at a calendar boundary.
+  for (const stacked of [false, true]) {
+    const names = stacked
+      ? labels.map((label) => label.replace(/^(\d{4}年)\s*(.+)$/, "$2\n$1"))
+      : labels;
+    if (stacked && !names.some((name) => name.includes("\n"))) break;
+    const dates = names.map((name) => Math.max(...name.split("\n").map(labelWidth)));
+    // Reserve the selection pill at either edge, even when reading the other end.
+    const edge = (i: number) => Math.ceil(Math.max(dates[i]! + 12, values[i]!) / 2) + 2;
+    const pad = (i: number) =>
+      band ? Math.max(2, edge(i) - Math.floor(viewport.width / (2 * count)) + 2) : edge(i);
+    const left = pad(0),
+      right = pad(count - 1);
+    const width = viewport.width - left - right;
+    const step = width / (band ? count : count - 1);
+    const fits = (row: number[], gap: number) =>
+      row.every((w, i) => i === 0 || step >= (w + row[i - 1]!) / 2 + gap);
+    if (!fits(dates, 10) || !fits(values, LABEL.gap)) continue;
+    if (band && (left + step / 2 < edge(0) || right + step / 2 < edge(count - 1))) continue;
+    const grid = { left, right, top: 26, bottom: stacked ? 48 : 32 };
+    if (viewport.height - grid.top - grid.bottom < 50) continue;
+    return {
+      direct,
+      grid,
+      plot: { width, height: viewport.height - grid.top - grid.bottom },
+      ends: NO_END_LABELS,
+      time: { labels: names, drawn: () => true },
+    };
+  }
+}
+
 /** Where the plot lies: beside its tick labels and end values, above the names of its categories. */
-export function chartLayout(model: ChartModel, viewport: Viewport): Layout {
+export function chartLayout(
+  model: ChartModel,
+  viewport: Viewport,
+  labels: ChartInk["labels"] = "axis",
+): Layout {
+  if (labels === "direct") {
+    const layout = directLayout(model, viewport);
+    if (layout) return layout;
+  }
   const dual = model.axes.length > 1;
-  const top = dual ? AXIS_CAPTION : HEADROOM;
+  const tag =
+    labels === "tag" &&
+    model.temporal &&
+    model.series.length === 1 &&
+    model.series[0]?.mark === "line" &&
+    viewport.width >= 240;
+  const top = dual ? AXIS_CAPTION : tag ? 13 : HEADROOM;
   const heightAbove = (bottom: number) => Math.max(0, viewport.height - top - bottom);
-  const ends = endLabels(model, heightAbove(LABEL_LINE));
+  const ends = labels === "direct" ? NO_END_LABELS : endLabels(model, heightAbove(LABEL_LINE));
   const upper = upperTrack(model);
   const gutter = Math.max(axisGutter(model, 0), upper !== undefined ? axisGutter(model, 1) : 0);
-  const inner = upper !== undefined ? 0 : dual ? axisGutter(model, 1) : ends.width;
+  const inner =
+    upper !== undefined
+      ? 0
+      : dual
+        ? axisGutter(model, 1)
+        : ends.width + (tag && ends.width ? 14 : 0);
   const time = model.temporal
     ? timeLabels(model, Math.max(0, viewport.width - gutter - inner))
     : undefined;
@@ -295,6 +372,7 @@ export function chartLayout(model: ChartModel, viewport: Viewport): Layout {
     grid: { left, right, top, bottom },
     plot: { width, height: heightAbove(bottom) },
     ends,
+    tag,
     ...(time && { time }),
     ...(names && { names }),
   };
@@ -305,35 +383,18 @@ export function namesFit(model: ChartModel, width: number): boolean {
   return chartLayout(model, { width, height: 0 }).names?.legible ?? true;
 }
 
-/**
- * The latest value of each current series that the plot does not already write at its end: the
- * legend is the place left to tell it.
- */
-export function legendLatest(model: ChartModel, viewport: Viewport): ReadonlyMap<number, number> {
-  const { latest } = model;
-  if (!latest) return new Map();
-  const { ends } = chartLayout(model, viewport);
-  return new Map(
-    model.series.flatMap((s, i) => {
-      const value =
-        isReference(s) || ends.series.has(i) || s.censored?.includes(latest.label)
-          ? null
-          : s.values[latest.index];
-      return value == null ? [] : [[i, value] as const];
-    }),
-  );
-}
-
 function withAlpha(color: string, alpha: number): string | null {
   const rgb = parseHex(color);
   return rgb ? `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${alpha})` : null;
 }
 
-// 渐变在 70% 处收至透明，避免铺到底部遮挡网格线与零基线
-function areaGradient(color: string): Option {
-  const top = withAlpha(color, 0.08);
+function areaGradient(
+  color: string,
+  { opacity, end }: NonNullable<ChartInk["line"]["fill"]>,
+): Option {
+  const top = withAlpha(color, opacity);
   const bottom = withAlpha(color, 0);
-  if (!top || !bottom) return { color, opacity: 0.08 };
+  if (!top || !bottom) return { color, opacity };
   return {
     color: {
       type: "linear",
@@ -343,7 +404,7 @@ function areaGradient(color: string): Option {
       y2: 1,
       colorStops: [
         { offset: 0, color: top },
-        { offset: 0.7, color: bottom },
+        { offset: end, color: bottom },
       ],
     },
   };
@@ -378,11 +439,16 @@ function breakHeight({ mark, values }: ChartSeries, at: number): number | undefi
   return beside.length ? beside.reduce((sum, value) => sum + value, 0) / beside.length : undefined;
 }
 
-type Paint = { state: RenderState; layout: Layout; tone: (color: string) => string };
+type Paint = RenderState & {
+  layout: Layout;
+  showSymbol: boolean;
+  fill: ChartInk["line"]["fill"];
+};
 
 /** Whether the readings lie far enough apart for each to be drawn as a point of its line. */
-function showsPoints(model: ChartModel, { plot }: Layout): boolean {
+function showsPoints(model: ChartModel, { plot }: Layout, ink: ChartInk): boolean {
   if (!model.temporal) return true;
+  if (ink.line.points === "cursor") return false;
   // 多条走势叠在一起时，点只用来指示正在读的那一期、末期和无法连线的读数。
   if (model.categories.length > 4 && model.series.filter((s) => s.mark === "line").length > 1)
     return false;
@@ -393,12 +459,12 @@ function showsPoints(model: ChartModel, { plot }: Layout): boolean {
  * Everything of one series that its display color decides. The first paint and every focus change
  * derive it alike, so a focus change is a patch of these fields and never a rebuild.
  */
-function seriesStyle(model: ChartModel, index: number, color: string, paint: Paint): Option {
+function seriesStyle(model: ChartModel, index: number, shown: string, paint: Paint): Option {
   const s = model.series[index]!;
-  const shown = paint.tone(color);
-  const surface = paint.tone(SURFACE);
-  const { viewport } = paint.state;
-  const { ends, tracks } = paint.layout;
+  const surface = paint.ink.tone(CHART_CHROME.surface);
+  const { viewport } = paint;
+  const { ends, tracks, direct, tag } = paint.layout;
+  const { line, bar } = paint.ink;
   const grid = tracks?.[s.axis] ?? paint.layout.grid;
   const floor = viewport.height > 0 ? viewport.height - grid.bottom - LOCK.lift : undefined;
   const marks: Option[] = (s.suppressed ?? []).flatMap((hidden, j) => {
@@ -423,19 +489,24 @@ function seriesStyle(model: ChartModel, index: number, color: string, paint: Pai
         symbolSize: [LOCK.width, LOCK.height],
         // Among several series a lock belongs to one of them.
         itemStyle: {
-          color: model.series.length > 1 ? shown : paint.tone(AXIS_TEXT),
+          color: model.series.length > 1 ? shown : paint.ink.tone(CHART_CHROME.axisText),
           borderWidth: 0,
         },
       },
     ];
   });
-  const latest =
-    model.latest && !s.censored?.includes(model.latest.label) ? model.latest.index : undefined;
-  if (s.mark === "line" && !isReference(s) && latest !== undefined && s.values[latest] != null)
+  const markLatest =
+    line.points !== "cursor" &&
+    !isReference(s) &&
+    model.latest &&
+    !(s.censored ?? model.censored)?.includes(model.latest.label)
+      ? model.latest.index
+      : undefined;
+  if (s.mark === "line" && markLatest !== undefined && s.values[markLatest] != null)
     marks.push({
       name: "latest",
-      coord: [latest, s.values[latest]],
-      symbol: "circle",
+      coord: [markLatest, s.values[markLatest]],
+      symbol: line.points === "solid" ? "rect" : "circle",
       symbolSize: 9,
       itemStyle: { color: shown, borderColor: surface, borderWidth: 2 },
       ...(ends.series.has(index) && {
@@ -443,22 +514,48 @@ function seriesStyle(model: ChartModel, index: number, color: string, paint: Pai
           show: true,
           position: "right",
           distance: 5,
-          formatter: formatMeasureValue(s.values[latest], s),
-          color: paint.tone(CHART_CHROME.labelText.light),
+          formatter: formatMeasureValue(s.values[markLatest], s),
+          color: tag ? surface : paint.ink.tone(CHART_CHROME.labelText),
           fontSize: LABEL_FONT,
-          fontWeight: 450,
+          fontWeight: tag ? 600 : 450,
+          ...(tag && { backgroundColor: paint.ink.accent, padding: [3, 6] }),
         },
       }),
     });
+  if (direct) {
+    const peak = Math.max(...s.values.map((v) => v ?? 0));
+    direct.forEach((text, j) => {
+      const v = s.values[j]!;
+      const dip =
+        s.mark === "line" &&
+        v < (s.values[j - 1] ?? v) &&
+        v < (s.values[j + 1] ?? v) &&
+        v > peak * 0.5 &&
+        paint.layout.plot.height >= 100;
+      marks.push({
+        name: "reading",
+        coord: [j, v],
+        symbol: "circle",
+        symbolSize: 1,
+        itemStyle: { color: "transparent", borderWidth: 0 },
+        label: {
+          show: true,
+          position: dip ? "bottom" : "top",
+          distance: 8,
+          color: paint.ink.tone(CHART_CHROME.axisText),
+          fontWeight: 400,
+          fontSize: LABEL_FONT,
+          formatter: text,
+          textBorderColor: surface,
+          textBorderWidth: 3,
+        },
+      });
+    });
+  }
   // 前后都没有读数的点连不成线，点稀疏时由数据点画出，点密集时在此单独标出。
-  if (s.mark === "line" && !showsPoints(model, paint.layout))
+  if (s.mark === "line" && !paint.showSymbol)
     s.values.forEach((value, j) => {
-      if (
-        value === null ||
-        (j === latest && !isReference(s)) ||
-        s.values[j - 1] != null ||
-        s.values[j + 1] != null
-      )
+      if (value === null || j === markLatest || s.values[j - 1] != null || s.values[j + 1] != null)
         return;
       marks.push({
         name: "isolated",
@@ -480,7 +577,7 @@ function seriesStyle(model: ChartModel, index: number, color: string, paint: Pai
       }
     : {};
   if (s.mark === "bar") {
-    const { radius } = BAR;
+    const { radius } = bar;
     const itemStyle = {
       ...(isReference(s)
         ? {
@@ -488,20 +585,22 @@ function seriesStyle(model: ChartModel, index: number, color: string, paint: Pai
             borderColor: shown,
             borderWidth: 1,
           }
-        : { color: shown }),
+        : { color: shown, ...(direct && { opacity: 0.78 }) }),
       borderRadius: [radius, radius, 0, 0],
     };
-    const emphasisItemStyle = isReference(s)
-      ? {
-          color: referenceFill(shown),
-          borderColor: shown,
-          borderWidth: 2,
-        }
-      : {
-          color: shown,
-          borderColor: paint.tone(CHART_CHROME.labelText.light),
-          borderWidth: 2,
-        };
+    const emphasisItemStyle = direct
+      ? { color: shown, opacity: 1 }
+      : isReference(s)
+        ? {
+            color: referenceFill(shown),
+            borderColor: shown,
+            borderWidth: 2,
+          }
+        : {
+            color: shown,
+            borderColor: paint.ink.tone(CHART_CHROME.labelText),
+            borderWidth: 2,
+          };
     return { itemStyle, emphasis: { itemStyle: emphasisItemStyle }, ...markPoint };
   }
   if (s.mark === "point")
@@ -511,13 +610,17 @@ function seriesStyle(model: ChartModel, index: number, color: string, paint: Pai
       emphasis: { scale: 1.3, itemStyle: { color: shown, borderColor: surface } },
       ...markPoint,
     };
-  const solo = model.series.filter((item) => !isReference(item)).length === 1;
+  const solid = line.points === "solid" && !isReference(s);
   return {
     lineStyle: isReference(s)
       ? { width: 1.5, color: shown, type: [4, 3] }
-      : { width: LINE_WIDTH, color: shown, cap: "round", join: "round" },
-    itemStyle: { color: surface, borderColor: shown, borderWidth: POINT.stroke },
-    ...(Boolean(model.temporal) && solo && !isReference(s) && { areaStyle: areaGradient(shown) }),
+      : { width: line.width, color: shown, cap: solid ? "butt" : "round", join: "round" },
+    itemStyle: {
+      color: solid ? shown : surface,
+      borderColor: solid ? surface : shown,
+      borderWidth: POINT.stroke,
+    },
+    ...(paint.fill && !isReference(s) && { areaStyle: areaGradient(shown, paint.fill) }),
     emphasis: {
       scale: 1.35,
       // 显式指定线色，防止 ECharts 悬停时自动提亮颜色
@@ -528,19 +631,33 @@ function seriesStyle(model: ChartModel, index: number, color: string, paint: Pai
   };
 }
 
-function tailStyle(color: string, paint: Paint): Option {
-  const shown = paint.tone(color);
+function tailStyle(shown: string, paint: Paint): Option {
   return {
-    lineStyle: { width: LINE_WIDTH, color: shown, type: [4, 4], opacity: 0.55 },
-    itemStyle: { color: paint.tone(SURFACE), borderColor: shown, borderWidth: 1, opacity: 0.7 },
+    lineStyle: { width: paint.ink.line.width, color: shown, type: [4, 4], opacity: 0.55 },
+    itemStyle: {
+      color: paint.ink.tone(CHART_CHROME.surface),
+      borderColor: shown,
+      borderWidth: 1,
+      opacity: 0.7,
+    },
   };
 }
 
 function paintOf(model: ChartModel, state: RenderState): Paint {
+  const layout = chartLayout(model, state.viewport, state.ink.labels);
+  const { fill } = state.ink.line;
+  const [first] = model.series;
+  const eligible =
+    model.temporal &&
+    first?.mark === "line" &&
+    (fill?.scope === "current"
+      ? model.series.filter((s) => !isReference(s)).length === 1
+      : model.series.length === 1 && first.values.every((v) => v === null || v >= 0));
   return {
-    state,
-    layout: chartLayout(model, state.viewport),
-    tone: (color) => themedColor(color, state.dark),
+    ...state,
+    layout,
+    showSymbol: showsPoints(model, layout, state.ink),
+    fill: eligible ? fill : null,
   };
 }
 
@@ -555,13 +672,18 @@ function valueAxis(model: ChartModel, index: number, paint: Paint): Option {
   const axis = model.axes[index]!;
   const { plot } = paint.layout;
   const track = paint.layout.tracks?.[index];
-  const height = track ? paint.state.viewport.height - track.top - track.bottom : plot.height;
+  const height = track ? paint.viewport.height - track.top - track.bottom : plot.height;
   const side = track || index === 0 ? "left" : "right";
   const sample = model.series.find((s) => s.axis === index);
   const dual = model.axes.length > 1;
-  const text = paint.tone(track ? AXIS_TEXT : (axis.color ?? AXIS_TEXT));
+  const { grid } = paint.ink;
+  const text =
+    track || axis.series === undefined
+      ? paint.ink.tone(CHART_CHROME.axisText)
+      : paint.ink.series(axis.series);
   return {
     type: "value",
+    ...(paint.layout.direct && { show: false }),
     // 单轴的指标由标题、指标选择或图例说明；只有两条轴须各自标出单位。
     ...(dual && {
       alignTicks: !track,
@@ -590,13 +712,13 @@ function valueAxis(model: ChartModel, index: number, paint: Paint): Option {
     axisLine: { show: false },
     axisTick: { show: false },
     splitLine:
-      track || index === 0
+      !paint.layout.direct && (track || index === 0)
         ? {
             show: true,
             lineStyle: {
-              color: paint.tone(CHART_CHROME.gridLine.light),
+              color: paint.ink.tone(CHART_CHROME.gridLine),
               width: 1,
-              ...((track || model.temporal) && { type: [2, 3] }),
+              ...(grid === "auto" && (track || model.temporal) && { type: [2, 3] }),
             },
           }
         : { show: false },
@@ -606,14 +728,16 @@ function valueAxis(model: ChartModel, index: number, paint: Paint): Option {
 /** The complete ECharts option of a cartesian chart model at one size and theme. */
 export function chartOption(model: ChartModel, state: RenderState): Option {
   const paint = paintOf(model, state);
-  const { grid, time, names, tracks } = paint.layout;
+  const { grid, time, names, tracks, direct } = paint.layout;
+  const ruled = state.ink.grid === "ruled";
   const bars = hasBars(model);
   const crossed = model.axes.findIndex((_, i) => {
     const { low, high } = axisRange(model, i);
     return low < 0 && high > 0;
   });
-  const showSymbol = showsPoints(model, paint.layout);
-  const smooth = model.temporal && !tracks && model.series.length === 1 ? LINE_SMOOTHING : false;
+  const { showSymbol } = paint;
+  const smooth =
+    model.temporal && !tracks && model.series.length === 1 ? state.ink.line.smooth : false;
 
   const series: Option[] = drawingOrder(model).map((i) => {
     const s = model.series[i]!;
@@ -623,7 +747,7 @@ export function chartOption(model: ChartModel, state: RenderState): Option {
       z: seriesZ(s, i),
       yAxisIndex: s.axis,
       ...(tracks && { xAxisIndex: s.axis }),
-      ...seriesStyle(model, i, s.color, paint),
+      ...seriesStyle(model, i, state.ink.color(model, i), paint),
     };
     if (s.mark === "bar")
       return {
@@ -635,13 +759,13 @@ export function chartOption(model: ChartModel, state: RenderState): Option {
             ...((s.censored ?? model.censored)?.includes(model.categories[j]!.label) && {
               opacity: 0.45,
             }),
-            ...(value < 0 && { borderRadius: [0, 0, BAR.radius, BAR.radius] }),
+            ...(value < 0 && { borderRadius: [0, 0, state.ink.bar.radius, state.ink.bar.radius] }),
           };
           return Object.keys(itemStyle).length > 0 ? { value, itemStyle } : value;
         }),
         barGap: "16%",
-        barMaxWidth: BAR.width,
-        barCategoryGap: "36%",
+        barMaxWidth: state.ink.bar.maxWidth,
+        barCategoryGap: state.ink.bar.gap,
       };
     if (s.mark === "point")
       return {
@@ -679,8 +803,8 @@ export function chartOption(model: ChartModel, state: RenderState): Option {
         showSymbol,
         symbol: "circle",
         symbolSize: POINT_HALO_SIZE,
-        lineStyle: { width: HALO_WIDTH, color: paint.tone(SURFACE) },
-        itemStyle: { color: paint.tone(SURFACE) },
+        lineStyle: { width: paint.ink.line.width + 3, color: paint.ink.tone(CHART_CHROME.surface) },
+        itemStyle: { color: paint.ink.tone(CHART_CHROME.surface) },
         emphasis: { disabled: true },
       });
     if (tail !== undefined)
@@ -700,7 +824,7 @@ export function chartOption(model: ChartModel, state: RenderState): Option {
         symbol: "circle",
         symbolSize: POINT.size,
         emphasis: { disabled: true },
-        ...tailStyle(s.color, paint),
+        ...tailStyle(state.ink.color(model, i), paint),
       });
   });
 
@@ -711,8 +835,8 @@ export function chartOption(model: ChartModel, state: RenderState): Option {
     ...(state.labelAction && { triggerEvent: true }),
     boundaryGap: bars || !time,
     axisLabel: {
-      show: !track || track.bottom === grid.bottom,
-      color: paint.tone(AXIS_TEXT),
+      show: !direct && (!track || track.bottom === grid.bottom),
+      color: paint.ink.tone(CHART_CHROME.axisText),
       fontWeight: 400,
       fontSize: LABEL_FONT,
       margin: 9,
@@ -729,13 +853,16 @@ export function chartOption(model: ChartModel, state: RenderState): Option {
           show: true,
           onZero: true,
           onZeroAxisIndex: track ? index : crossed,
-          lineStyle: { color: paint.tone(CHART_CHROME.zeroLine.light), width: 1 },
+          lineStyle: { color: paint.ink.tone(CHART_CHROME.zeroLine), width: 1 },
         }
       : {
-          show: true,
-          lineStyle: { color: paint.tone(CHART_CHROME.baseLine.light), width: 1 },
+          show: !direct,
+          lineStyle: {
+            color: paint.ink.tone(ruled ? CHART_CHROME.labelText : CHART_CHROME.baseLine),
+            width: ruled ? 1.5 : 1,
+          },
         },
-    axisTick: { show: false },
+    axisTick: ruled && time ? { show: true, alignWithLabel: true, length: 4 } : { show: false },
     splitLine: { show: false },
   });
   return {
@@ -756,11 +883,11 @@ export function chartOption(model: ChartModel, state: RenderState): Option {
       trigger: "axis",
       triggerOn: "mousemove|click",
       axisPointer: bars
-        ? { type: "shadow", shadowStyle: { color: paint.tone(CHART_CHROME.pointerBand.light) } }
+        ? { type: "shadow", shadowStyle: { color: paint.ink.tone(CHART_CHROME.pointerBand) } }
         : {
             type: "line",
             lineStyle: {
-              color: paint.tone(CHART_CHROME.pointerLine.light),
+              color: paint.ink.tone(CHART_CHROME.pointerLine),
               type: "solid",
               width: 1,
             },
@@ -788,7 +915,7 @@ export function focusPatch(
   return {
     series: model.series.flatMap((s, i) => {
       const active = inFocus(model, i, focused);
-      const color = active ? s.color : BLURRED;
+      const color = state.ink.color(model, i, active);
       const z = seriesZ(s, i, focused !== null && active);
       const patches: Option[] = [{ id: seriesId(i), z, ...seriesStyle(model, i, color, paint) }];
       if (s.mark !== "line") return patches;
@@ -797,8 +924,12 @@ export function focusPatch(
         patches.push({
           id: haloId(i),
           z: z - 1,
-          lineStyle: { width: HALO_WIDTH, color: paint.tone(SURFACE), opacity },
-          itemStyle: { color: paint.tone(SURFACE), opacity },
+          lineStyle: {
+            width: paint.ink.line.width + 3,
+            color: paint.ink.tone(CHART_CHROME.surface),
+            opacity,
+          },
+          itemStyle: { color: paint.ink.tone(CHART_CHROME.surface), opacity },
         });
       if (tailStart(model, s) !== undefined)
         patches.push({ id: tailId(i), z, ...tailStyle(color, paint) });

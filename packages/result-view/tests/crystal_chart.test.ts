@@ -791,10 +791,9 @@ test("存量与流量组合为双轴线柱，时长与存量各用独立刻度",
       ["指标0", other.title],
     );
     assert.deepEqual(
-      chart.axes.map((axis) => axis.color),
-      chart.series.map((item) => item.color),
+      chart.axes.map((axis) => axis.series),
+      [0, 1],
     );
-    assert.notEqual(chart.axes[0]?.color, chart.axes[1]?.color);
   }
 });
 
@@ -943,8 +942,8 @@ test("图元律 · 双量纲分类图以柱为主、点为次，每条轴写明�
     ],
   );
   assert.deepEqual(dual.axes, [
-    { title: "在职人数", quantity: "stock", color: dual.series[0]!.color },
-    { title: "离职率（%）", quantity: "rate", color: dual.series[1]!.color },
+    { title: "在职人数", quantity: "stock", series: 0 },
+    { title: "离职率（%）", quantity: "rate", series: 1 },
   ]);
 
   const shared = compileCrystalChart({
@@ -987,7 +986,7 @@ test("对比编码律 · 趋势对比：当期在前、对照随后并指回当�
       current: "2026-11",
       reference: comparison.reference_label,
     });
-    assert.notEqual(chart.series[1]!.color, chart.series[0]!.color);
+    assert.equal(chart.series[1]!.pair, 0);
     assert.equal(chart.series[0]!.deltas?.length, 3);
     assert.deepEqual(chart.axes, [{ title: "在职人数", quantity: "stock" }]);
     assert.deepEqual(chart.records?.points[1], [null, null, null]);

@@ -55,7 +55,6 @@ test("四舍五入为零的数值与差值不带正负号", () => {
 
 const reading = (extra: Partial<ChartSeries> = {}): ChartSeries => ({
   name: "人数",
-  color: "#3564cf",
   quantity: "stock",
   axis: 0,
   mark: "line",

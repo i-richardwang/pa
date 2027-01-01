@@ -114,7 +114,34 @@ export type BoardTileView =
   /** The caller cannot read the artifact; nothing about it is disclosed. */
   | (TileBase & { kind: "artifact"; available: false; message: string });
 
+// Authors choose on light paper. Night colours are derived, never sent by clients.
+function legibleStroke(hex: string) {
+  const linear = (start: number) => {
+    const c = Number.parseInt(hex.slice(start, start + 2), 16) / 255;
+    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * linear(1) + 0.7152 * linear(3) + 0.0722 * linear(5) <= 0.28;
+}
+
+export const CustomPaletteSchema = z
+  .array(
+    z
+      .string()
+      .toLowerCase()
+      .regex(/^#[0-9a-f]{6}$/, "请输入六位十六进制色值")
+      .refine(legibleStroke, "颜色过浅，请选择更深的颜色"),
+  )
+  .length(8)
+  .refine((colors) => new Set(colors).size === colors.length, "与其他系列颜色重复");
+
+export const BoardChartStyleSchema = z.strictObject({
+  palette: z.union([z.enum(["classic", "mineral"]), CustomPaletteSchema]),
+  design: z.enum(["standard", "briefing", "editorial"]),
+});
+export type BoardChartStyle = z.infer<typeof BoardChartStyleSchema>;
+
 export interface BoardView extends BoardSummary {
+  chart_style?: BoardChartStyle;
   tiles: BoardTileView[];
   /** Every governed source the viewport must narrow. Null if a readable view cannot resolve. */
   org_sources: OrgScopeSource[] | null;

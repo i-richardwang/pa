@@ -43,6 +43,7 @@ import { defineInput } from "./metric_definition.ts";
 import type { KernelBoardService } from "./boards.ts";
 import type { KernelService } from "./service.ts";
 import {
+  describeBoardForAgent,
   compactComparisonForAgent,
   compactRow,
   formatAttributionForAgent,
@@ -923,7 +924,7 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
             inputSchema: boardInput,
             outputSchema: z.looseObject({ board_id: z.string() }),
             write: (p, input) => boardWrite(service, p, boards, input),
-            reply: (board) => ({ board_id: board.id, board }),
+            reply: (board) => ({ board_id: board.id, board: describeBoardForAgent(board) }),
           }),
         ]
       : []),

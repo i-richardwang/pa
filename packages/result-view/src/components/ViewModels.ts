@@ -4,7 +4,6 @@ export type ChartMark = "line" | "bar" | "point";
 
 export type ChartSeries = Pick<OutputColumn, "quantity" | "value_unit"> & {
   name: string;
-  color: string;
   values: (number | null)[];
   axis: 0 | 1;
   mark: ChartMark;
@@ -33,8 +32,8 @@ export type ChartCategory = {
   suppressed?: boolean;
 };
 
-/** One value axis: its caption carries the unit, and a color only when one series owns it. */
-export type ChartAxis = { title: string; quantity?: QuantityKind; color?: string };
+/** One value axis: its caption carries the unit, and its owner when a single series uses it. */
+export type ChartAxis = { title: string; quantity?: QuantityKind; series?: number };
 
 export type ChartRecordPoint = { row: number; column: string };
 

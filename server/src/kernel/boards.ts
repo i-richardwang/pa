@@ -21,6 +21,7 @@ import {
   type BoardVisibility,
   boardLayout,
   BoardLayoutSchema,
+  BoardChartStyleSchema,
   DocumentSpanSchema,
   GRID_COLUMNS,
   insertRow,
@@ -97,6 +98,7 @@ export const boardCreateInput = z.strictObject({
   description: z.string().max(2000).optional(),
   preset: preset.default("dashboard"),
   layout_mode: BoardLayoutSchema.optional(),
+  chart_style: BoardChartStyleSchema.optional(),
   visibility: visibility.default("private"),
   tiles: z
     .array(
@@ -121,6 +123,7 @@ export const boardUpdateInput = z.strictObject({
   title: title.optional(),
   description: z.string().max(2000).nullable().optional(),
   preset: preset.optional(),
+  chart_style: BoardChartStyleSchema.nullable().optional(),
   visibility: visibility.optional(),
   tiles: z
     .array(
@@ -203,6 +206,7 @@ interface BoardRecord {
   description: string | null;
   preset: BoardPreset;
   layout_mode: BoardLayout;
+  chart_style: string | null;
   visibility: BoardVisibility;
   archived_at: string | null;
   created_at: string;
@@ -342,6 +346,7 @@ function toBoard(row: Record<string, unknown>): BoardRecord {
     description: typeof row.description === "string" ? row.description : null,
     preset: row.preset === "report" ? "report" : "dashboard",
     layout_mode: BoardLayoutSchema.parse(row.layout_mode),
+    chart_style: typeof row.chart_style === "string" ? row.chart_style : null,
     visibility: row.visibility === "shared" ? "shared" : "private",
     archived_at: typeof row.archived_at === "string" ? row.archived_at : null,
     created_at: String(row.created_at),
@@ -429,6 +434,9 @@ export class KernelBoardService {
       await this.kernel.views.describeBoardArtifacts(principal, artifactIds(tiles));
     return {
       ...this.summary(principal, board, tiles, artifacts),
+      ...(board.chart_style && {
+        chart_style: BoardChartStyleSchema.parse(JSON.parse(board.chart_style)),
+      }),
       org_sources,
       latest_org_sources,
       tiles: tiles.map((tile): BoardTileView => {
@@ -494,7 +502,7 @@ export class KernelBoardService {
     this.kernel.work.atomic(() => {
       this.db
         .prepare(
-          "INSERT INTO kernel_board(id, owner_id, title, description, preset, layout_mode, visibility, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          "INSERT INTO kernel_board(id, owner_id, title, description, preset, layout_mode, chart_style, visibility, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .run(
           id,
@@ -503,6 +511,7 @@ export class KernelBoardService {
           input.description ?? null,
           input.preset,
           boardLayout(input),
+          input.chart_style ? JSON.stringify(input.chart_style) : null,
           input.visibility,
           at,
           at,
@@ -622,13 +631,18 @@ export class KernelBoardService {
     this.kernel.work.atomic(() => {
       const updated = this.db
         .prepare(
-          "UPDATE kernel_board SET revision=revision+1,title = ?, description = ?, preset = ?, visibility = ?, updated_at = ? WHERE id = ? AND owner_id = ? AND revision=? RETURNING id",
+          "UPDATE kernel_board SET revision=revision+1,title = ?, description = ?, preset = ?, visibility = ?, chart_style = ?, updated_at = ? WHERE id = ? AND owner_id = ? AND revision=? RETURNING id",
         )
         .get(
           input.title ?? board.title,
           input.description === undefined ? board.description : input.description,
           nextPreset,
           nextVisibility,
+          input.chart_style === undefined
+            ? board.chart_style
+            : input.chart_style === null
+              ? null
+              : JSON.stringify(input.chart_style),
           at,
           board.id,
           principal.userId,
@@ -895,7 +909,7 @@ export class KernelBoardService {
       if (clone) {
         this.db
           .prepare(
-            "INSERT INTO kernel_board(id,owner_id,title,description,preset,layout_mode,visibility,created_at,updated_at) VALUES(?,?,?,?,'report',?,?,?,?)",
+            "INSERT INTO kernel_board(id,owner_id,title,description,preset,layout_mode,chart_style,visibility,created_at,updated_at) VALUES(?,?,?,?,'report',?,?,?,?,?)",
           )
           .run(
             target,
@@ -903,6 +917,7 @@ export class KernelBoardService {
             clone.title ?? `${board.title.slice(0, 194)} · 定稿`,
             board.description,
             board.layout_mode,
+            board.chart_style,
             board.visibility,
             at,
             at,
